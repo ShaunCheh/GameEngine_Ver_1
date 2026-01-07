@@ -7,12 +7,18 @@
 
 import Foundation
 import CoreGraphics
+import os.lock
 
 public enum EInputDeviceId: Hashable {
     case keyboard
     case mouse
     case touch
     case gamepad(Int) // 0..n
+}
+
+public enum EInputClock {
+    case render
+    case sim
 }
 
 public enum ERawInputEvent {
@@ -46,3 +52,56 @@ public protocol PPlatformInputBackend: AnyObject {
     func onFocusLost()
     func onFocusGained()
 }
+
+// MARK: - Accumulator + Sampler
+
+public struct InputPointerPosition: Hashable {
+    public let x: Double
+    public let y: Double
+    public let timestamp: TimeInterval
+
+    public init(x: Double, y: Double, timestamp: TimeInterval) {
+        self.x = x
+        self.y = y
+        self.timestamp = timestamp
+    }
+}
+
+public struct InputTouchEvent: Hashable {
+    public let id: Int
+    public let x: Double
+    public let y: Double
+    public let timestamp: TimeInterval
+
+    public init(id: Int, x: Double, y: Double, timestamp: TimeInterval) {
+        self.id = id
+        self.x = x
+        self.y = y
+        self.timestamp = timestamp
+    }
+}
+
+public struct InputTouchState: Hashable {
+    public var x: Double
+    public var y: Double
+    public var timestamp: TimeInterval
+
+    public init(x: Double, y: Double, timestamp: TimeInterval) {
+        self.x = x
+        self.y = y
+        self.timestamp = timestamp
+    }
+}
+
+final class UnfairLock {
+    private var lock = os_unfair_lock_s()
+
+    @inline(__always)
+    func withLock<T>(_ body: () -> T) -> T {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return body()
+    }
+}
+
+
