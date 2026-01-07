@@ -9,13 +9,13 @@
 import UIKit
 
 public final class iOSPlatformBackend: NSObject, PPlatformInputBackend {
-    private weak var sink: InputEventSink?
+    private weak var sink: PInputEventSink?
     private weak var view: UIView?
 
     // 记录每根手指上一次位置，用于计算 delta（如果你选择输出 pointerDelta）
     private var lastTouchPos: [Int: CGPoint] = [:]
 
-    public init(view: UIView, sink: InputEventSink) {
+    public init(view: UIView, sink: PInputEventSink) {
         self.view = view
         self.sink = sink
         super.init()
@@ -31,7 +31,7 @@ public final class iOSPlatformBackend: NSObject, PPlatformInputBackend {
     public func onFocusGained() { }
 
     // 由一个自定义 GameView 调用这些方法更常见（见下）
-    fileprivate func handleTouchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    func handleTouchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             let id = touch.hash
             let p = touch.location(in: view)
@@ -40,7 +40,7 @@ public final class iOSPlatformBackend: NSObject, PPlatformInputBackend {
         }
     }
 
-    fileprivate func handleTouchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    func handleTouchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             let id = touch.hash
 
@@ -54,7 +54,7 @@ public final class iOSPlatformBackend: NSObject, PPlatformInputBackend {
         }
     }
 
-    fileprivate func handleTouchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    func handleTouchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             let id = touch.hash
             let p = touch.location(in: view)
