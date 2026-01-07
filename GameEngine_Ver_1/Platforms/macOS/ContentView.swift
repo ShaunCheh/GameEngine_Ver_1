@@ -2,41 +2,12 @@
 //  ContentView.swift
 //  GameEngine_Ver_1
 //
-//  说明：
-//  - iOS / iPadOS / visionOS：使用 UIKit + UIViewController（不依赖 SwiftUI）
-//  - macOS：使用 AppKit + NSViewController（不依赖 SwiftUI）
+//  macOS：
+//  - 纯 AppKit 内容控制器（不依赖 SwiftUI）
+//  - 提供 preferredContentSize，避免窗口内容区尺寸塌缩
 //
 //  Created by Shaun on 2026/1/7.
 //
-
-#if canImport(UIKit) && !os(watchOS)
-import UIKit
-
-final class RootViewController: UIViewController {
-    override func viewDidLoad() {
-        super.viewDidLoad()
-
-        view.backgroundColor = .systemBackground
-
-        let label = UILabel()
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = "Hello, world!"
-        label.font = .systemFont(ofSize: 24, weight: .semibold)
-        label.textColor = .label
-        label.numberOfLines = 0
-        label.textAlignment = .center
-
-        view.addSubview(label)
-
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            label.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
-        ])
-    }
-}
-#endif
 
 #if os(macOS)
 import AppKit
@@ -66,3 +37,5 @@ final class MainViewController: NSViewController {
     }
 }
 #endif
+
+

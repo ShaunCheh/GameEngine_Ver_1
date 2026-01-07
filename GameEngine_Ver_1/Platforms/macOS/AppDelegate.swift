@@ -2,39 +2,16 @@
 //  AppDelegate.swift
 //  GameEngine_Ver_1
 //
+//  macOS 入口：
+//  - 使用 NSApplicationDelegate
+//  - 在 AppDelegate 内显式启动 runloop（NSApplication.run）
+//  - 在 applicationDidFinishLaunching 中创建 NSWindow 并设置内容控制器（不依赖 SwiftUI）
+//
 //  Created by Shaun on 2026/1/7.
 //
 
-#if os(iOS) || os(visionOS)
-import UIKit
-
-@main
-final class AppDelegate: UIResponder, UIApplicationDelegate {
-    func application(
-        _ application: UIApplication,
-        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
-    ) -> Bool {
-        true
-    }
-
-    func application(
-        _ application: UIApplication,
-        configurationForConnecting connectingSceneSession: UISceneSession,
-        options: UIScene.ConnectionOptions
-    ) -> UISceneConfiguration {
-        let config = UISceneConfiguration(
-            name: "Default Configuration",
-            sessionRole: connectingSceneSession.role
-        )
-        config.delegateClass = SceneDelegate.self
-        return config
-    }
-}
-#endif
-
 #if os(macOS)
 import AppKit
-// import Cocoa
 
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -45,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
 
     // Function: main()
-    // Purpose: 显式启动 macOS runloop：手动创建并绑定 delegate，然后调用 NSApplication.run()。
+    // Purpose: 显式启动 macOS runloop：绑定 delegate 后调用 NSApplication.run()
     static func main() {
         let app = NSApplication.shared
         app.delegate = sharedDelegate
@@ -53,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // Function: applicationDidFinishLaunching(_:)
-    // Purpose: macOS 入口；使用传统 NSApplicationDelegate，在启动时创建 NSWindow 并显示。
+    // Purpose: 创建并展示主窗口
     func applicationDidFinishLaunching(_ notification: Notification) {
         print(">>> didFinishLaunching called")
         NSApp.setActivationPolicy(.regular)
@@ -83,3 +60,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 #endif
+
+

@@ -2,6 +2,10 @@
 //  SceneDelegate.swift
 //  GameEngine_Ver_1
 //
+//  iOS / iPadOS / visionOS：
+//  - 在 scene 生命周期中创建 UIWindow
+//  - 设置 RootViewController 为窗口根控制器（不依赖 SwiftUI）
+//
 //  Created by Shaun on 2026/1/7.
 //
 
