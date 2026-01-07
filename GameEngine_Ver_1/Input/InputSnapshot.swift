@@ -1,3 +1,4 @@
+import Foundation
 public struct InputSnapshot: Hashable {
     public let clock: EInputClock
     public let frameId: UInt64

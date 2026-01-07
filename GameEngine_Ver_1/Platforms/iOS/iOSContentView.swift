@@ -1,10 +1,10 @@
 import MetalKit
 final class iOSMTKContentView: MTKView {
-    private let backend: iOSPlatformBackend
+    private var backend: iOSPlatformBackend!
 
-    init(frame: CGRect, device: MTLDevice?, backend: iOSPlatformBackend) {
-        self.backend = backend
+    init(frame: CGRect, device: MTLDevice?, sink: PInputEventSink) {
         super.init(frame: frame, device: device)
+        self.backend = iOSPlatformBackend(view: self, sink: sink)
         isMultipleTouchEnabled = true
     }
 
@@ -13,6 +13,37 @@ final class iOSMTKContentView: MTKView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        print("iOSContentView touchesBegan")
         backend.handleTouchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        print("iOSContentView touchesMoved")
+        backend.handleTouchesMoved(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        print("iOSContentView touchesEnded")
+        backend.handleTouchesEnded(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        print("iOSContentView touchesCancelled")
+        backend.handleTouchesEnded(touches, with: event)
+    }
+}
+
+
+final class TouchTestView: UIView {
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        print("TouchTestView touchesBegan")
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        print("TouchTestView touchesMoved")
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        print("TouchTestView touchesEnded")
     }
 }

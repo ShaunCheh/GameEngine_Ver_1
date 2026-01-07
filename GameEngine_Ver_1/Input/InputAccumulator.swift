@@ -1,3 +1,4 @@
+import Foundation
 final class InputAccumulator {
     struct Window {
         var pointerDx: Double = 0

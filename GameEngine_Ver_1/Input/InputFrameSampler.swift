@@ -1,10 +1,14 @@
+import Foundation
 public final class InputFrameSampler: PInputEventSink {
     private let accumulator = InputAccumulator()
 
-    public init() {}
+    public init() {
+        print("InputFrameSampler init")
+    }
 
     // platform backend / responder calls this
     public func ingest(event: ERawInputEvent) {
+        print("InputFrameSampler ingest event: \(event)")
         accumulator.ingest(event)
     }
 
