@@ -96,6 +96,7 @@ final class InputAccumulator {
                 simWindow.clear()
             }
 
+            print("     InputAccumulator----> clock=\(clock) frameId=\(frameId) ts=\(timestamp)")
             return InputSnapshot(
                 clock: clock,
                 frameId: frameId,

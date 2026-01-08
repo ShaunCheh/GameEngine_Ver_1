@@ -8,7 +8,7 @@ public final class InputFrameSampler: PInputEventSink {
 
     // platform backend / responder calls this
     public func ingest(event: ERawInputEvent) {
-        print("InputFrameSampler ingest event: \(event)")
+        print("---->InputFrameSampler        \(event)")
         accumulator.ingest(event)
     }
 

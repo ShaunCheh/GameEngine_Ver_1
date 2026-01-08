@@ -28,6 +28,7 @@ final class Engine {
     }
 
     func tickRenderFrame(now: TimeInterval) {
+        print("===== Engine tickRenderFrame =====\n")
         var realDt = now - lastTime
         lastTime = now
         if realDt < 0 { realDt = 0 }

@@ -28,12 +28,12 @@ final class iOSViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        // guard let mtkView = view as? MTKView else { return }
+        guard let mtkView = view as? MTKView else { return }
 
-        // loop = EngineLoop(engine: engine)
-        // mtkView.delegate = loop
-        // mtkView.enableSetNeedsDisplay = false
-        // mtkView.isPaused = false
+        loop = EngineLoop(engine: engine)
+        mtkView.delegate = loop
+        mtkView.enableSetNeedsDisplay = false
+        mtkView.isPaused = false
     }
 
     override func viewDidAppear(_ animated: Bool) {
