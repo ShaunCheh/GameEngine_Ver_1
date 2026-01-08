@@ -1,4 +1,7 @@
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
 import MetalKit
+
 final class iOSMTKContentView: MTKView {
     private var backend: iOSPlatformBackend!
 
@@ -47,3 +50,5 @@ final class TouchTestView: UIView {
         print("TouchTestView touchesEnded")
     }
 }
+
+#endif
