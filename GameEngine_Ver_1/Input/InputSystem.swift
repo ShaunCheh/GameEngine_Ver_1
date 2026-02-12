@@ -138,9 +138,16 @@ final class InputIngress: InputIngressPort {
 
     func onTouch(id: Int, locationLogical: CGPoint, phase: InputSystem.TouchPhase) {
         let s = scaleProvider()
-        store.recordTouch(.init(id: id,
-                                positionPx: .init(x: locationLogical.x * s, y: locationLogical.y * s),
-                                phase: phase))
+        let px = CGPoint(x: locationLogical.x * s, y: locationLogical.y * s)
+
+#if DEBUG
+        // Purpose: 触摸日志（用于验证触摸事件已进入引擎输入系统，并且缩放逻辑正确）
+        if phase != .moved {
+            print("[InputIngress] touch phase=\(phase) id=\(id) logical=\(locationLogical) scale=\(s) px=\(px)")
+        }
+#endif
+
+        store.recordTouch(.init(id: id, positionPx: px, phase: phase))
         events.publish(InputSystem.InputDirty())
     }
 }

@@ -31,10 +31,24 @@ final class iOSMTKContentView: MTKView {
     }
 
     private func forward(_ touches: Set<UITouch>, phase: InputSystem.TouchPhase) {
-        guard let ingress else { return }
+        guard let ingress else {
+#if DEBUG
+            print("[iOSMTKContentView] ingress is nil, phase=\(phase), touches=\(touches.count)")
+#endif
+            return
+        }
         for t in touches {
             let id = ObjectIdentifier(t).hashValue
             let p = t.location(in: self)
+
+#if DEBUG
+            // Purpose: 触摸日志（用于验证平台触摸回调是否正常触发）
+            // Note: moved 事件非常频繁，这里默认只打印 began/ended/cancelled，避免刷屏
+            if phase != .moved {
+                print("[iOSMTKContentView] touch phase=\(phase) id=\(id) logical=(\(p.x), \(p.y)) ts=\(t.timestamp)")
+            }
+#endif
+
             ingress.onTouch(id: id, locationLogical: p, phase: phase)
         }
     }

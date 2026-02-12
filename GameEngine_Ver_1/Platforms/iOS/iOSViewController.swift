@@ -16,6 +16,10 @@ final class iOSViewController: UIViewController {
     private let mtkView: iOSMTKContentView = {
         let v = iOSMTKContentView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         v.isUserInteractionEnabled = true
+        // Purpose: 让“无内容绘制时”也有可见输出（Renderer 目前只有清屏 + present，没有 draw call）。
+        // Note: MTKView 默认 clearColor 为黑色，因此会表现为“黑屏”。
+        v.clearColor = .init(red: 0.95, green: 0.96, blue: 0.98, alpha: 1.0)
+        v.backgroundColor = .white
         v.isPaused = false
         v.enableSetNeedsDisplay = false
         return v
