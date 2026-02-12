@@ -124,6 +124,11 @@ final class macOSMTKContentView: MTKView {
     override func scrollWheel(with event: NSEvent) {
         ingress?.onScrollLogical(.init(x: event.scrollingDeltaX, y: event.scrollingDeltaY))
     }
+
+    override func magnify(with event: NSEvent) {
+        // Purpose: 触摸板双指缩放 -> zoom（camera distance）
+        ingress?.onZoomDelta(event.magnification)
+    }
 }
 
 final class MainViewController: NSViewController {
@@ -137,6 +142,9 @@ final class MainViewController: NSViewController {
         // Purpose: 让“无内容绘制时”也有可见输出（Renderer 目前只有清屏 + present，没有 draw call）。
         // Note: MTKView 默认 clearColor 为黑色，因此会表现为“黑屏”。
         v.clearColor = .init(red: 0.95, green: 0.96, blue: 0.98, alpha: 1.0)
+        // Purpose: 3D 渲染需要深度缓冲（cube 立方体遮挡关系）
+        v.depthStencilPixelFormat = .depth32Float
+        v.clearDepth = 1.0
         v.isPaused = false
         v.enableSetNeedsDisplay = false
         return v

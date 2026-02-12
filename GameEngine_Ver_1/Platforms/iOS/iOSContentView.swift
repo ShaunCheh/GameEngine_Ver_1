@@ -8,6 +8,11 @@ final class iOSMTKContentView: MTKView {
     override init(frame: CGRect, device: MTLDevice?) {
         super.init(frame: frame, device: device)
         isMultipleTouchEnabled = true
+
+        // Purpose: 双指缩放（pinch）用于 zoom（camera distance）
+        // Note: 通过 InputIngressPort 进入引擎输入系统，保持平台层只做事件采集/转发
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        addGestureRecognizer(pinch)
     }
 
     required init(coder: NSCoder) {
@@ -28,6 +33,23 @@ final class iOSMTKContentView: MTKView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         forward(touches, phase: .cancelled)
+    }
+
+    @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
+        guard let ingress else { return }
+        guard gr.state == .changed else {
+            if gr.state == .ended || gr.state == .cancelled || gr.state == .failed {
+                gr.scale = 1
+            }
+            return
+        }
+
+        // Purpose: 增量 magnification（>0 pinch out, <0 pinch in）
+        let delta = gr.scale - 1
+        if delta != 0 {
+            ingress.onZoomDelta(delta)
+        }
+        gr.scale = 1
     }
 
     private func forward(_ touches: Set<UITouch>, phase: InputSystem.TouchPhase) {

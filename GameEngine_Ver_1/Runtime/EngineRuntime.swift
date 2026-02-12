@@ -23,6 +23,8 @@ final class EngineRuntime {
     let renderSurface: RenderSurface
     let renderer: Renderer
 
+    private let demoScene = CubeDemoScene()
+
     init(
         mtkView: MTKView,
         viewportPolicy: ViewportSystem.ViewportPolicy,
@@ -62,7 +64,9 @@ final class EngineRuntime {
     func tickRenderFrame() {
         events.drain()
         presentation.flushControlCommands()
-        renderer.drawFrame()
+        demoScene.update(input: input.current)
+        renderer.drawFrame(viewMatrix: demoScene.frameState.viewMatrix,
+                           modelMatrix: demoScene.frameState.modelMatrix)
     }
 
     func onFocusLost() {

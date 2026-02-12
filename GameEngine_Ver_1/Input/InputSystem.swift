@@ -12,6 +12,9 @@ final class InputSystem {
     struct InputSnapshot: Equatable {
         var pointerDeltaPx: CGPoint = .zero
         var scrollDelta: CGPoint = .zero
+        /// Positive means "zoom in" (pinch out / magnify).
+        /// Semantics are platform-dependent but intended to be dimensionless (e.g. magnification delta).
+        var zoomDelta: CGFloat = 0
         var pressedMouseButtons: Set<MouseButton> = []
         var pressedKeys: Set<KeyCode> = []
         var touches: [TouchPoint] = []
@@ -21,6 +24,7 @@ final class InputSystem {
         private let lock = NSLock()
         private var pointerDeltaPx: CGPoint = .zero
         private var scrollDelta: CGPoint = .zero
+        private var zoomDelta: CGFloat = 0
         private var pressedMouseButtons: Set<MouseButton> = []
         private var pressedKeys: Set<KeyCode> = []
         private var touches: [TouchPoint] = []
@@ -35,6 +39,11 @@ final class InputSystem {
             lock.lock(); defer { lock.unlock() }
             scrollDelta.x += d.x
             scrollDelta.y += d.y
+        }
+
+        func recordZoomDelta(_ d: CGFloat) {
+            lock.lock(); defer { lock.unlock() }
+            zoomDelta += d
         }
 
         func setMouseButton(_ b: MouseButton, isDown: Bool) {
@@ -57,12 +66,14 @@ final class InputSystem {
             let snap = InputSnapshot(
                 pointerDeltaPx: pointerDeltaPx,
                 scrollDelta: scrollDelta,
+                zoomDelta: zoomDelta,
                 pressedMouseButtons: pressedMouseButtons,
                 pressedKeys: pressedKeys,
                 touches: touches
             )
             pointerDeltaPx = .zero
             scrollDelta = .zero
+            zoomDelta = 0
             touches.removeAll(keepingCapacity: true)
             return snap
         }
@@ -71,6 +82,7 @@ final class InputSystem {
             lock.lock(); defer { lock.unlock() }
             pointerDeltaPx = .zero
             scrollDelta = .zero
+            zoomDelta = 0
             pressedMouseButtons.removeAll(keepingCapacity: false)
             pressedKeys.removeAll(keepingCapacity: false)
             touches.removeAll(keepingCapacity: false)
@@ -99,6 +111,7 @@ final class InputSystem {
 protocol InputIngressPort: AnyObject {
     func onPointerDeltaLogical(_ d: CGPoint)
     func onScrollLogical(_ d: CGPoint)
+    func onZoomDelta(_ d: CGFloat)
     func onMouseButton(_ b: InputSystem.MouseButton, isDown: Bool)
     func onKey(_ k: InputSystem.KeyCode, isDown: Bool)
     func onTouch(id: Int, locationLogical: CGPoint, phase: InputSystem.TouchPhase)
@@ -123,6 +136,11 @@ final class InputIngress: InputIngressPort {
 
     func onScrollLogical(_ d: CGPoint) {
         store.recordScrollDelta(d)
+        events.publish(InputSystem.InputDirty())
+    }
+
+    func onZoomDelta(_ d: CGFloat) {
+        store.recordZoomDelta(d)
         events.publish(InputSystem.InputDirty())
     }
 

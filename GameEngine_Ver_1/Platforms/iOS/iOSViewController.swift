@@ -20,6 +20,9 @@ final class iOSViewController: UIViewController {
         // Note: MTKView 默认 clearColor 为黑色，因此会表现为“黑屏”。
         v.clearColor = .init(red: 0.95, green: 0.96, blue: 0.98, alpha: 1.0)
         v.backgroundColor = .white
+        // Purpose: 3D 渲染需要深度缓冲（cube 立方体遮挡关系）
+        v.depthStencilPixelFormat = .depth32Float
+        v.clearDepth = 1.0
         v.isPaused = false
         v.enableSetNeedsDisplay = false
         return v
