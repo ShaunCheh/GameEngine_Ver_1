@@ -16,14 +16,13 @@ import MetalKit
 /// macOS 侧的“游戏视图”：
 /// - 作为 firstResponder 接收键盘事件
 /// - 通过 tracking area + window.acceptsMouseMovedEvents 接收鼠标移动
-/// - 将 NSEvent 转成引擎统一的 ERawInputEvent，喂给 PInputEventSink
+/// - 将 NSEvent 转成引擎统一的 InputIngress 事件，喂给 InputIngressPort
 final class macOSMTKContentView: MTKView {
-    private weak var sink: PInputEventSink?
+    weak var ingress: InputIngressPort?
     private var tracking: NSTrackingArea?
     private var modifierKeyDown: Set<UInt16> = []
 
-    init(frame: CGRect, device: MTLDevice?, sink: PInputEventSink) {
-        self.sink = sink
+    override init(frame: CGRect, device: MTLDevice?) {
         super.init(frame: frame, device: device)
     }
 
@@ -61,19 +60,11 @@ final class macOSMTKContentView: MTKView {
     override func keyDown(with event: NSEvent) {
         // 可选：忽略按住产生的重复 keyDown
         // if event.isARepeat { return }
-        sink?.ingest(event: .keyDown(
-            keyCode: Int(event.keyCode),
-            device: .keyboard,
-            timestamp: event.timestamp
-        ))
+        ingress?.onKey(Int(event.keyCode), isDown: true)
     }
 
     override func keyUp(with event: NSEvent) {
-        sink?.ingest(event: .keyUp(
-            keyCode: Int(event.keyCode),
-            device: .keyboard,
-            timestamp: event.timestamp
-        ))
+        ingress?.onKey(Int(event.keyCode), isDown: false)
     }
 
     /// 修饰键（shift/ctrl/opt/cmd/caps/fn）通常走这里，不走 keyDown/keyUp。
@@ -84,19 +75,11 @@ final class macOSMTKContentView: MTKView {
 
         if isDown {
             if modifierKeyDown.insert(code).inserted {
-                sink?.ingest(event: .keyDown(
-                    keyCode: Int(code),
-                    device: .keyboard,
-                    timestamp: event.timestamp
-                ))
+                ingress?.onKey(Int(code), isDown: true)
             }
         } else {
             if modifierKeyDown.remove(code) != nil {
-                sink?.ingest(event: .keyUp(
-                    keyCode: Int(code),
-                    device: .keyboard,
-                    timestamp: event.timestamp
-                ))
+                ingress?.onKey(Int(code), isDown: false)
             }
         }
     }
@@ -127,51 +110,44 @@ final class macOSMTKContentView: MTKView {
     override func rightMouseDragged(with event: NSEvent) { ingestPointer(event) }
     override func otherMouseDragged(with event: NSEvent) { ingestPointer(event) }
 
+    override func mouseDown(with event: NSEvent) { ingress?.onMouseButton(.left, isDown: true) }
+    override func mouseUp(with event: NSEvent) { ingress?.onMouseButton(.left, isDown: false) }
+    override func rightMouseDown(with event: NSEvent) { ingress?.onMouseButton(.right, isDown: true) }
+    override func rightMouseUp(with event: NSEvent) { ingress?.onMouseButton(.right, isDown: false) }
+
     private func ingestPointer(_ event: NSEvent) {
         // 1) 相对位移（用于 FPS Look 等）
-        sink?.ingest(event: .pointerDelta(
-            dx: Double(event.deltaX),
-            dy: -Double(event.deltaY), // y 统一成“向下为正”，更贴近 iOS 坐标系
-            device: .mouse,
-            timestamp: event.timestamp
-        ))
-
-        // 2) 绝对位置（更多用于 UI）
-        let p = convert(event.locationInWindow, from: nil)
-        let x = Double(p.x)
-        let y = Double(bounds.height - p.y) // 翻转成 y 向下
-        sink?.ingest(event: .pointerPosition(
-            x: x,
-            y: y,
-            device: .mouse,
-            timestamp: event.timestamp
-        ))
+        ingress?.onPointerDeltaLogical(.init(x: event.deltaX,
+                                            y: -event.deltaY)) // y 统一成“向下为正”，更贴近 iOS 坐标系
     }
 
     override func scrollWheel(with event: NSEvent) {
-        sink?.ingest(event: .scrollDelta(
-            dx: Double(event.scrollingDeltaX),
-            dy: Double(event.scrollingDeltaY),
-            device: .mouse,
-            timestamp: event.timestamp
-        ))
+        ingress?.onScrollLogical(.init(x: event.scrollingDeltaX, y: event.scrollingDeltaY))
     }
 }
 
 final class MainViewController: NSViewController {
-    private let input = InputFrameSampler()
-    private lazy var engine = Engine(input: input)
-    private var loop: EngineLoop?
+    private let mtkView: macOSMTKContentView = {
+        let v = macOSMTKContentView(
+            frame: NSRect(x: 0, y: 0, width: 960, height: 540),
+            device: MTLCreateSystemDefaultDevice()
+        )
+        v.wantsLayer = true
+        v.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        v.isPaused = false
+        v.enableSetNeedsDisplay = false
+        return v
+    }()
+
+    private var runtime: EngineRuntime!
+    private var loop: EngineLoop!
+
+    private var feedBackend: MacPresentationFeedBackend!
+    private var controlBackend: MacPresentationControlBackend!
+
     private var focusObservers: [NSObjectProtocol] = []
 
     override func loadView() {
-        let mtkView = macOSMTKContentView(
-            frame: NSRect(x: 0, y: 0, width: 960, height: 540),
-            device: MTLCreateSystemDefaultDevice(),
-            sink: input
-        )
-        mtkView.wantsLayer = true
-        mtkView.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         view = mtkView
         preferredContentSize = NSSize(width: 960, height: 540)
     }
@@ -179,18 +155,43 @@ final class MainViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        guard let mtkView = view as? MTKView else { return }
+        runtime = EngineRuntime(
+            mtkView: mtkView,
+            viewportPolicy: .singleFullScreen(.fitNoCrop),
+            makePresentationFeed: { [weak self] store, events in
+                let feed = MacPresentationFeedBackend(store: store, events: events)
+                self?.feedBackend = feed
+                return feed
+            },
+            makePresentationControl: { [weak self] _events in
+                let ctrl = MacPresentationControlBackend()
+                self?.controlBackend = ctrl
+                return ctrl
+            }
+        )
 
-        loop = EngineLoop(engine: engine)
+        mtkView.ingress = runtime.inputIngress
+
+        loop = EngineLoop(runtime: runtime)
         mtkView.delegate = loop
-        mtkView.enableSetNeedsDisplay = false
-        mtkView.isPaused = false
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
         installFocusObserversIfNeeded()
+
+        if let window = view.window {
+            feedBackend.bind(view: view, window: window)
+            controlBackend.bind(window: window)
+            runtime.refreshPresentationSample()
+        }
+
         view.window?.makeFirstResponder(view)
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        runtime.refreshPresentationSample()
     }
 
     override func viewWillDisappear() {
@@ -211,7 +212,7 @@ final class MainViewController: NSViewController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            self?.engine.onFocusLost()
+            self?.runtime.onFocusLost()
         })
     }
 

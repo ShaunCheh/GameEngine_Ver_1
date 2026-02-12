@@ -64,7 +64,7 @@ final class Engine {
     }
 }
 
-final class EngineLoop: NSObject, MTKViewDelegate {
+final class LegacyEngineLoop: NSObject, MTKViewDelegate {
     private let engine: Engine
 
     init(engine: Engine) {

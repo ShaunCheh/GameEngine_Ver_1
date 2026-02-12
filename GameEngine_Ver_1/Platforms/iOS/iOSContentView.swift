@@ -3,11 +3,10 @@ import UIKit
 import MetalKit
 
 final class iOSMTKContentView: MTKView {
-    private var backend: iOSPlatformBackend!
+    weak var ingress: InputIngressPort?
 
-    init(frame: CGRect, device: MTLDevice?, sink: PInputEventSink) {
+    override init(frame: CGRect, device: MTLDevice?) {
         super.init(frame: frame, device: device)
-        self.backend = iOSPlatformBackend(view: self, sink: sink)
         isMultipleTouchEnabled = true
     }
 
@@ -16,23 +15,28 @@ final class iOSMTKContentView: MTKView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        print("iOSContentView touchesBegan")
-        backend.handleTouchesBegan(touches, with: event)
+        forward(touches, phase: .began)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        print("iOSContentView touchesMoved")
-        backend.handleTouchesMoved(touches, with: event)
+        forward(touches, phase: .moved)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        print("iOSContentView touchesEnded")
-        backend.handleTouchesEnded(touches, with: event)
+        forward(touches, phase: .ended)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        print("iOSContentView touchesCancelled")
-        backend.handleTouchesEnded(touches, with: event)
+        forward(touches, phase: .cancelled)
+    }
+
+    private func forward(_ touches: Set<UITouch>, phase: InputSystem.TouchPhase) {
+        guard let ingress else { return }
+        for t in touches {
+            let id = ObjectIdentifier(t).hashValue
+            let p = t.location(in: self)
+            ingress.onTouch(id: id, locationLogical: p, phase: phase)
+        }
     }
 }
 

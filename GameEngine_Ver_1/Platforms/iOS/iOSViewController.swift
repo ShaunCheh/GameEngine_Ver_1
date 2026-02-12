@@ -13,31 +13,71 @@ import UIKit
 import MetalKit
 
 final class iOSViewController: UIViewController {
-    private let input = InputFrameSampler()
-    private lazy var engine = Engine(input: input)
+    private let mtkView: iOSMTKContentView = {
+        let v = iOSMTKContentView(frame: .zero, device: MTLCreateSystemDefaultDevice())
+        v.isUserInteractionEnabled = true
+        v.isPaused = false
+        v.enableSetNeedsDisplay = false
+        return v
+    }()
+
+    private var runtime: EngineRuntime!
     private var loop: EngineLoop!
 
+    private var feedBackend: IOSPresentationFeedBackend!
+    private var controlBackend: IOSPresentationControlBackend!
+
     override func loadView() {
-        let mtkView = iOSMTKContentView(frame: .zero, device: MTLCreateSystemDefaultDevice(), sink: input)
-        mtkView.isUserInteractionEnabled = true
         view = mtkView
-//        view = TouchTestView(frame: .zero)
-        print("iOSViewController loadView")
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        guard let mtkView = view as? MTKView else { return }
+        runtime = EngineRuntime(
+            mtkView: mtkView,
+            viewportPolicy: .singleFullScreen(.fitNoCrop),
+            makePresentationFeed: { [weak self] store, events in
+                let feed = IOSPresentationFeedBackend(store: store, events: events)
+                self?.feedBackend = feed
+                return feed
+            },
+            makePresentationControl: { [weak self] _events in
+                let ctrl = IOSPresentationControlBackend()
+                self?.controlBackend = ctrl
+                return ctrl
+            }
+        )
 
-        loop = EngineLoop(engine: engine)
+        mtkView.ingress = runtime.inputIngress
+
+        loop = EngineLoop(runtime: runtime)
         mtkView.delegate = loop
-        mtkView.enableSetNeedsDisplay = false
-        mtkView.isPaused = false
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+
+        feedBackend.bind(view: view, scene: view.window?.windowScene)
+        controlBackend.bind(scene: view.window?.windowScene)
+        runtime.refreshPresentationSample()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        runtime.refreshPresentationSample()
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        runtime.refreshPresentationSample()
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.runtime.refreshPresentationSample()
+        }
     }
 }
 #endif

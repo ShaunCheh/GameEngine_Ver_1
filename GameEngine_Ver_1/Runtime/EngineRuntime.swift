@@ -1,0 +1,71 @@
+import Foundation
+import MetalKit
+
+final class EngineRuntime {
+
+    typealias PresentationFeedFactory = (PresentationSystem.LatestDisplayStateStore, EventBus) -> PresentationSystem.PresentationFeedPort
+    typealias PresentationControlFactory = (EventBus) -> PresentationSystem.PresentationControlPort?
+
+    let events = EventBus()
+
+    let displayStore: PresentationSystem.LatestDisplayStateStore
+    let inputStore: InputSystem.InputAccumulatorStore
+
+    let presentation: PresentationSystem
+    let viewports: ViewportSystem
+    let input: InputSystem
+
+    let presentationFeed: PresentationSystem.PresentationFeedPort
+    private let presentationControl: PresentationSystem.PresentationControlPort?
+
+    let inputIngress: InputIngress
+
+    let renderSurface: RenderSurface
+    let renderer: Renderer
+
+    init(
+        mtkView: MTKView,
+        viewportPolicy: ViewportSystem.ViewportPolicy,
+        makePresentationFeed: PresentationFeedFactory,
+        makePresentationControl: PresentationControlFactory
+    ) {
+        let initial = PresentationSystem.DisplayState(
+            windowLogicalSize: .zero,
+            scale: 1,
+            safeAreaInsets: .init(),
+            orientation: .unknown
+        )
+
+        self.displayStore = PresentationSystem.LatestDisplayStateStore(initial: initial)
+        self.inputStore = InputSystem.InputAccumulatorStore()
+
+        self.presentation = PresentationSystem(initial: initial, store: displayStore, events: events)
+        self.viewports = ViewportSystem(initialDisplay: initial, policy: viewportPolicy, events: events)
+        self.input = InputSystem(store: inputStore, events: events)
+
+        self.inputIngress = InputIngress(store: inputStore, events: events, scaleProvider: { [weak presentation] in
+            presentation?.state.scale ?? 1
+        })
+
+        self.presentationFeed = makePresentationFeed(displayStore, events)
+        self.presentationControl = makePresentationControl(events)
+        self.presentation.bindControlPort(presentationControl)
+
+        self.renderSurface = RenderSurface(mtkView: mtkView, events: events)
+        self.renderer = Renderer(mtkView: mtkView, viewports: viewports)
+    }
+
+    func refreshPresentationSample() {
+        presentationFeed.refreshSample()
+    }
+
+    func tickRenderFrame() {
+        events.drain()
+        presentation.flushControlCommands()
+        renderer.drawFrame()
+    }
+
+    func onFocusLost() {
+        input.resetAll()
+    }
+}

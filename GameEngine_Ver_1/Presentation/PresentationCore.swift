@@ -6,119 +6,137 @@
 //
 
 import Foundation
-import UIKit
+import CoreGraphics
 
-
-struct EdgeInsets2D: Equatable {
-    var top: CGFloat=0,
-        left: CGFloat=0,
-        bottom: CGFloat=0,
-        right: CGFloat=0
-}
-
-enum Orientation2D: Equatable {
-    case unkown, portrait, landscape
-}
-
-struct DisplayState: Equatable {
-    var windowLogicalSize: CGSize
-    var scale: CGFloat
-    var safeAreaInsets: EdgeInsets2D
-    var orientation: Orientation2D
-}
-
+/// Presentation facts SSOT + split ports.
+///
+/// Boundary:
+/// - Facts flow upstream: platform -> store -> PresentationSystem (engine)
+/// - Requests flow downstream: PresentationSystem -> control port -> platform
 final class PresentationSystem {
-    private(set) var state: DisplayState
-    
-    init(state: DisplayState) {
-        self.state = state
-    }
-    
-    func update(_ newState: DisplayState) {
-        guard newState != state else { return }
-        let old = state
-        state = newState
-        print("new state\(state)")
-    }
-}
 
+    // MARK: Facts
 
-// MARK: Protocol
-enum RequestResult { case ok, unsupported, failed(String) }
-enum OrientationLock { case unlock, portraitOnly, landscapeOnly }
-protocol OrientationHost: AnyObject {
-    func requestSupportOrientationsUpdate()
-}
-protocol iOSPresentationBackend: AnyObject {
-    func bind(view: UIView, orientationHost: OrientationHost?)
-    func unbind()
-    
-    func onViewDidLayout()
-    
-    func requestOrientationLock(_ lock: OrientationLock) -> RequestResult
-}
+    enum Orientation2D: Equatable { case unknown, portrait, landscape }
 
+    struct EdgeInsets2D: Equatable {
+        var top: CGFloat = 0
+        var left: CGFloat = 0
+        var bottom: CGFloat = 0
+        var right: CGFloat = 0
+    }
 
-// MARK: iOS backend
+    struct DisplayState: Equatable {
+        var windowLogicalSize: CGSize
+        var scale: CGFloat
+        var safeAreaInsets: EdgeInsets2D
+        var orientation: Orientation2D
 
-final class DefaultiOSPresentationBackend: iOSPresentationBackend {
-    private weak var view: UIView?
-    private weak var orientationHost: OrientationHost?
-    private let presentationSystem: PresentationSystem
-    
-    init(presentationSystem: PresentationSystem) {
-        self.presentationSystem = presentationSystem
-    }
-    
-    func bind(view: UIView, orientationHost: OrientationHost?) {
-        self.view = view
-        self.orientationHost = orientationHost
-        resampleAndUpdate()
-    }
-    
-    func unbind() {
-        view = nil
-        orientationHost = nil
-    }
-    
-    func onViewDidLayout() {
-        resampleAndUpdate()
-    }
-    
-    func requestOrientationLock(_ lock: OrientationLock) -> RequestResult {
-        guard let ws = (view?.window?.windowScene) else { return .failed("No UIWindowScene")}
-        
-        orientationHost?.requestSupportOrientationsUpdate()
-        
-        if #available(iOS 16.0, *) {
-            return .ok
-        } else {
-            return .unsupported
+        var windowPixelSize: CGSize {
+            .init(width: windowLogicalSize.width * scale,
+                  height: windowLogicalSize.height * scale)
         }
     }
-    
-    private func resampleAndUpdate() {
-        guard let view else { return }
-        let logical = view.bounds.size
-        let scale = view.window?.screen.scale ?? UIScreen.main.scale
-        let safe = view.safeAreaInsets
-        
-        let o: Orientation2D = {
-            let ws = view.window?.windowScene
-            switch ws?.interfaceOrientation {
-            case .some(.portrait), .some(.portraitUpsideDown):  return .portrait
-            case .some(.landscapeLeft), .some(.landscapeRight): return .landscape
-            default: return .unkown
+
+    // MARK: Store (platform writes, engine reads)
+
+    final class LatestDisplayStateStore {
+        private var latest: DisplayState
+        init(initial: DisplayState) { self.latest = initial }
+        func write(_ s: DisplayState) { latest = s }
+        func read() -> DisplayState { latest }
+    }
+
+    // MARK: Events
+
+    struct PresentationDirty: DeduplicatedEvent {}
+    struct PresentationChanged: Event { let old: DisplayState; let new: DisplayState }
+
+    // MARK: Split Ports
+
+    /// UPSTREAM: platform -> engine (facts)
+    protocol PresentationFeedPort: AnyObject {
+        func refreshSample()
+        func unbind()
+    }
+
+    /// DOWNSTREAM: engine -> platform (requests/effects)
+    enum OrientationLock: Equatable { case unlock, portraitOnly, landscapeOnly }
+    enum RequestResult: Equatable { case ok, unsupported, failed(String) }
+
+    protocol PresentationControlPort: AnyObject {
+        func requestOrientationLock(_ lock: OrientationLock) -> RequestResult
+        func requestWindowLogicalSize(_ size: CGSize) -> RequestResult
+    }
+
+    // MARK: Control commands (queued to avoid re-entrancy)
+
+    enum ControlCommand: Equatable {
+        case setOrientationLock(OrientationLock)
+        case setWindowLogicalSize(CGSize)
+    }
+
+    // MARK: State + deps
+
+    private(set) var state: DisplayState
+    private let store: LatestDisplayStateStore
+    private let events: EventBus
+
+    private weak var controlPort: PresentationControlPort?
+    private var pendingCommands: [ControlCommand] = []
+    private var lastEnqueued: ControlCommand? = nil
+
+    init(initial: DisplayState, store: LatestDisplayStateStore, events: EventBus) {
+        self.state = initial
+        self.store = store
+        self.events = events
+
+        events.subscribe(PresentationDirty.self) { [weak self] _ in
+            self?.applyLatestIfChanged()
+        }
+    }
+
+    func bindControlPort(_ port: PresentationControlPort?) {
+        self.controlPort = port
+    }
+
+    private func applyLatestIfChanged() {
+        let candidate = store.read()
+        guard candidate != state else { return }
+        let old = state
+        state = candidate
+        events.publish(PresentationChanged(old: old, new: candidate))
+    }
+
+    func enqueueOrientationLock(_ lock: OrientationLock) { enqueue(.setOrientationLock(lock)) }
+    func enqueueWindowLogicalSize(_ size: CGSize) { enqueue(.setWindowLogicalSize(size)) }
+
+    private func enqueue(_ cmd: ControlCommand) {
+        if lastEnqueued == cmd { return }
+        lastEnqueued = cmd
+        pendingCommands.append(cmd)
+    }
+
+    /// Safe boundary: call after `events.drain()`.
+    func flushControlCommands() {
+        guard let controlPort else {
+            pendingCommands.removeAll(keepingCapacity: true)
+            lastEnqueued = nil
+            return
+        }
+        guard !pendingCommands.isEmpty else { return }
+
+        let cmds = pendingCommands
+        pendingCommands.removeAll(keepingCapacity: true)
+        lastEnqueued = nil
+
+        for c in cmds {
+            switch c {
+            case .setOrientationLock(let lock):
+                _ = controlPort.requestOrientationLock(lock)
+            case .setWindowLogicalSize(let size):
+                _ = controlPort.requestWindowLogicalSize(size)
             }
-        }()
-        
-        let state = DisplayState(
-            windowLogicalSize: logical,
-            scale: scale,
-            safeAreaInsets: .init(top: safe.top, left: safe.left, bottom: safe.bottom, right: safe.right),
-            orientation: o
-        )
-        
-        presentationSystem.update(state)
+        }
     }
 }
