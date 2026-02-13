@@ -26,9 +26,9 @@ final class Renderer {
     private let pipeline: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
 
-    private let cubeVertexBuffer: MTLBuffer
-    private let cubeIndexBuffer: MTLBuffer
-    private let cubeIndexCount: Int
+    private let meshVertexBuffer: MTLBuffer
+    private let meshIndexBuffer: MTLBuffer
+    private let meshIndexCount: Int
 
     // MARK: - Camera params
 
@@ -49,10 +49,11 @@ final class Renderer {
         self.queue = q
 
         // Build GPU resources.
-        let mesh = Self.makeCubeMesh(device: device)
-        self.cubeVertexBuffer = mesh.vertexBuffer
-        self.cubeIndexBuffer = mesh.indexBuffer
-        self.cubeIndexCount = mesh.indexCount
+        let mesh = Self.makeObjMesh(device: device, resourceName: "cube", resourceExtension: "obj")
+            ?? Self.makeCubeMesh(device: device)
+        self.meshVertexBuffer = mesh.vertexBuffer
+        self.meshIndexBuffer = mesh.indexBuffer
+        self.meshIndexCount = mesh.indexCount
 
         self.depthState = Self.makeDepthState(device: device)
         self.pipeline = Self.makePipeline(device: device, view: mtkView)
@@ -114,13 +115,13 @@ final class Renderer {
             var uniforms = Uniforms(mvp: proj * viewModel)
             enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
 
-            // 1) Solid-color cube (triangles)
-            enc.setVertexBuffer(cubeVertexBuffer, offset: 0, index: 0)
+            // 1) Solid-color mesh (triangles)
+            enc.setVertexBuffer(meshVertexBuffer, offset: 0, index: 0)
             enc.drawIndexedPrimitives(
                 type: .triangle,
-                indexCount: cubeIndexCount,
+                indexCount: meshIndexCount,
                 indexType: .uint16,
-                indexBuffer: cubeIndexBuffer,
+                indexBuffer: meshIndexBuffer,
                 indexBufferOffset: 0
             )
 
@@ -181,6 +182,35 @@ final class Renderer {
             fatalError("Failed to create depth state")
         }
         return state
+    }
+
+    private static func makeObjMesh(
+        device: MTLDevice,
+        resourceName: String,
+        resourceExtension: String
+    ) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int)? {
+        // Try bundle root first, then try the "GameEngine_Ver_1" subdirectory (Xcode may preserve folder structure).
+        let url = Bundle.main.url(forResource: resourceName, withExtension: resourceExtension)
+            ?? Bundle.main.url(forResource: resourceName, withExtension: resourceExtension, subdirectory: "GameEngine_Ver_1")
+
+        guard let url else {
+#if DEBUG
+            print("[Renderer] OBJ resource not found in bundle: \(resourceName).\(resourceExtension)")
+#endif
+            return nil
+        }
+
+        do {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let parsed = Self.parseObjToFaceColoredMesh(text: text, importScale: 0.5)
+            return Self.makeMeshBuffers(device: device, vertices: parsed.vertices, indices: parsed.indices,
+                                        vertexLabel: "Mesh.OBJ.Vertices", indexLabel: "Mesh.OBJ.Indices")
+        } catch {
+#if DEBUG
+            print("[Renderer] Failed to load OBJ \(resourceName).\(resourceExtension): \(error)")
+#endif
+            return nil
+        }
     }
 
     private static func makeCubeMesh(device: MTLDevice) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int) {
@@ -249,21 +279,8 @@ final class Renderer {
                 SIMD3<Float>( h,  h, -h),
                 color: cNegZ)
 
-        guard let vb = device.makeBuffer(bytes: vertices,
-                                         length: MemoryLayout<VertexPC>.stride * vertices.count,
-                                         options: []) else {
-            fatalError("Failed to create cube vertex buffer")
-        }
-        vb.label = "Mesh.Cube.Vertices"
-
-        guard let ib = device.makeBuffer(bytes: indices,
-                                         length: MemoryLayout<UInt16>.stride * indices.count,
-                                         options: []) else {
-            fatalError("Failed to create cube index buffer")
-        }
-        ib.label = "Mesh.Cube.Indices"
-
-        return (vb, ib, indices.count)
+        return Self.makeMeshBuffers(device: device, vertices: vertices, indices: indices,
+                                    vertexLabel: "Mesh.Cube.Vertices", indexLabel: "Mesh.Cube.Indices")
     }
 
     // MARK: - Debug lines (axes + labels)
@@ -333,5 +350,176 @@ final class Renderer {
         addLetterZ(at: SIMD3<Float>(0, 0, axisLen + labelOffset), color: zColor)
 
         return out
+    }
+
+    // MARK: - Mesh helpers / OBJ parsing
+
+    private static func makeMeshBuffers(
+        device: MTLDevice,
+        vertices: [VertexPC],
+        indices: [UInt16],
+        vertexLabel: String,
+        indexLabel: String
+    ) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int) {
+        guard let vb = device.makeBuffer(bytes: vertices,
+                                         length: MemoryLayout<VertexPC>.stride * vertices.count,
+                                         options: []) else {
+            fatalError("Failed to create mesh vertex buffer")
+        }
+        vb.label = vertexLabel
+
+        guard let ib = device.makeBuffer(bytes: indices,
+                                         length: MemoryLayout<UInt16>.stride * indices.count,
+                                         options: []) else {
+            fatalError("Failed to create mesh index buffer")
+        }
+        ib.label = indexLabel
+
+        return (vb, ib, indices.count)
+    }
+
+    private static func parseObjToFaceColoredMesh(text: String, importScale: Float) -> (vertices: [VertexPC], indices: [UInt16]) {
+        struct FaceRef {
+            let posRaw: Int
+            let normalRaw: Int?
+        }
+
+        var positions: [SIMD3<Float>] = []
+        var normals: [SIMD3<Float>] = []
+
+        var vertices: [VertexPC] = []
+        var indices: [UInt16] = []
+
+        func resolveIndex(raw: Int, count: Int) -> Int? {
+            if raw > 0 {
+                let i = raw - 1
+                return (i >= 0 && i < count) ? i : nil
+            }
+            if raw < 0 {
+                let i = count + raw
+                return (i >= 0 && i < count) ? i : nil
+            }
+            return nil
+        }
+
+        func faceColor(fromNormal n: SIMD3<Float>) -> SIMD3<Float> {
+            let len2 = simd_length_squared(n)
+            if len2 < 1e-8 { return SIMD3<Float>(1, 1, 1) } // fallback: white
+
+            let nn = n / sqrt(len2)
+            let ax = abs(nn.x), ay = abs(nn.y), az = abs(nn.z)
+
+            // Match the procedural cube palette used elsewhere:
+            // +X red, -X cyan, +Y green, -Y magenta, +Z blue, -Z yellow.
+            if ax >= ay && ax >= az {
+                return (nn.x >= 0) ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 1)
+            } else if ay >= ax && ay >= az {
+                return (nn.y >= 0) ? SIMD3<Float>(0, 1, 0) : SIMD3<Float>(1, 0, 1)
+            } else {
+                return (nn.z >= 0) ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(1, 1, 0)
+            }
+        }
+
+        func parseFaceToken(_ tok: Substring) -> FaceRef? {
+            // Supports: v, v/vt, v//vn, v/vt/vn
+            let parts = tok.split(separator: "/", omittingEmptySubsequences: false)
+            guard let v = Int(parts[0]) else { return nil }
+
+            var vn: Int? = nil
+            if parts.count >= 3, !parts[2].isEmpty {
+                vn = Int(parts[2])
+            }
+            return FaceRef(posRaw: v, normalRaw: vn)
+        }
+
+        // Parse line by line.
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            if parts.isEmpty { continue }
+
+            switch parts[0] {
+            case "v":
+                if parts.count >= 4,
+                   let x = Float(String(parts[1])),
+                   let y = Float(String(parts[2])),
+                   let z = Float(String(parts[3])) {
+                    positions.append(SIMD3<Float>(x, y, z))
+                }
+
+            case "vn":
+                if parts.count >= 4,
+                   let x = Float(String(parts[1])),
+                   let y = Float(String(parts[2])),
+                   let z = Float(String(parts[3])) {
+                    normals.append(SIMD3<Float>(x, y, z))
+                }
+
+            case "f":
+                // Build face refs.
+                var refs: [FaceRef] = []
+                refs.reserveCapacity(max(0, parts.count - 1))
+                for tok in parts.dropFirst() {
+                    if let r = parseFaceToken(tok) {
+                        refs.append(r)
+                    }
+                }
+                guard refs.count >= 3 else { continue }
+
+                // Resolve position indices.
+                var resolvedPos: [Int] = []
+                resolvedPos.reserveCapacity(refs.count)
+                var resolvedNormal: Int? = nil
+
+                for r in refs {
+                    guard let pi = resolveIndex(raw: r.posRaw, count: positions.count) else { resolvedPos.removeAll(); break }
+                    resolvedPos.append(pi)
+
+                    if resolvedNormal == nil, let nr = r.normalRaw, let ni = resolveIndex(raw: nr, count: normals.count) {
+                        resolvedNormal = ni
+                    }
+                }
+                guard resolvedPos.count == refs.count else { continue }
+
+                // Determine face color.
+                let n: SIMD3<Float> = {
+                    if let ni = resolvedNormal {
+                        return normals[ni]
+                    }
+                    // Fallback normal from geometry (first 3 vertices).
+                    let p0 = positions[resolvedPos[0]]
+                    let p1 = positions[resolvedPos[1]]
+                    let p2 = positions[resolvedPos[2]]
+                    return simd_cross(p1 - p0, p2 - p0)
+                }()
+                let c = faceColor(fromNormal: n)
+
+                // Emit per-face vertices (duplicate to keep pure face color).
+                let base = vertices.count
+                for pi in resolvedPos {
+                    let p = positions[pi] * importScale
+                    vertices.append(VertexPC(position: p, color: c))
+                }
+
+                // Triangulate using a fan: (0, i, i+1)
+                // Indices are UInt16 for this demo; guard against overflow.
+                guard vertices.count <= Int(UInt16.max) else {
+                    fatalError("OBJ mesh too large for UInt16 indices (vertexCount=\(vertices.count)).")
+                }
+                let b = UInt16(base)
+                for i in 1..<(resolvedPos.count - 1) {
+                    indices.append(b)
+                    indices.append(b + UInt16(i))
+                    indices.append(b + UInt16(i + 1))
+                }
+
+            default:
+                continue
+            }
+        }
+
+        return (vertices, indices)
     }
 }

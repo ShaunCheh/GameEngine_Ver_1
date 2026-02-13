@@ -9,9 +9,17 @@ extension simd_float4x4 {
         let u = simd_cross(s, f)
 
         // Column-major (simd_float4x4 stores columns).
-        let col0 = SIMD4<Float>(s.x, s.y, s.z, 0)
-        let col1 = SIMD4<Float>(u.x, u.y, u.z, 0)
-        let col2 = SIMD4<Float>(-f.x, -f.y, -f.z, 0)
+        // This is the column-major form of the standard RH lookAt matrix:
+        //
+        // [  s.x   s.y   s.z  -dot(s,eye) ]
+        // [  u.x   u.y   u.z  -dot(u,eye) ]
+        // [ -f.x  -f.y  -f.z   dot(f,eye) ]
+        // [   0     0     0        1      ]
+        //
+        // Note: rows above correspond to camera basis; columns below are the transposed layout.
+        let col0 = SIMD4<Float>(s.x, u.x, -f.x, 0)
+        let col1 = SIMD4<Float>(s.y, u.y, -f.y, 0)
+        let col2 = SIMD4<Float>(s.z, u.z, -f.z, 0)
         let col3 = SIMD4<Float>(
             -simd_dot(s, eye),
             -simd_dot(u, eye),

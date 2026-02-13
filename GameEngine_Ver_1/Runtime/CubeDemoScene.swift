@@ -1,16 +1,11 @@
 import CoreGraphics
 import simd
 
-/// Demo scene: render a cube with a screen-space orbit camera.
+/// Demo scene: render a cube with an orbit camera.
 ///
-/// Screen-space orbit convention (camera-local axes):
-/// - +X: screen right
-/// - +Y: screen up
-/// - +Z: out of the screen (towards viewer)
-///
-/// Drag mapping:
-/// - Horizontal drag rotates around camera-local +Y (screen up)
-/// - Vertical drag rotates around camera-local +X (screen right)
+/// Drag mapping (UI y is down-positive):
+/// - Horizontal drag -> yaw around camera.up
+/// - Vertical drag -> pitch around camera.right
 final class CubeDemoScene {
     struct FrameState {
         var viewMatrix: simd_float4x4
@@ -21,15 +16,7 @@ final class CubeDemoScene {
 
     // MARK: - Orbit camera state
 
-    private var target = SIMD3<Float>(0, 0, 0)
-    private var distance: Float = 3.0
-
-    /// Camera orientation (local -> world).
-    private var q = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
-
-    /// Scalar pitch accumulator for clamping (radians).
-    private var pitch: Float = 0.25
-    private let pitchLimit: Float = 1.4
+    private let camera = OrbitCamera(target: SIMD3<Float>(0, 0, 0), distance: 3.0)
 
     private let minDistance: Float = 1.2
     private let maxDistance: Float = 12.0
@@ -58,8 +45,8 @@ final class CubeDemoScene {
 
         // 1) Zoom (scroll wheel / trackpad scroll)
         if input.scrollDelta.y != 0 {
-            distance -= Float(input.scrollDelta.y) * zoomSpeedUnitsPerScrollPx
-            distance = max(minDistance, min(maxDistance, distance))
+            camera.distance -= Float(input.scrollDelta.y) * zoomSpeedUnitsPerScrollPx
+            camera.distance = max(minDistance, min(maxDistance, camera.distance))
         }
 
         // 2) Rotation (drag)
@@ -118,22 +105,11 @@ final class CubeDemoScene {
         // Dragging up should pitch up => negate dy.
         let pitchDeltaRad = -dyPx * rotationSpeedRadPerPx
 
-        // 1) Yaw: rotate around camera-local +Y (screen up).
-        q = simd_normalize(q * simd_quatf(angle: yawRad, axis: SIMD3<Float>(0, 1, 0)))
-
-        // 2) Pitch: rotate around camera-local +X (screen right), with clamp.
-        let newPitch = max(-pitchLimit, min(pitchLimit, pitch + pitchDeltaRad))
-        let dp = newPitch - pitch
-        pitch = newPitch
-        if dp != 0 {
-            q = simd_normalize(q * simd_quatf(angle: dp, axis: SIMD3<Float>(1, 0, 0)))
-        }
+        camera.rotate(yawRadians: yawRad, pitchRadians: pitchDeltaRad)
     }
 
     private func updateViewMatrix() {
-        let eye = target + q.act(SIMD3<Float>(0, 0, distance))
-        let up = q.act(SIMD3<Float>(0, 1, 0))
-        frameState.viewMatrix = simd_float4x4.lookAtRH(eye: eye, center: target, up: up)
+        frameState.viewMatrix = camera.viewMatrix
         frameState.modelMatrix = matrix_identity_float4x4
     }
 }
