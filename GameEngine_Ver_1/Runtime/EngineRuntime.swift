@@ -69,7 +69,7 @@ final class EngineRuntime {
         events.drain()
         presentation.flushControlCommands()
         demoScene.update(input: input.current)
-        renderer.drawFrame(viewMatrix: demoScene.frameState.viewMatrix,
+        renderer.drawFrame(camera: demoScene.renderCamera,
                            modelMatrix: demoScene.frameState.modelMatrix)
     }
 

@@ -17,6 +17,7 @@ final class CubeDemoScene {
     // MARK: - Orbit camera state
 
     private let camera = OrbitCamera(target: SIMD3<Float>(0, 0, 0), distance: 3.0)
+    private let lens = PerspectiveLens()
 
     private let minDistance: Float = 1.2
     private let maxDistance: Float = 12.0
@@ -133,5 +134,9 @@ final class CubeDemoScene {
     private func updateViewMatrix() {
         frameState.viewMatrix = camera.viewMatrix
         frameState.modelMatrix = matrix_identity_float4x4
+    }
+
+    var renderCamera: RenderCamera {
+        RenderCamera(viewMatrix: frameState.viewMatrix, lens: lens)
     }
 }

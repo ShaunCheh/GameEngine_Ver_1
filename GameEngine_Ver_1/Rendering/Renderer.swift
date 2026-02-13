@@ -30,12 +30,6 @@ final class Renderer {
     private let meshIndexBuffer: MTLBuffer
     private let meshIndexCount: Int
 
-    // MARK: - Camera params
-
-    private let fovYRadians: Float = (60.0 * .pi) / 180.0
-    private let nearZ: Float = 0.1
-    private let farZ: Float = 100.0
-
     init(mtkView: MTKView, viewports: ViewportSystem) {
         self.view = mtkView
         self.viewports = viewports
@@ -59,7 +53,7 @@ final class Renderer {
         self.pipeline = Self.makePipeline(device: device, view: mtkView)
     }
 
-    func drawFrame(viewMatrix: simd_float4x4, modelMatrix: simd_float4x4) {
+    func drawFrame(camera: RenderCamera, modelMatrix: simd_float4x4) {
         guard let v = view,
               let drawable = v.currentDrawable,
               let rpd = v.currentRenderPassDescriptor,
@@ -78,7 +72,7 @@ final class Renderer {
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
 
-        let viewModel = viewMatrix * modelMatrix
+        let viewModel = camera.viewMatrix * modelMatrix
 
         // Camera basis in MODEL space (for billboard labels).
         let invViewModel = simd_inverse(viewModel)
@@ -106,12 +100,7 @@ final class Renderer {
             ))
 
             let aspect = Float(r.size.width / r.size.height)
-            let proj = simd_float4x4.perspectiveRH_ZO(
-                fovyRadians: fovYRadians,
-                aspect: aspect,
-                nearZ: nearZ,
-                farZ: farZ
-            )
+            let proj = camera.projectionMatrix(aspect: aspect)
             var uniforms = Uniforms(mvp: proj * viewModel)
             enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
 
