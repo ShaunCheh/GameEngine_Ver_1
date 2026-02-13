@@ -254,6 +254,7 @@ final class Renderer {
         desc.vertexDescriptor = vd
         desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
         desc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        desc.sampleCount = view.sampleCount
 
         do {
             return try device.makeRenderPipelineState(descriptor: desc)

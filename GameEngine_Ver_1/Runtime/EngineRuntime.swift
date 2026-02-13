@@ -35,6 +35,26 @@ final class EngineRuntime {
         mtkView.depthStencilPixelFormat = .depth32Float
         mtkView.clearDepth = 1.0
 
+        // MSAA (anti-aliasing): reduces jagged edges on model silhouettes.
+        //
+        // Note:
+        // - Must be set BEFORE creating pipeline states in Renderer.
+        // - Also must be supported by the underlying MTLDevice.
+        let desiredSampleCount: Int = {
+#if os(iOS) || os(tvOS) || os(visionOS)
+            return 2
+#else
+            return 4
+#endif
+        }()
+        if let dev = mtkView.device, dev.supportsTextureSampleCount(desiredSampleCount) {
+            mtkView.sampleCount = desiredSampleCount
+        } else if let dev = mtkView.device, dev.supportsTextureSampleCount(2) {
+            mtkView.sampleCount = 2
+        } else {
+            mtkView.sampleCount = 1
+        }
+
         let initial = PresentationSystem.DisplayState(
             windowLogicalSize: .zero,
             scale: 1,
