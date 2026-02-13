@@ -23,6 +23,7 @@ final class CubeDemoScene {
 
     private let rotationSpeedRadPerPx: Float = 0.005
     private let zoomSpeedUnitsPerScrollPx: Float = 0.01
+    private let rollSpeedRadPerRad: Float = 1.0
 
     // MARK: - Touch tracking (in px)
 
@@ -74,6 +75,14 @@ final class CubeDemoScene {
             applyScreenSpaceOrbitDrag(dxPx: Float(mouseRotateDeltaPx.x),
                                       dyPx: Float(mouseRotateDeltaPx.y),
                                       pitchSign: 1)
+        }
+
+        // 3) Roll (Z axis): two-finger rotate gesture / trackpad rotate.
+        if input.rotationDeltaRad != 0 {
+            // Direct manipulation: rotate gesture should match perceived object rotation.
+            // Since we roll the CAMERA, the perceived world/object rotates opposite -> negate.
+            let rollRad = -Float(input.rotationDeltaRad) * rollSpeedRadPerRad
+            camera.rotate(yawRadians: 0, pitchRadians: 0, rollRadians: rollRad)
         }
 
         updateViewMatrix()

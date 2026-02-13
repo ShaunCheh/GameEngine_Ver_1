@@ -48,7 +48,7 @@ final class OrbitCamera {
 
     // MARK: - Rotation
 
-    func rotate(yawRadians: Float, pitchRadians: Float) {
+    func rotate(yawRadians: Float, pitchRadians: Float, rollRadians: Float = 0) {
         if yawRadians != 0 {
             // World-space rotation around camera current up.
             let axis = simd_normalize(up)
@@ -59,6 +59,12 @@ final class OrbitCamera {
             // World-space rotation around camera current right (after yaw).
             let axis = simd_normalize(right)
             orientation = simd_normalize(simd_quatf(angle: pitchRadians, axis: axis) * orientation)
+        }
+
+        if rollRadians != 0 {
+            // World-space rotation around camera current forward (after yaw/pitch).
+            let axis = simd_normalize(forward)
+            orientation = simd_normalize(simd_quatf(angle: rollRadians, axis: axis) * orientation)
         }
     }
 }

@@ -4,10 +4,16 @@ import MetalKit
 
 final class iOSMTKContentView: MTKView {
     weak var ingress: InputIngressPort?
+    private var lastRotationRad: CGFloat = 0
 
     override init(frame: CGRect, device: MTLDevice?) {
         super.init(frame: frame, device: device)
         isMultipleTouchEnabled = true
+
+        // Two-finger rotation -> camera roll (Z axis around view direction).
+        let rotate = UIRotationGestureRecognizer(target: self, action: #selector(onRotateGesture(_:)))
+        rotate.cancelsTouchesInView = false
+        addGestureRecognizer(rotate)
     }
 
     required init(coder: NSCoder) {
@@ -50,6 +56,25 @@ final class iOSMTKContentView: MTKView {
 #endif
 
             ingress.onTouch(id: id, locationLogical: p, phase: phase)
+        }
+    }
+
+    @objc private func onRotateGesture(_ g: UIRotationGestureRecognizer) {
+        guard let ingress else { return }
+
+        switch g.state {
+        case .began:
+            lastRotationRad = g.rotation
+        case .changed:
+            let delta = g.rotation - lastRotationRad
+            lastRotationRad = g.rotation
+            if delta != 0 {
+                ingress.onRotateDeltaRadiansLogical(delta)
+            }
+        case .ended, .cancelled, .failed:
+            lastRotationRad = 0
+        default:
+            break
         }
     }
 }

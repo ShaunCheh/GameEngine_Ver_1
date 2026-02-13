@@ -124,6 +124,17 @@ final class macOSMTKContentView: MTKView {
     override func scrollWheel(with event: NSEvent) {
         ingress?.onScrollLogical(.init(x: event.scrollingDeltaX, y: event.scrollingDeltaY))
     }
+
+    // MARK: - Trackpad gestures
+
+    /// Two-finger rotate gesture on trackpad.
+    /// Note: `event.rotation` is reported in degrees; convert to radians.
+    override func rotate(with event: NSEvent) {
+        // NSEvent rotation direction is opposite of our desired "direct manipulation" feel.
+        // Flip it here (macOS-only) so it matches iOS perception.
+        let rad = -CGFloat(event.rotation) * (.pi / 180.0)
+        ingress?.onRotateDeltaRadiansLogical(rad)
+    }
 }
 
 final class MainViewController: NSViewController {
