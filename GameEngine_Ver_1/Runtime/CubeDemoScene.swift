@@ -50,21 +50,30 @@ final class CubeDemoScene {
         }
 
         // 2) Rotation (drag)
-        var rotateDeltaPx = CGPoint.zero
+        var touchRotateDeltaPx = CGPoint.zero
+        var mouseRotateDeltaPx = CGPoint.zero
 
         // iOS: single touch move rotates (ignore when multi-touch active)
         if !input.touches.isEmpty {
-            rotateDeltaPx = consumeSingleTouchRotateDeltaPx(from: input.touches)
+            touchRotateDeltaPx = consumeSingleTouchRotateDeltaPx(from: input.touches)
         }
 
         // macOS: left mouse drag rotates
         if input.pressedMouseButtons.contains(.left) {
-            rotateDeltaPx.x += input.pointerDeltaPx.x
-            rotateDeltaPx.y += input.pointerDeltaPx.y
+            mouseRotateDeltaPx = input.pointerDeltaPx
         }
 
-        if rotateDeltaPx.x != 0 || rotateDeltaPx.y != 0 {
-            applyScreenSpaceOrbitDrag(dxPx: Float(rotateDeltaPx.x), dyPx: Float(rotateDeltaPx.y))
+        // Apply rotations per source so we can keep platform/input-specific feel.
+        if touchRotateDeltaPx != .zero {
+            // iOS touch feels inverted relative to mouse: flip pitch.
+            applyScreenSpaceOrbitDrag(dxPx: Float(touchRotateDeltaPx.x),
+                                      dyPx: Float(touchRotateDeltaPx.y),
+                                      pitchSign: -1)
+        }
+        if mouseRotateDeltaPx != .zero {
+            applyScreenSpaceOrbitDrag(dxPx: Float(mouseRotateDeltaPx.x),
+                                      dyPx: Float(mouseRotateDeltaPx.y),
+                                      pitchSign: 1)
         }
 
         updateViewMatrix()
@@ -98,12 +107,16 @@ final class CubeDemoScene {
         return delta
     }
 
-    private func applyScreenSpaceOrbitDrag(dxPx: Float, dyPx: Float) {
-        let yawRad = dxPx * rotationSpeedRadPerPx
+    private func applyScreenSpaceOrbitDrag(dxPx: Float, dyPx: Float, pitchSign: Float) {
+        // Convention: map screen drag direction to perceived rotation direction.
+        // (Input Y is down-positive.)
+        //
+        // - Drag left  -> orbit right => object appears to rotate left  => yaw is -dx
+        // - Drag right -> orbit left  => object appears to rotate right => yaw is -dx
+        let yawRad = -dxPx * rotationSpeedRadPerPx
 
-        // Input Y is "down-positive" (UIKit / our macOS unification).
-        // Dragging up should pitch up => negate dy.
-        let pitchDeltaRad = -dyPx * rotationSpeedRadPerPx
+        // Pitch sign can be flipped per input source for UX consistency.
+        let pitchDeltaRad = pitchSign * dyPx * rotationSpeedRadPerPx
 
         camera.rotate(yawRadians: yawRad, pitchRadians: pitchDeltaRad)
     }
