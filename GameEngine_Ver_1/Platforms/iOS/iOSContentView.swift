@@ -10,6 +10,11 @@ final class iOSMTKContentView: MTKView {
         super.init(frame: frame, device: device)
         isMultipleTouchEnabled = true
 
+        // Two-finger pinch -> camera zoom (distance).
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(onPinchGesture(_:)))
+        pinch.cancelsTouchesInView = false
+        addGestureRecognizer(pinch)
+
         // Two-finger rotation -> camera roll (Z axis around view direction).
         let rotate = UIRotationGestureRecognizer(target: self, action: #selector(onRotateGesture(_:)))
         rotate.cancelsTouchesInView = false
@@ -56,6 +61,28 @@ final class iOSMTKContentView: MTKView {
 #endif
 
             ingress.onTouch(id: id, locationLogical: p, phase: phase)
+        }
+    }
+
+    @objc private func onPinchGesture(_ g: UIPinchGestureRecognizer) {
+        guard let ingress else { return }
+
+        switch g.state {
+        case .began:
+            // Reset baseline so subsequent updates are incremental.
+            g.scale = 1
+        case .changed:
+            // Convention: delta > 0 means "zoom in" (content larger).
+            let delta = g.scale - 1
+            if delta != 0 {
+                ingress.onMagnifyDeltaLogical(delta)
+            }
+            // Make it incremental.
+            g.scale = 1
+        case .ended, .cancelled, .failed:
+            g.scale = 1
+        default:
+            break
         }
     }
 

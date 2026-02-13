@@ -22,7 +22,7 @@ final class CubeDemoScene {
     private let maxDistance: Float = 12.0
 
     private let rotationSpeedRadPerPx: Float = 0.005
-    private let zoomSpeedUnitsPerScrollPx: Float = 0.01
+    private let zoomSpeedUnitsPerMagnifyDelta: Float = 6.0
     private let rollSpeedRadPerRad: Float = 1.0
 
     // MARK: - Touch tracking (in px)
@@ -44,9 +44,9 @@ final class CubeDemoScene {
         guard input.serial != lastConsumedInputSerial else { return }
         lastConsumedInputSerial = input.serial
 
-        // 1) Zoom (scroll wheel / trackpad scroll)
-        if input.scrollDelta.y != 0 {
-            camera.distance -= Float(input.scrollDelta.y) * zoomSpeedUnitsPerScrollPx
+        // 1) Zoom (pinch / magnify)
+        if input.magnificationDelta != 0 {
+            camera.distance -= Float(input.magnificationDelta) * zoomSpeedUnitsPerMagnifyDelta
             camera.distance = max(minDistance, min(maxDistance, camera.distance))
         }
 

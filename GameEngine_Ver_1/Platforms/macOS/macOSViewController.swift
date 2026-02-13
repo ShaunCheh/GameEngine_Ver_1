@@ -127,6 +127,12 @@ final class macOSMTKContentView: MTKView {
 
     // MARK: - Trackpad gestures
 
+    /// Two-finger pinch / magnify gesture on trackpad.
+    /// Note: `event.magnification` is a delta (dimensionless).
+    override func magnify(with event: NSEvent) {
+        ingress?.onMagnifyDeltaLogical(CGFloat(event.magnification))
+    }
+
     /// Two-finger rotate gesture on trackpad.
     /// Note: `event.rotation` is reported in degrees; convert to radians.
     override func rotate(with event: NSEvent) {

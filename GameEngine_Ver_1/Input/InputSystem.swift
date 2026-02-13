@@ -15,6 +15,9 @@ final class InputSystem {
         var serial: UInt64 = 0
         var pointerDeltaPx: CGPoint = .zero
         var scrollDelta: CGPoint = .zero
+        /// Pinch / magnify gesture delta (dimensionless), accumulated since last snapshot drain.
+        /// Convention: positive means "zoom in" (content larger, camera closer).
+        var magnificationDelta: Double = 0
         /// Rotation gesture delta (radians), accumulated since last snapshot drain.
         var rotationDeltaRad: Double = 0
         var pressedMouseButtons: Set<MouseButton> = []
@@ -26,6 +29,7 @@ final class InputSystem {
         private let lock = NSLock()
         private var pointerDeltaPx: CGPoint = .zero
         private var scrollDelta: CGPoint = .zero
+        private var magnificationDelta: Double = 0
         private var rotationDeltaRad: Double = 0
         private var pressedMouseButtons: Set<MouseButton> = []
         private var pressedKeys: Set<KeyCode> = []
@@ -41,6 +45,11 @@ final class InputSystem {
             lock.lock(); defer { lock.unlock() }
             scrollDelta.x += d.x
             scrollDelta.y += d.y
+        }
+
+        func recordMagnificationDelta(_ d: Double) {
+            lock.lock(); defer { lock.unlock() }
+            magnificationDelta += d
         }
 
         func recordRotationDeltaRad(_ d: Double) {
@@ -68,6 +77,7 @@ final class InputSystem {
             let snap = InputSnapshot(
                 pointerDeltaPx: pointerDeltaPx,
                 scrollDelta: scrollDelta,
+                magnificationDelta: magnificationDelta,
                 rotationDeltaRad: rotationDeltaRad,
                 pressedMouseButtons: pressedMouseButtons,
                 pressedKeys: pressedKeys,
@@ -75,6 +85,7 @@ final class InputSystem {
             )
             pointerDeltaPx = .zero
             scrollDelta = .zero
+            magnificationDelta = 0
             rotationDeltaRad = 0
             touches.removeAll(keepingCapacity: true)
             return snap
@@ -84,6 +95,7 @@ final class InputSystem {
             lock.lock(); defer { lock.unlock() }
             pointerDeltaPx = .zero
             scrollDelta = .zero
+            magnificationDelta = 0
             rotationDeltaRad = 0
             pressedMouseButtons.removeAll(keepingCapacity: false)
             pressedKeys.removeAll(keepingCapacity: false)
@@ -117,6 +129,7 @@ final class InputSystem {
 protocol InputIngressPort: AnyObject {
     func onPointerDeltaLogical(_ d: CGPoint)
     func onScrollLogical(_ d: CGPoint)
+    func onMagnifyDeltaLogical(_ delta: CGFloat)
     func onRotateDeltaRadiansLogical(_ deltaRadians: CGFloat)
     func onMouseButton(_ b: InputSystem.MouseButton, isDown: Bool)
     func onKey(_ k: InputSystem.KeyCode, isDown: Bool)
@@ -142,6 +155,11 @@ final class InputIngress: InputIngressPort {
 
     func onScrollLogical(_ d: CGPoint) {
         store.recordScrollDelta(d)
+        events.publish(InputSystem.InputDirty())
+    }
+
+    func onMagnifyDeltaLogical(_ delta: CGFloat) {
+        store.recordMagnificationDelta(Double(delta))
         events.publish(InputSystem.InputDirty())
     }
 
