@@ -766,6 +766,146 @@ final class Renderer {
             }
         }
 
+        // Smooth normals (Phong-like shading) for STL triangle soup.
+        //
+        // Why:
+        // - STL usually stores per-triangle normals. If we feed the same normal to all 3 vertices,
+        //   lighting becomes flat per triangle (faceted look).
+        // - To make surfaces look smoother, we compute per-vertex normals by averaging adjacent
+        //   triangle normals at shared vertex positions, with an optional crease-angle to preserve hard edges.
+        Self.applySmoothNormalsForTriSoup(
+            vertices: &vertices,
+            indices: indices,
+            positionQuantizeEps: 1e-4,
+            creaseAngleDeg: 60
+        )
+
         return (vertices, indices)
+    }
+
+    // MARK: - Normal processing
+
+    private struct QuantizedPosKey: Hashable {
+        let x: Int32
+        let y: Int32
+        let z: Int32
+    }
+
+    /// Compute smooth vertex normals for a triangle soup mesh.
+    ///
+    /// - Parameters:
+    ///   - positionQuantizeEps: Position quantization step used to detect "shared vertices" in float space.
+    ///   - creaseAngleDeg: Angle threshold for preserving hard edges. 180 = fully smooth.
+    private static func applySmoothNormalsForTriSoup(
+        vertices: inout [VertexPCN],
+        indices: [UInt32],
+        positionQuantizeEps: Float,
+        creaseAngleDeg: Float
+    ) {
+        guard vertices.count >= 3, indices.count >= 3 else { return }
+
+        let eps = max(positionQuantizeEps, 1e-9)
+        let creaseCos: Float = {
+            let deg = max(0, min(180, creaseAngleDeg))
+            return cos((deg * .pi) / 180.0)
+        }()
+
+        // For each vertex index, store its triangle's (area-weighted) face normal.
+        // (STL path currently generates unique vertices per triangle, but we keep this generic.)
+        var faceNByVertex = Array(repeating: SIMD3<Float>(0, 0, 0), count: vertices.count)
+
+        let triCount = indices.count / 3
+        if triCount == 0 { return }
+
+        for t in 0..<triCount {
+            let i0 = Int(indices[t * 3 + 0])
+            let i1 = Int(indices[t * 3 + 1])
+            let i2 = Int(indices[t * 3 + 2])
+            if i0 < 0 || i0 >= vertices.count || i1 < 0 || i1 >= vertices.count || i2 < 0 || i2 >= vertices.count {
+                continue
+            }
+
+            let p0 = vertices[i0].position
+            let p1 = vertices[i1].position
+            let p2 = vertices[i2].position
+
+            var fn = simd_cross(p1 - p0, p2 - p0) // area-weighted
+            let fnLen2 = simd_length_squared(fn)
+            if fnLen2 < 1e-16 { continue }
+
+            // Orientation fix: align geometric face normal with the stored (STL-provided) normal
+            // to reduce cancellation when averaging (some STL files have inconsistent winding).
+            let ref = vertices[i0].normal
+            if simd_dot(fn, ref) < 0 { fn = -fn }
+
+            faceNByVertex[i0] = fn
+            faceNByVertex[i1] = fn
+            faceNByVertex[i2] = fn
+        }
+
+        // Group vertex indices by quantized position key.
+        var groups: [QuantizedPosKey: [Int]] = [:]
+        groups.reserveCapacity(vertices.count / 3)
+
+        @inline(__always)
+        func key(for p: SIMD3<Float>) -> QuantizedPosKey {
+            let qx = Int32((p.x / eps).rounded())
+            let qy = Int32((p.y / eps).rounded())
+            let qz = Int32((p.z / eps).rounded())
+            return QuantizedPosKey(x: qx, y: qy, z: qz)
+        }
+
+        for i in vertices.indices {
+            groups[key(for: vertices[i].position), default: []].append(i)
+        }
+
+        struct Cluster {
+            var sum: SIMD3<Float>           // accumulated (area-weighted) normal
+            var repUnit: SIMD3<Float>       // representative unit direction for crease test
+            var indices: [Int]              // vertex indices in this cluster
+        }
+
+        // For each group, optionally split by crease angle and write averaged normals.
+        for (_, idxs) in groups {
+            if idxs.count <= 1 { continue }
+
+            var clusters: [Cluster] = []
+            clusters.reserveCapacity(min(4, idxs.count))
+
+            for vi in idxs {
+                let fn = faceNByVertex[vi]
+                let fnLen2 = simd_length_squared(fn)
+                if fnLen2 < 1e-16 { continue }
+                let unit = fn / sqrt(fnLen2)
+
+                var matched = false
+                for ci in clusters.indices {
+                    // If close enough in angle, merge into this cluster.
+                    if simd_dot(unit, clusters[ci].repUnit) >= creaseCos {
+                        clusters[ci].sum += fn
+                        let sLen2 = simd_length_squared(clusters[ci].sum)
+                        if sLen2 > 1e-16 {
+                            clusters[ci].repUnit = clusters[ci].sum / sqrt(sLen2)
+                        }
+                        clusters[ci].indices.append(vi)
+                        matched = true
+                        break
+                    }
+                }
+
+                if !matched {
+                    clusters.append(Cluster(sum: fn, repUnit: unit, indices: [vi]))
+                }
+            }
+
+            for c in clusters {
+                let sLen2 = simd_length_squared(c.sum)
+                if sLen2 < 1e-16 { continue }
+                let n = c.sum / sqrt(sLen2)
+                for vi in c.indices {
+                    vertices[vi].normal = n
+                }
+            }
+        }
     }
 }
