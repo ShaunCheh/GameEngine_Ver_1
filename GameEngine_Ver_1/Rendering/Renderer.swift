@@ -31,12 +31,11 @@ final class Renderer {
         var mvp: simd_float4x4
     }
 
-    private struct UniformsLit {
+    private struct MeshUniformsLit {
         var mvp: simd_float4x4
+        var modelView: simd_float4x4
         /// Transforms MODEL-space normals into VIEW space.
         var normalMatrix: simd_float3x3
-        /// xyz: light direction in view space, w: ambient intensity.
-        var lightDirVS_ambient: SIMD4<Float>
     }
 
     // MARK: - Core
@@ -56,6 +55,7 @@ final class Renderer {
     private let meshIndexBuffer: MTLBuffer
     private let meshIndexCount: Int
     private let meshShadingMode: MeshShadingMode
+    private let lightingUniformsBuffer: MTLBuffer
 
     init(
         mtkView: MTKView,
@@ -106,9 +106,10 @@ final class Renderer {
             fragmentFnName: "fragment_lit",
             label: "Pipeline.LitLambert"
         )
+        self.lightingUniformsBuffer = LightingSystem.makeLightingBuffer(device: device)
     }
 
-    func drawFrame(camera: RenderCamera, modelMatrix: simd_float4x4) {
+    func drawFrame(camera: RenderCamera, lighting: RenderLightingRig, modelMatrix: simd_float4x4) {
         guard let v = view,
               let drawable = v.currentDrawable,
               let rpd = v.currentRenderPassDescriptor,
@@ -128,12 +129,10 @@ final class Renderer {
 
         let viewModel = camera.viewMatrix * modelMatrix
 
-        // Directional light (WORLD space), transformed into VIEW space once per frame.
-        let lightDirWorld = simd_normalize(SIMD3<Float>(0.35, 0.85, 0.25))
-        let lightDirVS4 = camera.viewMatrix * SIMD4<Float>(lightDirWorld, 0.0)
-        let lightDirVS = simd_normalize(SIMD3<Float>(lightDirVS4.x, lightDirVS4.y, lightDirVS4.z))
-        let ambient: Float = 0.18
-        let lightDirVS_ambient = SIMD4<Float>(lightDirVS.x, lightDirVS.y, lightDirVS.z, ambient)
+        // Lighting: Scene rig -> VIEW-space GPU buffer. (Only used by lit pipeline.)
+        if meshShadingMode == .litLambert {
+            LightingSystem.writeGPUUniforms(rig: lighting, viewMatrix: camera.viewMatrix, into: lightingUniformsBuffer)
+        }
 
         // Camera basis in MODEL space (for billboard labels).
         let invViewModel = simd_inverse(viewModel)
@@ -189,9 +188,9 @@ final class Renderer {
                     SIMD3<Float>(viewModel.columns.2.x, viewModel.columns.2.y, viewModel.columns.2.z)
                 ))
                 let normalMatrix = simd_transpose(simd_inverse(mv3))
-                var uniformsLit = UniformsLit(mvp: mvp, normalMatrix: normalMatrix, lightDirVS_ambient: lightDirVS_ambient)
-                enc.setVertexBytes(&uniformsLit, length: MemoryLayout<UniformsLit>.stride, index: 1)
-                enc.setFragmentBytes(&uniformsLit, length: MemoryLayout<UniformsLit>.stride, index: 1)
+                var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
+                enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
+                enc.setFragmentBuffer(lightingUniformsBuffer, offset: 0, index: 2)
                 enc.setVertexBuffer(meshVertexBuffer, offset: 0, index: 0)
                 enc.drawIndexedPrimitives(
                     type: .triangle,

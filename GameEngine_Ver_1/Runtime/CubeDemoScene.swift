@@ -18,6 +18,7 @@ final class CubeDemoScene {
 
     private let camera = OrbitCamera(target: SIMD3<Float>(0, 0, 0), distance: 3.0)
     private let lens = PerspectiveLens()
+    private let lighting = RenderLightingRig.headlightPoint()
 
     private let minDistance: Float = 1.2
     private let maxDistance: Float = 12.0
@@ -138,5 +139,9 @@ final class CubeDemoScene {
 
     var renderCamera: RenderCamera {
         RenderCamera(viewMatrix: frameState.viewMatrix, lens: lens)
+    }
+
+    var renderLighting: RenderLightingRig {
+        lighting
     }
 }

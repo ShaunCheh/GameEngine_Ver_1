@@ -75,6 +75,7 @@ final class EngineRuntime {
         presentation.flushControlCommands()
         demoScene.update(input: input.current)
         renderer.drawFrame(camera: demoScene.renderCamera,
+                           lighting: demoScene.renderLighting,
                            modelMatrix: demoScene.frameState.modelMatrix)
     }
 

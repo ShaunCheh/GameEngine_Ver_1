@@ -37,37 +37,88 @@ struct VertexInLit {
     float3 normal   [[attribute(2)]];
 };
 
-struct UniformsLit {
+struct MeshUniformsLit {
     float4x4 mvp;
+    float4x4 modelView;
     float3x3 normalMatrix;
-    float4 lightDirVS_ambient; // xyz: light direction in view space, w: ambient intensity
 };
 
 struct VertexOutLit {
     float4 position [[position]];
     float3 albedo;
+    float3 posVS;
     float3 normalVS;
 };
 
+// Must match `LightingSystem.maxLights` in Swift.
+constant uint kMaxLights = 8;
+
+// Packed light as 3 float4s (mirrors Swift `LightingSystem.LightGPU`).
+struct LightGPU {
+    float4 posVS_type;        // xyz=posVS (point), w=type (0=directional, 1=point)
+    float4 dirVS_range;       // xyz=dirVS (directional), w=range (point)
+    float4 color_intensity;   // rgb=color, w=intensity
+};
+
+struct LightingUniforms {
+    uint lightCount;
+    float ambient;
+    float2 _pad0;
+    LightGPU lights[kMaxLights];
+};
+
 vertex VertexOutLit vertex_lit(VertexInLit in [[stage_in]],
-                               constant UniformsLit& u [[buffer(1)]])
+                               constant MeshUniformsLit& u [[buffer(1)]])
 {
     VertexOutLit out;
-    out.position = u.mvp * float4(in.position, 1.0);
+    const float4 posMS = float4(in.position, 1.0);
+    out.position = u.mvp * posMS;
     out.albedo = in.albedo;
+    out.posVS = (u.modelView * posMS).xyz;
     out.normalVS = normalize(u.normalMatrix * in.normal);
     return out;
 }
 
 fragment float4 fragment_lit(VertexOutLit in [[stage_in]],
-                             constant UniformsLit& u [[buffer(1)]])
+                             constant LightingUniforms& lighting [[buffer(2)]])
 {
     const float3 N = normalize(in.normalVS);
-    const float3 L = normalize(u.lightDirVS_ambient.xyz);
-    const float ambient = u.lightDirVS_ambient.w;
+    float3 rgb = in.albedo * lighting.ambient;
 
-    const float ndotl = max(dot(N, L), 0.0);
-    const float3 rgb = in.albedo * (ambient + ndotl);
+    const uint count = min(lighting.lightCount, kMaxLights);
+    for (uint i = 0; i < count; ++i) {
+        const LightGPU l = lighting.lights[i];
+        const float type = l.posVS_type.w; // 0=directional, 1=point
+
+        float3 L = float3(0.0, 0.0, 1.0);
+        float atten = 1.0;
+
+        if (type < 0.5) {
+            // Directional: constant to-light direction in VIEW space.
+            L = normalize(l.dirVS_range.xyz);
+        } else {
+            // Point: compute to-light vector in VIEW space and apply simple range falloff.
+            const float3 lightPosVS = l.posVS_type.xyz;
+            const float3 toLight = lightPosVS - in.posVS;
+            const float dist = length(toLight);
+            if (dist > 1e-4) {
+                L = toLight / dist;
+            }
+
+            const float range = l.dirVS_range.w;
+            if (range > 0.0) {
+                const float t = clamp(1.0 - (dist / range), 0.0, 1.0);
+                atten = t * t;
+            }
+        }
+
+        const float ndotl = max(dot(N, L), 0.0);
+        const float3 lightColor = l.color_intensity.rgb;
+        const float intensity = l.color_intensity.w;
+
+        rgb += in.albedo * lightColor * (intensity * ndotl * atten);
+    }
+
     return float4(rgb, 1.0);
 }
 
