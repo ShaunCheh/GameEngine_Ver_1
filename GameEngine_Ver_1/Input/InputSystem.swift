@@ -10,6 +10,9 @@ final class InputSystem {
     struct TouchPoint: Equatable { var id: Int; var positionPx: CGPoint; var phase: TouchPhase }
 
     struct InputSnapshot: Equatable {
+        /// Monotonic serial that changes whenever a new snapshot is drained.
+        /// Use this to consume pointer/touch deltas exactly once.
+        var serial: UInt64 = 0
         var pointerDeltaPx: CGPoint = .zero
         var scrollDelta: CGPoint = .zero
         var pressedMouseButtons: Set<MouseButton> = []
@@ -81,12 +84,16 @@ final class InputSystem {
 
     private let store: InputAccumulatorStore
     private(set) var current: InputSnapshot = .init()
+    private var serialCounter: UInt64 = 0
 
     init(store: InputAccumulatorStore, events: EventBus) {
         self.store = store
         events.subscribe(InputDirty.self) { [weak self] _ in
             guard let self else { return }
-            self.current = self.store.drainSnapshot()
+            var snap = self.store.drainSnapshot()
+            self.serialCounter &+= 1
+            snap.serial = self.serialCounter
+            self.current = snap
         }
     }
 
