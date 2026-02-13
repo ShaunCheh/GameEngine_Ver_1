@@ -8,16 +8,35 @@ enum RenderMeshResource: Equatable {
     case stl(name: String)
 }
 
+/// How the main mesh should be shaded.
+enum MeshShadingMode: Equatable {
+    /// Use the vertex albedo (debug / pure colors), no lighting.
+    case unlitVertexColor
+    /// Lambert diffuse + ambient, using vertex normals.
+    case litLambert
+}
+
 final class Renderer {
     // MARK: - Types
 
-    private struct VertexPC {
+    private struct VertexPCN {
         var position: SIMD3<Float>
+        /// Base color / albedo (used by both unlit + lit).
         var color: SIMD3<Float>
+        /// Vertex normal in MODEL space.
+        var normal: SIMD3<Float>
     }
 
     private struct Uniforms {
         var mvp: simd_float4x4
+    }
+
+    private struct UniformsLit {
+        var mvp: simd_float4x4
+        /// Transforms MODEL-space normals into VIEW space.
+        var normalMatrix: simd_float3x3
+        /// xyz: light direction in view space, w: ambient intensity.
+        var lightDirVS_ambient: SIMD4<Float>
     }
 
     // MARK: - Core
@@ -29,16 +48,24 @@ final class Renderer {
 
     // MARK: - GPU resources
 
-    private let pipeline: MTLRenderPipelineState
+    private let pipelineUnlit: MTLRenderPipelineState
+    private let pipelineLit: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
 
     private let meshVertexBuffer: MTLBuffer
     private let meshIndexBuffer: MTLBuffer
     private let meshIndexCount: Int
+    private let meshShadingMode: MeshShadingMode
 
-    init(mtkView: MTKView, viewports: ViewportSystem, meshResource: RenderMeshResource = .obj(name: "cube")) {
+    init(
+        mtkView: MTKView,
+        viewports: ViewportSystem,
+        meshResource: RenderMeshResource = .obj(name: "cube"),
+        meshShadingMode: MeshShadingMode = .unlitVertexColor
+    ) {
         self.view = mtkView
         self.viewports = viewports
+        self.meshShadingMode = meshShadingMode
         guard let device = mtkView.device else {
             fatalError("MTKView.device must be set before creating Renderer")
         }
@@ -65,7 +92,20 @@ final class Renderer {
         self.meshIndexCount = mesh.indexCount
 
         self.depthState = Self.makeDepthState(device: device)
-        self.pipeline = Self.makePipeline(device: device, view: mtkView)
+        self.pipelineUnlit = Self.makePipeline(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_main",
+            fragmentFnName: "fragment_main",
+            label: "Pipeline.UnlitVertexColor"
+        )
+        self.pipelineLit = Self.makePipeline(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_lit",
+            fragmentFnName: "fragment_lit",
+            label: "Pipeline.LitLambert"
+        )
     }
 
     func drawFrame(camera: RenderCamera, modelMatrix: simd_float4x4) {
@@ -82,12 +122,18 @@ final class Renderer {
             depth.clearDepth = 1.0
         }
 
-        enc.setRenderPipelineState(pipeline)
         enc.setDepthStencilState(depthState)
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
 
         let viewModel = camera.viewMatrix * modelMatrix
+
+        // Directional light (WORLD space), transformed into VIEW space once per frame.
+        let lightDirWorld = simd_normalize(SIMD3<Float>(0.35, 0.85, 0.25))
+        let lightDirVS4 = camera.viewMatrix * SIMD4<Float>(lightDirWorld, 0.0)
+        let lightDirVS = simd_normalize(SIMD3<Float>(lightDirVS4.x, lightDirVS4.y, lightDirVS4.z))
+        let ambient: Float = 0.18
+        let lightDirVS_ambient = SIMD4<Float>(lightDirVS.x, lightDirVS.y, lightDirVS.z, ambient)
 
         // Camera basis in MODEL space (for billboard labels).
         let invViewModel = simd_inverse(viewModel)
@@ -116,23 +162,53 @@ final class Renderer {
 
             let aspect = Float(r.size.width / r.size.height)
             let proj = camera.projectionMatrix(aspect: aspect)
-            var uniforms = Uniforms(mvp: proj * viewModel)
-            enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            let mvp = proj * viewModel
 
-            // 1) Solid-color mesh (triangles)
-            enc.setVertexBuffer(meshVertexBuffer, offset: 0, index: 0)
-            enc.drawIndexedPrimitives(
-                type: .triangle,
-                indexCount: meshIndexCount,
-                indexType: .uint32,
-                indexBuffer: meshIndexBuffer,
-                indexBufferOffset: 0
-            )
+            // 1) Main mesh (triangles)
+            switch meshShadingMode {
+            case .unlitVertexColor:
+                enc.setRenderPipelineState(pipelineUnlit)
+                var uniforms = Uniforms(mvp: mvp)
+                enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+                enc.setVertexBuffer(meshVertexBuffer, offset: 0, index: 0)
+                enc.drawIndexedPrimitives(
+                    type: .triangle,
+                    indexCount: meshIndexCount,
+                    indexType: .uint32,
+                    indexBuffer: meshIndexBuffer,
+                    indexBufferOffset: 0
+                )
+
+            case .litLambert:
+                enc.setRenderPipelineState(pipelineLit)
+                // Some Swift/SDK versions don't provide simd_float3x3(simd_float4x4) initializer.
+                // Extract the upper-left 3x3 (MODEL->VIEW rotation/scale) explicitly.
+                let mv3 = simd_float3x3(columns: (
+                    SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
+                    SIMD3<Float>(viewModel.columns.1.x, viewModel.columns.1.y, viewModel.columns.1.z),
+                    SIMD3<Float>(viewModel.columns.2.x, viewModel.columns.2.y, viewModel.columns.2.z)
+                ))
+                let normalMatrix = simd_transpose(simd_inverse(mv3))
+                var uniformsLit = UniformsLit(mvp: mvp, normalMatrix: normalMatrix, lightDirVS_ambient: lightDirVS_ambient)
+                enc.setVertexBytes(&uniformsLit, length: MemoryLayout<UniformsLit>.stride, index: 1)
+                enc.setFragmentBytes(&uniformsLit, length: MemoryLayout<UniformsLit>.stride, index: 1)
+                enc.setVertexBuffer(meshVertexBuffer, offset: 0, index: 0)
+                enc.drawIndexedPrimitives(
+                    type: .triangle,
+                    indexCount: meshIndexCount,
+                    indexType: .uint32,
+                    indexBuffer: meshIndexBuffer,
+                    indexBufferOffset: 0
+                )
+            }
 
             // 2) XYZ axes + labels (lines)
+            enc.setRenderPipelineState(pipelineUnlit)
+            var uniformsAxes = Uniforms(mvp: mvp)
+            enc.setVertexBytes(&uniformsAxes, length: MemoryLayout<Uniforms>.stride, index: 1)
             axisLineVertices.withUnsafeBufferPointer { buf in
                 guard let base = buf.baseAddress, buf.count > 0 else { return }
-                enc.setVertexBytes(base, length: buf.count * MemoryLayout<VertexPC>.stride, index: 0)
+                enc.setVertexBytes(base, length: buf.count * MemoryLayout<VertexPCN>.stride, index: 0)
                 enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: buf.count)
             }
         }
@@ -144,13 +220,19 @@ final class Renderer {
 
     // MARK: - Builders
 
-    private static func makePipeline(device: MTLDevice, view: MTKView) -> MTLRenderPipelineState {
+    private static func makePipeline(
+        device: MTLDevice,
+        view: MTKView,
+        vertexFnName: String,
+        fragmentFnName: String,
+        label: String
+    ) -> MTLRenderPipelineState {
         guard let library = device.makeDefaultLibrary() else {
             fatalError("Failed to create default Metal library (missing .metal sources?)")
         }
-        guard let vertexFn = library.makeFunction(name: "vertex_main"),
-              let fragFn = library.makeFunction(name: "fragment_main") else {
-            fatalError("Failed to find Metal shader functions (vertex_main / fragment_main)")
+        guard let vertexFn = library.makeFunction(name: vertexFnName),
+              let fragFn = library.makeFunction(name: fragmentFnName) else {
+            fatalError("Failed to find Metal shader functions (\(vertexFnName) / \(fragmentFnName))")
         }
 
         let vd = MTLVertexDescriptor()
@@ -160,11 +242,14 @@ final class Renderer {
         vd.attributes[1].format = .float3
         vd.attributes[1].offset = MemoryLayout<SIMD3<Float>>.stride
         vd.attributes[1].bufferIndex = 0
-        vd.layouts[0].stride = MemoryLayout<VertexPC>.stride
+        vd.attributes[2].format = .float3
+        vd.attributes[2].offset = MemoryLayout<SIMD3<Float>>.stride * 2
+        vd.attributes[2].bufferIndex = 0
+        vd.layouts[0].stride = MemoryLayout<VertexPCN>.stride
         vd.layouts[0].stepFunction = .perVertex
 
         let desc = MTLRenderPipelineDescriptor()
-        desc.label = "Pipeline.BasicVertexColor"
+        desc.label = label
         desc.vertexFunction = vertexFn
         desc.fragmentFunction = fragFn
         desc.vertexDescriptor = vd
@@ -262,18 +347,32 @@ final class Renderer {
         let cPosZ = SIMD3<Float>(0, 0, 1) // +Z blue
         let cNegZ = SIMD3<Float>(1, 1, 0) // -Z yellow
 
-        var vertices: [VertexPC] = []
+        let nPosX = SIMD3<Float>( 1, 0, 0)
+        let nNegX = SIMD3<Float>(-1, 0, 0)
+        let nPosY = SIMD3<Float>( 0, 1, 0)
+        let nNegY = SIMD3<Float>( 0,-1, 0)
+        let nPosZ = SIMD3<Float>( 0, 0, 1)
+        let nNegZ = SIMD3<Float>( 0, 0,-1)
+
+        var vertices: [VertexPCN] = []
         vertices.reserveCapacity(24)
         var indices: [UInt32] = []
         indices.reserveCapacity(36)
 
         @inline(__always)
-        func addFace(_ v0: SIMD3<Float>, _ v1: SIMD3<Float>, _ v2: SIMD3<Float>, _ v3: SIMD3<Float>, color: SIMD3<Float>) {
+        func addFace(
+            _ v0: SIMD3<Float>,
+            _ v1: SIMD3<Float>,
+            _ v2: SIMD3<Float>,
+            _ v3: SIMD3<Float>,
+            color: SIMD3<Float>,
+            normal: SIMD3<Float>
+        ) {
             let base = UInt32(vertices.count)
-            vertices.append(VertexPC(position: v0, color: color))
-            vertices.append(VertexPC(position: v1, color: color))
-            vertices.append(VertexPC(position: v2, color: color))
-            vertices.append(VertexPC(position: v3, color: color))
+            vertices.append(VertexPCN(position: v0, color: color, normal: normal))
+            vertices.append(VertexPCN(position: v1, color: color, normal: normal))
+            vertices.append(VertexPCN(position: v2, color: color, normal: normal))
+            vertices.append(VertexPCN(position: v3, color: color, normal: normal))
             indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
         }
 
@@ -285,37 +384,43 @@ final class Renderer {
                 SIMD3<Float>( h,  h, -h),
                 SIMD3<Float>( h,  h,  h),
                 SIMD3<Float>( h, -h,  h),
-                color: cPosX)
+                color: cPosX,
+                normal: nPosX)
         // -X
         addFace(SIMD3<Float>(-h, -h, -h),
                 SIMD3<Float>(-h, -h,  h),
                 SIMD3<Float>(-h,  h,  h),
                 SIMD3<Float>(-h,  h, -h),
-                color: cNegX)
+                color: cNegX,
+                normal: nNegX)
         // +Y
         addFace(SIMD3<Float>(-h,  h, -h),
                 SIMD3<Float>(-h,  h,  h),
                 SIMD3<Float>( h,  h,  h),
                 SIMD3<Float>( h,  h, -h),
-                color: cPosY)
+                color: cPosY,
+                normal: nPosY)
         // -Y
         addFace(SIMD3<Float>(-h, -h, -h),
                 SIMD3<Float>( h, -h, -h),
                 SIMD3<Float>( h, -h,  h),
                 SIMD3<Float>(-h, -h,  h),
-                color: cNegY)
+                color: cNegY,
+                normal: nNegY)
         // +Z
         addFace(SIMD3<Float>(-h, -h,  h),
                 SIMD3<Float>( h, -h,  h),
                 SIMD3<Float>( h,  h,  h),
                 SIMD3<Float>(-h,  h,  h),
-                color: cPosZ)
+                color: cPosZ,
+                normal: nPosZ)
         // -Z
         addFace(SIMD3<Float>( h, -h, -h),
                 SIMD3<Float>(-h, -h, -h),
                 SIMD3<Float>(-h,  h, -h),
                 SIMD3<Float>( h,  h, -h),
-                color: cNegZ)
+                color: cNegZ,
+                normal: nNegZ)
 
         return Self.makeMeshBuffers(device: device, vertices: vertices, indices: indices,
                                     vertexLabel: "Mesh.Cube.Vertices", indexLabel: "Mesh.Cube.Indices")
@@ -324,14 +429,15 @@ final class Renderer {
     // MARK: - Debug lines (axes + labels)
 
     private static func makeAxesAndLabelsLineVertices(cameraRightModel: SIMD3<Float>,
-                                                      cameraUpModel: SIMD3<Float>) -> [VertexPC] {
-        var out: [VertexPC] = []
+                                                      cameraUpModel: SIMD3<Float>) -> [VertexPCN] {
+        var out: [VertexPCN] = []
         out.reserveCapacity(64)
 
         @inline(__always)
         func addLine(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>) {
-            out.append(VertexPC(position: a, color: c))
-            out.append(VertexPC(position: b, color: c))
+            let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline, but keeps vertex stride consistent
+            out.append(VertexPCN(position: a, color: c, normal: n))
+            out.append(VertexPCN(position: b, color: c, normal: n))
         }
 
         let origin = SIMD3<Float>(0, 0, 0)
@@ -394,13 +500,13 @@ final class Renderer {
 
     private static func makeMeshBuffers(
         device: MTLDevice,
-        vertices: [VertexPC],
+        vertices: [VertexPCN],
         indices: [UInt32],
         vertexLabel: String,
         indexLabel: String
     ) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int) {
         guard let vb = device.makeBuffer(bytes: vertices,
-                                         length: MemoryLayout<VertexPC>.stride * vertices.count,
+                                         length: MemoryLayout<VertexPCN>.stride * vertices.count,
                                          options: []) else {
             fatalError("Failed to create mesh vertex buffer")
         }
@@ -416,7 +522,7 @@ final class Renderer {
         return (vb, ib, indices.count)
     }
 
-    private static func parseObjToFaceColoredMesh(text: String, importScale: Float) -> (vertices: [VertexPC], indices: [UInt32]) {
+    private static func parseObjToFaceColoredMesh(text: String, importScale: Float) -> (vertices: [VertexPCN], indices: [UInt32]) {
         struct FaceRef {
             let posRaw: Int
             let normalRaw: Int?
@@ -425,7 +531,7 @@ final class Renderer {
         var positions: [SIMD3<Float>] = []
         var normals: [SIMD3<Float>] = []
 
-        var vertices: [VertexPC] = []
+        var vertices: [VertexPCN] = []
         var indices: [UInt32] = []
 
         func resolveIndex(raw: Int, count: Int) -> Int? {
@@ -509,36 +615,43 @@ final class Renderer {
                 // Resolve position indices.
                 var resolvedPos: [Int] = []
                 resolvedPos.reserveCapacity(refs.count)
-                var resolvedNormal: Int? = nil
+                var resolvedNormalPerVertex: [Int?] = []
+                resolvedNormalPerVertex.reserveCapacity(refs.count)
 
                 for r in refs {
                     guard let pi = resolveIndex(raw: r.posRaw, count: positions.count) else { resolvedPos.removeAll(); break }
                     resolvedPos.append(pi)
 
-                    if resolvedNormal == nil, let nr = r.normalRaw, let ni = resolveIndex(raw: nr, count: normals.count) {
-                        resolvedNormal = ni
+                    if let nr = r.normalRaw, let ni = resolveIndex(raw: nr, count: normals.count) {
+                        resolvedNormalPerVertex.append(ni)
+                    } else {
+                        resolvedNormalPerVertex.append(nil)
                     }
                 }
                 guard resolvedPos.count == refs.count else { continue }
 
-                // Determine face color.
-                let n: SIMD3<Float> = {
-                    if let ni = resolvedNormal {
-                        return normals[ni]
-                    }
-                    // Fallback normal from geometry (first 3 vertices).
-                    let p0 = positions[resolvedPos[0]]
-                    let p1 = positions[resolvedPos[1]]
-                    let p2 = positions[resolvedPos[2]]
-                    return simd_cross(p1 - p0, p2 - p0)
-                }()
-                let c = faceColor(fromNormal: n)
+                // Face normal fallback (geometry).
+                let p0g = positions[resolvedPos[0]]
+                let p1g = positions[resolvedPos[1]]
+                let p2g = positions[resolvedPos[2]]
+                let faceNGeom = simd_cross(p1g - p0g, p2g - p0g)
+
+                // Determine face color (debug palette, based on face normal).
+                let c = faceColor(fromNormal: faceNGeom)
 
                 // Emit per-face vertices (duplicate to keep pure face color).
                 let base = vertices.count
-                for pi in resolvedPos {
+                for (localIdx, pi) in resolvedPos.enumerated() {
                     let p = positions[pi] * importScale
-                    vertices.append(VertexPC(position: p, color: c))
+                    let nRaw: SIMD3<Float> = {
+                        if let ni = resolvedNormalPerVertex[localIdx] {
+                            return normals[ni]
+                        }
+                        return faceNGeom
+                    }()
+                    let nLen2 = simd_length_squared(nRaw)
+                    let nn = (nLen2 > 1e-10) ? (nRaw / sqrt(nLen2)) : SIMD3<Float>(0, 1, 0)
+                    vertices.append(VertexPCN(position: p, color: c, normal: nn))
                 }
 
                 // Triangulate using a fan: (0, i, i+1)
@@ -560,7 +673,7 @@ final class Renderer {
     private static func parseBinaryStlToFaceColoredMesh(
         data: Data,
         normalizeToMaxExtent targetMaxExtent: Float
-    ) -> (vertices: [VertexPC], indices: [UInt32])? {
+    ) -> (vertices: [VertexPCN], indices: [UInt32])? {
         // Binary STL layout:
         // - 80 bytes header
         // - UInt32 triangle count (LE)
@@ -581,7 +694,7 @@ final class Renderer {
         let expectedSize = 84 + Int(triCount) * 50
         guard data.count >= expectedSize else { return nil }
 
-        var vertices: [VertexPC] = []
+        var vertices: [VertexPCN] = []
         vertices.reserveCapacity(Int(triCount) * 3)
         var indices: [UInt32] = []
         indices.reserveCapacity(Int(triCount) * 3)
@@ -599,8 +712,7 @@ final class Renderer {
             return Float(bitPattern: raw)
         }
 
-        @inline(__always)
-        func clamp01(_ x: Float) -> Float { max(0, min(1, x)) }
+        let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral (use lighting to show form)
 
         for i in 0..<Int(triCount) {
             let baseOff = 84 + i * 50
@@ -609,11 +721,6 @@ final class Renderer {
             let ny = readFloatLE(baseOff + 4)
             let nz = readFloatLE(baseOff + 8)
             let n = SIMD3<Float>(nx, ny, nz)
-
-            // Cheap “pseudo lighting” color from normal direction.
-            let nLen2 = simd_length_squared(n)
-            let nn = (nLen2 > 1e-10) ? (n / sqrt(nLen2)) : SIMD3<Float>(0, 1, 0)
-            let c = SIMD3<Float>(clamp01(abs(nn.x)), clamp01(abs(nn.y)), clamp01(abs(nn.z)))
 
             let v0 = SIMD3<Float>(readFloatLE(baseOff + 12),
                                   readFloatLE(baseOff + 16),
@@ -628,10 +735,20 @@ final class Renderer {
             minV = simd_min(minV, simd_min(v0, simd_min(v1, v2)))
             maxV = simd_max(maxV, simd_max(v0, simd_max(v1, v2)))
 
+            // Normal: prefer STL-provided; fallback to geometric face normal if missing/degenerate.
+            let geomN = simd_cross(v1 - v0, v2 - v0)
+            let chosenN: SIMD3<Float> = {
+                let nLen2 = simd_length_squared(n)
+                if nLen2 > 1e-10 { return n }
+                return geomN
+            }()
+            let chosenLen2 = simd_length_squared(chosenN)
+            let nn = (chosenLen2 > 1e-10) ? (chosenN / sqrt(chosenLen2)) : SIMD3<Float>(0, 1, 0)
+
             let baseIndex = UInt32(vertices.count)
-            vertices.append(VertexPC(position: v0, color: c))
-            vertices.append(VertexPC(position: v1, color: c))
-            vertices.append(VertexPC(position: v2, color: c))
+            vertices.append(VertexPCN(position: v0, color: albedo, normal: nn))
+            vertices.append(VertexPCN(position: v1, color: albedo, normal: nn))
+            vertices.append(VertexPCN(position: v2, color: albedo, normal: nn))
 
             indices.append(baseIndex)
             indices.append(baseIndex + 1)

@@ -58,7 +58,12 @@ final class EngineRuntime {
         self.presentation.bindControlPort(presentationControl)
 
         self.renderSurface = RenderSurface(mtkView: mtkView, events: events)
-        self.renderer = Renderer(mtkView: mtkView, viewports: viewports, meshResource: .stl(name: "nier_2b"))
+        self.renderer = Renderer(
+            mtkView: mtkView,
+            viewports: viewports,
+            meshResource: .stl(name: "nier_2b"),
+            meshShadingMode: .litLambert
+        )
     }
 
     func refreshPresentationSample() {
