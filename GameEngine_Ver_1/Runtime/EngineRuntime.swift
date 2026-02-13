@@ -23,7 +23,7 @@ final class EngineRuntime {
 
     let renderSurface: RenderSurface
     let renderer: Renderer
-    private let demoScene = CubeDemoScene()
+    private let demoScene = Nier2BScene()
 
     init(
         mtkView: MTKView,
@@ -58,7 +58,7 @@ final class EngineRuntime {
         self.presentation.bindControlPort(presentationControl)
 
         self.renderSurface = RenderSurface(mtkView: mtkView, events: events)
-        self.renderer = Renderer(mtkView: mtkView, viewports: viewports)
+        self.renderer = Renderer(mtkView: mtkView, viewports: viewports, meshResource: .stl(name: "nier_2b"))
     }
 
     func refreshPresentationSample() {

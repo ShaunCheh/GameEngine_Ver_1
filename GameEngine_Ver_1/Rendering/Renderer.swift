@@ -2,6 +2,12 @@ import Foundation
 import MetalKit
 import simd
 
+/// Which mesh resource `Renderer` should load and draw.
+enum RenderMeshResource: Equatable {
+    case obj(name: String)
+    case stl(name: String)
+}
+
 final class Renderer {
     // MARK: - Types
 
@@ -30,7 +36,7 @@ final class Renderer {
     private let meshIndexBuffer: MTLBuffer
     private let meshIndexCount: Int
 
-    init(mtkView: MTKView, viewports: ViewportSystem) {
+    init(mtkView: MTKView, viewports: ViewportSystem, meshResource: RenderMeshResource = .obj(name: "cube")) {
         self.view = mtkView
         self.viewports = viewports
         guard let device = mtkView.device else {
@@ -43,8 +49,17 @@ final class Renderer {
         self.queue = q
 
         // Build GPU resources.
-        let mesh = Self.makeObjMesh(device: device, resourceName: "cube", resourceExtension: "obj")
-            ?? Self.makeCubeMesh(device: device)
+        let mesh: (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int) = {
+            switch meshResource {
+            case .stl(let name):
+                return Self.makeStlMesh(device: device, resourceName: name, resourceExtension: "stl")
+                    ?? Self.makeObjMesh(device: device, resourceName: "cube", resourceExtension: "obj")
+                    ?? Self.makeCubeMesh(device: device)
+            case .obj(let name):
+                return Self.makeObjMesh(device: device, resourceName: name, resourceExtension: "obj")
+                    ?? Self.makeCubeMesh(device: device)
+            }
+        }()
         self.meshVertexBuffer = mesh.vertexBuffer
         self.meshIndexBuffer = mesh.indexBuffer
         self.meshIndexCount = mesh.indexCount
@@ -109,7 +124,7 @@ final class Renderer {
             enc.drawIndexedPrimitives(
                 type: .triangle,
                 indexCount: meshIndexCount,
-                indexType: .uint16,
+                indexType: .uint32,
                 indexBuffer: meshIndexBuffer,
                 indexBufferOffset: 0
             )
@@ -202,6 +217,40 @@ final class Renderer {
         }
     }
 
+    private static func makeStlMesh(
+        device: MTLDevice,
+        resourceName: String,
+        resourceExtension: String
+    ) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int)? {
+        // Try bundle root first, then try the "GameEngine_Ver_1" subdirectory (Xcode may preserve folder structure).
+        let url = Bundle.main.url(forResource: resourceName, withExtension: resourceExtension)
+            ?? Bundle.main.url(forResource: resourceName, withExtension: resourceExtension, subdirectory: "GameEngine_Ver_1")
+
+        guard let url else {
+#if DEBUG
+            print("[Renderer] STL resource not found in bundle: \(resourceName).\(resourceExtension)")
+#endif
+            return nil
+        }
+
+        do {
+            let data = try Data(contentsOf: url)
+            guard let parsed = Self.parseBinaryStlToFaceColoredMesh(data: data, normalizeToMaxExtent: 2.0) else {
+#if DEBUG
+                print("[Renderer] Failed to parse STL (expected binary STL): \(resourceName).\(resourceExtension)")
+#endif
+                return nil
+            }
+            return Self.makeMeshBuffers(device: device, vertices: parsed.vertices, indices: parsed.indices,
+                                        vertexLabel: "Mesh.STL.Vertices", indexLabel: "Mesh.STL.Indices")
+        } catch {
+#if DEBUG
+            print("[Renderer] Failed to load STL \(resourceName).\(resourceExtension): \(error)")
+#endif
+            return nil
+        }
+    }
+
     private static func makeCubeMesh(device: MTLDevice) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int) {
         let h: Float = 0.5
 
@@ -215,12 +264,12 @@ final class Renderer {
 
         var vertices: [VertexPC] = []
         vertices.reserveCapacity(24)
-        var indices: [UInt16] = []
+        var indices: [UInt32] = []
         indices.reserveCapacity(36)
 
         @inline(__always)
         func addFace(_ v0: SIMD3<Float>, _ v1: SIMD3<Float>, _ v2: SIMD3<Float>, _ v3: SIMD3<Float>, color: SIMD3<Float>) {
-            let base = UInt16(vertices.count)
+            let base = UInt32(vertices.count)
             vertices.append(VertexPC(position: v0, color: color))
             vertices.append(VertexPC(position: v1, color: color))
             vertices.append(VertexPC(position: v2, color: color))
@@ -346,7 +395,7 @@ final class Renderer {
     private static func makeMeshBuffers(
         device: MTLDevice,
         vertices: [VertexPC],
-        indices: [UInt16],
+        indices: [UInt32],
         vertexLabel: String,
         indexLabel: String
     ) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int) {
@@ -358,7 +407,7 @@ final class Renderer {
         vb.label = vertexLabel
 
         guard let ib = device.makeBuffer(bytes: indices,
-                                         length: MemoryLayout<UInt16>.stride * indices.count,
+                                         length: MemoryLayout<UInt32>.stride * indices.count,
                                          options: []) else {
             fatalError("Failed to create mesh index buffer")
         }
@@ -367,7 +416,7 @@ final class Renderer {
         return (vb, ib, indices.count)
     }
 
-    private static func parseObjToFaceColoredMesh(text: String, importScale: Float) -> (vertices: [VertexPC], indices: [UInt16]) {
+    private static func parseObjToFaceColoredMesh(text: String, importScale: Float) -> (vertices: [VertexPC], indices: [UInt32]) {
         struct FaceRef {
             let posRaw: Int
             let normalRaw: Int?
@@ -377,7 +426,7 @@ final class Renderer {
         var normals: [SIMD3<Float>] = []
 
         var vertices: [VertexPC] = []
-        var indices: [UInt16] = []
+        var indices: [UInt32] = []
 
         func resolveIndex(raw: Int, count: Int) -> Int? {
             if raw > 0 {
@@ -493,19 +542,110 @@ final class Renderer {
                 }
 
                 // Triangulate using a fan: (0, i, i+1)
-                // Indices are UInt16 for this demo; guard against overflow.
-                guard vertices.count <= Int(UInt16.max) else {
-                    fatalError("OBJ mesh too large for UInt16 indices (vertexCount=\(vertices.count)).")
-                }
-                let b = UInt16(base)
+                let b = UInt32(base)
                 for i in 1..<(resolvedPos.count - 1) {
                     indices.append(b)
-                    indices.append(b + UInt16(i))
-                    indices.append(b + UInt16(i + 1))
+                    indices.append(b + UInt32(i))
+                    indices.append(b + UInt32(i + 1))
                 }
 
             default:
                 continue
+            }
+        }
+
+        return (vertices, indices)
+    }
+
+    private static func parseBinaryStlToFaceColoredMesh(
+        data: Data,
+        normalizeToMaxExtent targetMaxExtent: Float
+    ) -> (vertices: [VertexPC], indices: [UInt32])? {
+        // Binary STL layout:
+        // - 80 bytes header
+        // - UInt32 triangle count (LE)
+        // - N triangles, each 50 bytes:
+        //   - normal: 3x Float32 LE
+        //   - v0,v1,v2: 9x Float32 LE
+        //   - attribute byte count: UInt16
+        guard data.count >= 84 else { return nil }
+
+        let triCount: UInt32 = {
+            var v: UInt32 = 0
+            _ = withUnsafeMutableBytes(of: &v) { dst in
+                data.copyBytes(to: dst, from: 80..<84)
+            }
+            return UInt32(littleEndian: v)
+        }()
+
+        let expectedSize = 84 + Int(triCount) * 50
+        guard data.count >= expectedSize else { return nil }
+
+        var vertices: [VertexPC] = []
+        vertices.reserveCapacity(Int(triCount) * 3)
+        var indices: [UInt32] = []
+        indices.reserveCapacity(Int(triCount) * 3)
+
+        var minV = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        var maxV = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+
+        @inline(__always)
+        func readFloatLE(_ offset: Int) -> Float {
+            var raw: UInt32 = 0
+            _ = withUnsafeMutableBytes(of: &raw) { dst in
+                data.copyBytes(to: dst, from: offset..<(offset + 4))
+            }
+            raw = UInt32(littleEndian: raw)
+            return Float(bitPattern: raw)
+        }
+
+        @inline(__always)
+        func clamp01(_ x: Float) -> Float { max(0, min(1, x)) }
+
+        for i in 0..<Int(triCount) {
+            let baseOff = 84 + i * 50
+
+            let nx = readFloatLE(baseOff + 0)
+            let ny = readFloatLE(baseOff + 4)
+            let nz = readFloatLE(baseOff + 8)
+            let n = SIMD3<Float>(nx, ny, nz)
+
+            // Cheap “pseudo lighting” color from normal direction.
+            let nLen2 = simd_length_squared(n)
+            let nn = (nLen2 > 1e-10) ? (n / sqrt(nLen2)) : SIMD3<Float>(0, 1, 0)
+            let c = SIMD3<Float>(clamp01(abs(nn.x)), clamp01(abs(nn.y)), clamp01(abs(nn.z)))
+
+            let v0 = SIMD3<Float>(readFloatLE(baseOff + 12),
+                                  readFloatLE(baseOff + 16),
+                                  readFloatLE(baseOff + 20))
+            let v1 = SIMD3<Float>(readFloatLE(baseOff + 24),
+                                  readFloatLE(baseOff + 28),
+                                  readFloatLE(baseOff + 32))
+            let v2 = SIMD3<Float>(readFloatLE(baseOff + 36),
+                                  readFloatLE(baseOff + 40),
+                                  readFloatLE(baseOff + 44))
+
+            minV = simd_min(minV, simd_min(v0, simd_min(v1, v2)))
+            maxV = simd_max(maxV, simd_max(v0, simd_max(v1, v2)))
+
+            let baseIndex = UInt32(vertices.count)
+            vertices.append(VertexPC(position: v0, color: c))
+            vertices.append(VertexPC(position: v1, color: c))
+            vertices.append(VertexPC(position: v2, color: c))
+
+            indices.append(baseIndex)
+            indices.append(baseIndex + 1)
+            indices.append(baseIndex + 2)
+        }
+
+        // Normalize mesh to be centered at origin and fit within a predictable extent.
+        let center = (minV + maxV) * 0.5
+        let ext = maxV - minV
+        let maxExtent = max(ext.x, max(ext.y, ext.z))
+        if maxExtent > 1e-10 {
+            let scale = targetMaxExtent / maxExtent
+            for idx in vertices.indices {
+                vertices[idx].position = (vertices[idx].position - center) * scale
             }
         }
 
