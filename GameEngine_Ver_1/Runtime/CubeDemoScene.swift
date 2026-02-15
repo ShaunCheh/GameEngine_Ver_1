@@ -41,7 +41,7 @@ final class CubeDemoScene {
         updateViewMatrix()
     }
 
-    func update(input: InputSystem.InputSnapshot) {
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect) {
         // Important: InputSnapshot contains per-drain deltas; ensure we consume them once.
         guard input.serial != lastConsumedInputSerial else { return }
         lastConsumedInputSerial = input.serial
@@ -64,6 +64,29 @@ final class CubeDemoScene {
         // macOS: left mouse drag rotates
         if input.pressedMouseButtons.contains(.left) {
             mouseRotateDeltaPx = input.pointerDeltaPx
+        }
+
+        // 2.5) Pan
+        // - macOS: two-finger scroll delta acts as a "grab pan" around current cursor position
+        // - iOS: two-finger drag (average touch position) acts as grab pan
+        if viewportRectPxTopLeft.size.width > 0, viewportRectPxTopLeft.size.height > 0 {
+            // macOS: scroll -> pan
+            if input.scrollDelta != .zero {
+                let anchorPx: CGPoint = {
+                    if input.hasPointerPositionPx { return input.pointerPositionPx }
+                    // Fallback: viewport center if pointer position is unavailable.
+                    return .init(x: viewportRectPxTopLeft.midX, y: viewportRectPxTopLeft.midY)
+                }()
+                let prev = anchorPx
+                let curr = CGPoint(x: anchorPx.x + input.scrollDelta.x,
+                                   y: anchorPx.y + input.scrollDelta.y)
+                applyGrabPan(prevPx: prev, currPx: curr, viewportRectPxTopLeft: viewportRectPxTopLeft)
+            }
+
+            // iOS: two-finger drag -> pan
+            if let (prevAvg, currAvg) = consumeTwoTouchPanPrevCurrAvgPx(from: input.touches) {
+                applyGrabPan(prevPx: prevAvg, currPx: currAvg, viewportRectPxTopLeft: viewportRectPxTopLeft)
+            }
         }
 
         // Apply rotations per source so we can keep platform/input-specific feel.
@@ -116,6 +139,93 @@ final class CubeDemoScene {
             return .zero
         }
         return delta
+    }
+
+    private func consumeTwoTouchPanPrevCurrAvgPx(from events: [InputSystem.TouchPoint]) -> (CGPoint, CGPoint)? {
+        // Update touch positions and compute average prev/curr positions when exactly 2 touches are active.
+        // This is a "grab pan" anchor: use the two-finger centroid.
+        var prevSum = CGPoint.zero
+        var currSum = CGPoint.zero
+        var movedCount = 0
+
+        for e in events {
+            switch e.phase {
+            case .began:
+                touchPositionsPx[e.id] = e.positionPx
+
+            case .moved:
+                if touchPositionsPx.count == 2, let prev = touchPositionsPx[e.id] {
+                    prevSum.x += prev.x
+                    prevSum.y += prev.y
+                    currSum.x += e.positionPx.x
+                    currSum.y += e.positionPx.y
+                    movedCount += 1
+                }
+                touchPositionsPx[e.id] = e.positionPx
+
+            case .ended, .cancelled:
+                touchPositionsPx.removeValue(forKey: e.id)
+            }
+        }
+
+        guard touchPositionsPx.count == 2, movedCount > 0 else { return nil }
+        // Average of moved touches; if only one touch moved in this snapshot, this still produces a stable centroid delta.
+        let prevAvg = CGPoint(x: prevSum.x / CGFloat(movedCount), y: prevSum.y / CGFloat(movedCount))
+        let currAvg = CGPoint(x: currSum.x / CGFloat(movedCount), y: currSum.y / CGFloat(movedCount))
+        return (prevAvg, currAvg)
+    }
+
+    private func applyGrabPan(prevPx: CGPoint, currPx: CGPoint, viewportRectPxTopLeft vp: CGRect) {
+        // Grab-pan math:
+        // - Define a plane through camera.target with normal = camera.forward (in view space this is a constant z plane).
+        // - Intersect rays from prev/curr screen points with that plane to get Pprev/Pcurr in view space.
+        // - Camera translation in view space should be (Pprev - Pcurr) so that the grabbed point stays under cursor.
+
+        let w = Float(vp.size.width)
+        let h = Float(vp.size.height)
+        if w <= 1 || h <= 1 { return }
+
+        let aspect = w / h
+        let tanHalfFovY = tan(lens.fovYRadians * 0.5)
+        let tanHalfFovX = tanHalfFovY * aspect
+
+        func rayDirVS(fromPx p: CGPoint) -> SIMD3<Float>? {
+            let lx = Float(p.x - vp.origin.x)
+            let ly = Float(p.y - vp.origin.y)
+            if lx.isNaN || ly.isNaN { return nil }
+            let ndcX = (2 * (lx / w)) - 1
+            let ndcY = 1 - (2 * (ly / h))
+            var d = SIMD3<Float>(ndcX * tanHalfFovX, ndcY * tanHalfFovY, -1)
+            let len2 = simd_length_squared(d)
+            if len2 < 1e-12 { return nil }
+            d /= sqrt(len2)
+            return d
+        }
+
+        guard let d0 = rayDirVS(fromPx: prevPx),
+              let d1 = rayDirVS(fromPx: currPx) else { return }
+
+        // Plane depth in view space: z of target (typically -distance).
+        let view = camera.viewMatrix
+        let tv4 = view * SIMD4<Float>(camera.target.x, camera.target.y, camera.target.z, 1)
+        let zPlane = tv4.z
+        if abs(zPlane) < 1e-8 { return }
+
+        // Intersect ray: P = d * t, where P.z == zPlane => t = zPlane / d.z
+        let denom0 = d0.z
+        let denom1 = d1.z
+        if abs(denom0) < 1e-6 || abs(denom1) < 1e-6 { return }
+        let t0 = zPlane / denom0
+        let t1 = zPlane / denom1
+        if t0 <= 0 || t1 <= 0 { return }
+
+        let p0 = d0 * t0
+        let p1 = d1 * t1
+        let deltaVS = p0 - p1
+
+        // Convert view-space translation into world-space using camera basis.
+        let deltaWorld = camera.right * deltaVS.x + camera.up * deltaVS.y
+        camera.target += deltaWorld
     }
 
     private func applyScreenSpaceOrbitDrag(dxPx: Float, dyPx: Float, pitchSign: Float) {

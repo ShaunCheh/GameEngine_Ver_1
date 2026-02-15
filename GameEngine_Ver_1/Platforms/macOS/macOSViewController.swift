@@ -119,9 +119,25 @@ final class macOSMTKContentView: MTKView {
         // 1) 相对位移（用于 FPS Look 等）
         ingress?.onPointerDeltaLogical(.init(x: event.deltaX,
                                             y: -event.deltaY)) // y 统一成“向下为正”，更贴近 iOS 坐标系
+
+        // 2) 绝对位置（用于 grab-pan / picking 等需要屏幕点的功能）
+        if let window, let contentView = window.contentView {
+            let pInContent = contentView.convert(event.locationInWindow, from: nil)
+            let pInSelf = convert(pInContent, from: contentView)
+            // Convert to top-left origin, y down.
+            let yDown = bounds.size.height - pInSelf.y
+            ingress?.onPointerPositionLogical(.init(x: pInSelf.x, y: yDown))
+        }
     }
 
     override func scrollWheel(with event: NSEvent) {
+        // Update pointer position for scroll-driven interactions (e.g. two-finger pan around cursor).
+        if let window, let contentView = window.contentView {
+            let pInContent = contentView.convert(event.locationInWindow, from: nil)
+            let pInSelf = convert(pInContent, from: contentView)
+            let yDown = bounds.size.height - pInSelf.y
+            ingress?.onPointerPositionLogical(.init(x: pInSelf.x, y: yDown))
+        }
         ingress?.onScrollLogical(.init(x: event.scrollingDeltaX, y: event.scrollingDeltaY))
     }
 

@@ -93,7 +93,8 @@ final class EngineRuntime {
     func tickRenderFrame() {
         events.drain()
         presentation.flushControlCommands()
-        demoScene.update(input: input.current)
+        let mainViewportRectPx: CGRect = viewports.layout.viewports.first?.rectPxTopLeft ?? .zero
+        demoScene.update(input: input.current, viewportRectPxTopLeft: mainViewportRectPx)
         renderer.drawFrame(camera: demoScene.renderCamera,
                            lighting: demoScene.renderLighting,
                            modelMatrix: demoScene.frameState.modelMatrix)

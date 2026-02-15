@@ -14,6 +14,10 @@ final class InputSystem {
         /// Use this to consume pointer/touch deltas exactly once.
         var serial: UInt64 = 0
         var pointerDeltaPx: CGPoint = .zero
+        /// Latest pointer position in pixels (top-left origin, y down).
+        /// This is state (not a delta) and is preserved across drains.
+        var pointerPositionPx: CGPoint = .zero
+        var hasPointerPositionPx: Bool = false
         var scrollDelta: CGPoint = .zero
         /// Pinch / magnify gesture delta (dimensionless), accumulated since last snapshot drain.
         /// Convention: positive means "zoom in" (content larger, camera closer).
@@ -28,6 +32,8 @@ final class InputSystem {
     final class InputAccumulatorStore {
         private let lock = NSLock()
         private var pointerDeltaPx: CGPoint = .zero
+        private var pointerPositionPx: CGPoint = .zero
+        private var hasPointerPositionPx: Bool = false
         private var scrollDelta: CGPoint = .zero
         private var magnificationDelta: Double = 0
         private var rotationDeltaRad: Double = 0
@@ -39,6 +45,12 @@ final class InputSystem {
             lock.lock(); defer { lock.unlock() }
             pointerDeltaPx.x += d.x
             pointerDeltaPx.y += d.y
+        }
+
+        func setPointerPositionPx(_ p: CGPoint) {
+            lock.lock(); defer { lock.unlock() }
+            pointerPositionPx = p
+            hasPointerPositionPx = true
         }
 
         func recordScrollDelta(_ d: CGPoint) {
@@ -76,6 +88,8 @@ final class InputSystem {
             lock.lock(); defer { lock.unlock() }
             let snap = InputSnapshot(
                 pointerDeltaPx: pointerDeltaPx,
+                pointerPositionPx: pointerPositionPx,
+                hasPointerPositionPx: hasPointerPositionPx,
                 scrollDelta: scrollDelta,
                 magnificationDelta: magnificationDelta,
                 rotationDeltaRad: rotationDeltaRad,
@@ -94,6 +108,8 @@ final class InputSystem {
         func resetAll() {
             lock.lock(); defer { lock.unlock() }
             pointerDeltaPx = .zero
+            pointerPositionPx = .zero
+            hasPointerPositionPx = false
             scrollDelta = .zero
             magnificationDelta = 0
             rotationDeltaRad = 0
@@ -128,6 +144,7 @@ final class InputSystem {
 
 protocol InputIngressPort: AnyObject {
     func onPointerDeltaLogical(_ d: CGPoint)
+    func onPointerPositionLogical(_ p: CGPoint)
     func onScrollLogical(_ d: CGPoint)
     func onMagnifyDeltaLogical(_ delta: CGFloat)
     func onRotateDeltaRadiansLogical(_ deltaRadians: CGFloat)
@@ -153,8 +170,16 @@ final class InputIngress: InputIngressPort {
         events.publish(InputSystem.InputDirty())
     }
 
+    func onPointerPositionLogical(_ p: CGPoint) {
+        let s = scaleProvider()
+        store.setPointerPositionPx(.init(x: p.x * s, y: p.y * s))
+        events.publish(InputSystem.InputDirty())
+    }
+
     func onScrollLogical(_ d: CGPoint) {
-        store.recordScrollDelta(d)
+        // Unify scroll delta to pixels, y down-positive (matches pointerDeltaPx convention).
+        let s = scaleProvider()
+        store.recordScrollDelta(.init(x: d.x * s, y: -d.y * s))
         events.publish(InputSystem.InputDirty())
     }
 
