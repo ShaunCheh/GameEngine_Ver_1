@@ -16,6 +16,13 @@ final class Nier2BScene {
     private let lens = PerspectiveLens()
     private let lighting = RenderLightingRig.headlightPoint()
 
+    // MARK: - Scene objects (minimal, Scheme 3)
+
+    private var objectPosition = SIMD3<Float>(0, 0, 0)
+    private var objectOrientation = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
+    private let objectMesh: RenderMeshResource = .stl(name: "nier_2b")
+    private let objectShading: MeshShadingMode = .litLambert
+
     private let minDistance: Float = 1.2
     private let maxDistance: Float = 12.0
 
@@ -35,6 +42,10 @@ final class Nier2BScene {
     // Throttle pan debug logs.
     private var panDebugLogRemaining: Int = 25
 #endif
+
+    private var objectModelMatrix: simd_float4x4 {
+        simd_float4x4.translation(objectPosition) * simd_float4x4.rotation(objectOrientation)
+    }
 
     init() {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
@@ -108,6 +119,37 @@ final class Nier2BScene {
             camera.rotate(yawRadians: 0, pitchRadians: 0, rollRadians: rollRad)
         }
 
+#if os(macOS)
+        // 3.5) Object manipulation (macOS only)
+        // - Right mouse drag: rotate object using camera screen axes.
+        // - Shift + right mouse drag: translate object in camera plane (grab-pan at object depth).
+        if input.pressedMouseButtons.contains(.right), input.pointerDeltaPx != .zero {
+            let shiftDown = input.pressedKeys.contains(56) || input.pressedKeys.contains(60) // L/R Shift
+            if shiftDown {
+                if viewportRectPxTopLeft.size.width > 0, viewportRectPxTopLeft.size.height > 0 {
+                    let currPx: CGPoint = {
+                        if input.hasPointerPositionPx { return input.pointerPositionPx }
+                        return .init(x: viewportRectPxTopLeft.midX, y: viewportRectPxTopLeft.midY)
+                    }()
+                    let prevPx = CGPoint(x: currPx.x - input.pointerDeltaPx.x,
+                                         y: currPx.y - input.pointerDeltaPx.y)
+                    if let r = computeGrabPanDelta(prevPx: prevPx,
+                                                   currPx: currPx,
+                                                   viewportRectPxTopLeft: viewportRectPxTopLeft,
+                                                   anchorWorld: objectPosition) {
+                        // For object motion, apply the inverse of the camera-pan delta so the object follows the cursor.
+                        objectPosition -= r.deltaWorld
+                    }
+                }
+            } else {
+                // Object rotation is the inverse of camera orbit (direct manipulation feel).
+                let yawRad = Float(input.pointerDeltaPx.x) * rotationSpeedRadPerPx
+                let pitchRad = -Float(input.pointerDeltaPx.y) * rotationSpeedRadPerPx
+                rotateObject(yawRadians: yawRad, pitchRadians: pitchRad)
+            }
+        }
+#endif
+
         updateViewMatrix()
     }
 
@@ -170,10 +212,15 @@ final class Nier2BScene {
         return (prevAvg, currAvg)
     }
 
-    private func applyGrabPan(prevPx: CGPoint, currPx: CGPoint, viewportRectPxTopLeft vp: CGRect) {
+    private func computeGrabPanDelta(
+        prevPx: CGPoint,
+        currPx: CGPoint,
+        viewportRectPxTopLeft vp: CGRect,
+        anchorWorld: SIMD3<Float>
+    ) -> (deltaVS: SIMD3<Float>, deltaWorld: SIMD3<Float>, zPlaneVS: Float)? {
         let w = Float(vp.size.width)
         let h = Float(vp.size.height)
-        if w <= 1 || h <= 1 { return }
+        if w <= 1 || h <= 1 { return nil }
 
         let aspect = w / h
         let tanHalfFovY = tan(lens.fovYRadians * 0.5)
@@ -182,6 +229,7 @@ final class Nier2BScene {
         func rayDirVS(fromPx p: CGPoint) -> SIMD3<Float>? {
             let lx = Float(p.x - vp.origin.x)
             let ly = Float(p.y - vp.origin.y)
+            if lx.isNaN || ly.isNaN { return nil }
             let ndcX = (2 * (lx / w)) - 1
             let ndcY = 1 - (2 * (ly / h))
             var d = SIMD3<Float>(ndcX * tanHalfFovX, ndcY * tanHalfFovY, -1)
@@ -192,35 +240,44 @@ final class Nier2BScene {
         }
 
         guard let d0 = rayDirVS(fromPx: prevPx),
-              let d1 = rayDirVS(fromPx: currPx) else { return }
+              let d1 = rayDirVS(fromPx: currPx) else { return nil }
 
         let view = camera.viewMatrix
-        let tv4 = view * SIMD4<Float>(camera.target.x, camera.target.y, camera.target.z, 1)
-        let zPlane = tv4.z
-        if abs(zPlane) < 1e-8 { return }
+        let av4 = view * SIMD4<Float>(anchorWorld.x, anchorWorld.y, anchorWorld.z, 1)
+        let zPlane = av4.z
+        if abs(zPlane) < 1e-8 { return nil }
 
         let denom0 = d0.z
         let denom1 = d1.z
-        if abs(denom0) < 1e-6 || abs(denom1) < 1e-6 { return }
+        if abs(denom0) < 1e-6 || abs(denom1) < 1e-6 { return nil }
         let t0 = zPlane / denom0
         let t1 = zPlane / denom1
-        if t0 <= 0 || t1 <= 0 { return }
+        if t0 <= 0 || t1 <= 0 { return nil }
 
         let p0 = d0 * t0
         let p1 = d1 * t1
         let deltaVS = p0 - p1
 
+        // Convert view-space translation into world-space using camera basis.
         let deltaWorld = camera.right * deltaVS.x + camera.up * deltaVS.y
-        camera.target += deltaWorld
+        return (deltaVS, deltaWorld, zPlane)
+    }
+
+    private func applyGrabPan(prevPx: CGPoint, currPx: CGPoint, viewportRectPxTopLeft vp: CGRect) {
+        guard let r = computeGrabPanDelta(prevPx: prevPx,
+                                          currPx: currPx,
+                                          viewportRectPxTopLeft: vp,
+                                          anchorWorld: camera.target) else { return }
+        camera.target += r.deltaWorld
 
 #if DEBUG
         if panDebugLogRemaining > 0 {
             panDebugLogRemaining -= 1
             let dpPx = CGPoint(x: currPx.x - prevPx.x, y: currPx.y - prevPx.y)
             print("[PanDbg][grabPan] dpPx=\(dpPx) prevPx=\(prevPx) currPx=\(currPx)"
-                  + " zPlaneVS=\(zPlane)"
-                  + " deltaVS=(\(deltaVS.x), \(deltaVS.y), \(deltaVS.z))"
-                  + " deltaWorld=(\(deltaWorld.x), \(deltaWorld.y), \(deltaWorld.z))")
+                  + " zPlaneVS=\(r.zPlaneVS)"
+                  + " deltaVS=(\(r.deltaVS.x), \(r.deltaVS.y), \(r.deltaVS.z))"
+                  + " deltaWorld=(\(r.deltaWorld.x), \(r.deltaWorld.y), \(r.deltaWorld.z))")
         }
 #endif
     }
@@ -239,9 +296,20 @@ final class Nier2BScene {
         camera.rotate(yawRadians: yawRad, pitchRadians: pitchDeltaRad)
     }
 
+    private func rotateObject(yawRadians: Float, pitchRadians: Float) {
+        if yawRadians != 0 {
+            let axis = simd_normalize(camera.up)
+            objectOrientation = simd_normalize(simd_quatf(angle: yawRadians, axis: axis) * objectOrientation)
+        }
+        if pitchRadians != 0 {
+            let axis = simd_normalize(camera.right)
+            objectOrientation = simd_normalize(simd_quatf(angle: pitchRadians, axis: axis) * objectOrientation)
+        }
+    }
+
     private func updateViewMatrix() {
         frameState.viewMatrix = camera.viewMatrix
-        frameState.modelMatrix = matrix_identity_float4x4
+        frameState.modelMatrix = objectModelMatrix
     }
 
     var renderCamera: RenderCamera {
@@ -250,6 +318,15 @@ final class Nier2BScene {
 
     var renderLighting: RenderLightingRig {
         lighting
+    }
+
+    var renderItems: [RenderItem] {
+        [
+            RenderItem(mesh: objectMesh,
+                       shading: objectShading,
+                       modelMatrix: objectModelMatrix,
+                       debugDrawAxes: true)
+        ]
     }
 }
 

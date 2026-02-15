@@ -80,9 +80,7 @@ final class EngineRuntime {
         self.renderSurface = RenderSurface(mtkView: mtkView, events: events)
         self.renderer = Renderer(
             mtkView: mtkView,
-            viewports: viewports,
-            meshResource: .stl(name: "nier_2b"),
-            meshShadingMode: .litLambert
+            viewports: viewports
         )
     }
 
@@ -97,7 +95,7 @@ final class EngineRuntime {
         demoScene.update(input: input.current, viewportRectPxTopLeft: mainViewportRectPx)
         renderer.drawFrame(camera: demoScene.renderCamera,
                            lighting: demoScene.renderLighting,
-                           modelMatrix: demoScene.frameState.modelMatrix)
+                           items: demoScene.renderItems)
     }
 
     func onFocusLost() {

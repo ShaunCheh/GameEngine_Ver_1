@@ -270,4 +270,15 @@ final class CubeDemoScene {
     var renderLighting: RenderLightingRig {
         lighting
     }
+
+    var renderItems: [RenderItem] {
+        [
+            RenderItem(
+                mesh: .obj(name: "cube"),
+                shading: .unlitVertexColor,
+                modelMatrix: frameState.modelMatrix,
+                debugDrawAxes: true
+            )
+        ]
+    }
 }

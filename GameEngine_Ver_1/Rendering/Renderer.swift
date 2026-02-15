@@ -3,7 +3,7 @@ import MetalKit
 import simd
 
 /// Which mesh resource `Renderer` should load and draw.
-enum RenderMeshResource: Equatable {
+enum RenderMeshResource: Hashable {
     case obj(name: String)
     case stl(name: String)
 }
@@ -14,6 +14,31 @@ enum MeshShadingMode: Equatable {
     case unlitVertexColor
     /// Lambert diffuse + ambient, using vertex normals.
     case litLambert
+}
+
+/// A single draw item for `Renderer`.
+///
+/// Notes:
+/// - Scene owns the draw list (what to render + per-item transforms).
+/// - Renderer owns the mesh cache (how to load GPU buffers for a given `RenderMeshResource`).
+struct RenderItem: Equatable {
+    var mesh: RenderMeshResource
+    var shading: MeshShadingMode
+    var modelMatrix: simd_float4x4
+    /// Draw debug XYZ axes + billboard labels at the item's local origin.
+    var debugDrawAxes: Bool
+
+    init(
+        mesh: RenderMeshResource,
+        shading: MeshShadingMode,
+        modelMatrix: simd_float4x4,
+        debugDrawAxes: Bool = false
+    ) {
+        self.mesh = mesh
+        self.shading = shading
+        self.modelMatrix = modelMatrix
+        self.debugDrawAxes = debugDrawAxes
+    }
 }
 
 final class Renderer {
@@ -52,21 +77,22 @@ final class Renderer {
     private let depthStateMesh: MTLDepthStencilState
     private let depthStateLines: MTLDepthStencilState
 
-    private let meshVertexBuffer: MTLBuffer
-    private let meshIndexBuffer: MTLBuffer
-    private let meshIndexCount: Int
-    private let meshShadingMode: MeshShadingMode
+    private struct MeshGPU {
+        let vertexBuffer: MTLBuffer
+        let indexBuffer: MTLBuffer
+        let indexCount: Int
+    }
+
+    private var meshCache: [RenderMeshResource: MeshGPU] = [:]
+    private let fallbackMesh: MeshGPU
     private let lightingUniformsBuffer: MTLBuffer
 
     init(
         mtkView: MTKView,
-        viewports: ViewportSystem,
-        meshResource: RenderMeshResource = .obj(name: "cube"),
-        meshShadingMode: MeshShadingMode = .unlitVertexColor
+        viewports: ViewportSystem
     ) {
         self.view = mtkView
         self.viewports = viewports
-        self.meshShadingMode = meshShadingMode
         guard let device = mtkView.device else {
             fatalError("MTKView.device must be set before creating Renderer")
         }
@@ -75,22 +101,10 @@ final class Renderer {
             fatalError("Failed to create MTLCommandQueue")
         }
         self.queue = q
-
-        // Build GPU resources.
-        let mesh: (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int) = {
-            switch meshResource {
-            case .stl(let name):
-                return Self.makeStlMesh(device: device, resourceName: name, resourceExtension: "stl")
-                    ?? Self.makeObjMesh(device: device, resourceName: "cube", resourceExtension: "obj")
-                    ?? Self.makeCubeMesh(device: device)
-            case .obj(let name):
-                return Self.makeObjMesh(device: device, resourceName: name, resourceExtension: "obj")
-                    ?? Self.makeCubeMesh(device: device)
-            }
-        }()
-        self.meshVertexBuffer = mesh.vertexBuffer
-        self.meshIndexBuffer = mesh.indexBuffer
-        self.meshIndexCount = mesh.indexCount
+        let fallback = Self.makeCubeMesh(device: device)
+        self.fallbackMesh = MeshGPU(vertexBuffer: fallback.vertexBuffer,
+                                    indexBuffer: fallback.indexBuffer,
+                                    indexCount: fallback.indexCount)
 
         self.depthStateMesh = Self.makeDepthState(device: device)
         // Lines should not write depth; otherwise they can block other lines at the same depth.
@@ -112,7 +126,34 @@ final class Renderer {
         self.lightingUniformsBuffer = LightingSystem.makeLightingBuffer(device: device)
     }
 
-    func drawFrame(camera: RenderCamera, lighting: RenderLightingRig, modelMatrix: simd_float4x4) {
+    private func getOrLoadMesh(_ resource: RenderMeshResource) -> MeshGPU {
+        if let cached = meshCache[resource] {
+            return cached
+        }
+
+        let built: (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int)? = {
+            switch resource {
+            case .obj(let name):
+                return Self.makeObjMesh(device: device, resourceName: name, resourceExtension: "obj")
+            case .stl(let name):
+                return Self.makeStlMesh(device: device, resourceName: name, resourceExtension: "stl")
+            }
+        }()
+
+        let mesh: MeshGPU = {
+            if let built {
+                return MeshGPU(vertexBuffer: built.vertexBuffer,
+                               indexBuffer: built.indexBuffer,
+                               indexCount: built.indexCount)
+            }
+            return fallbackMesh
+        }()
+
+        meshCache[resource] = mesh
+        return mesh
+    }
+
+    func drawFrame(camera: RenderCamera, lighting: RenderLightingRig, items: [RenderItem]) {
         guard let v = view,
               let drawable = v.currentDrawable,
               let rpd = v.currentRenderPassDescriptor,
@@ -129,22 +170,13 @@ final class Renderer {
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
 
-        let viewModel = camera.viewMatrix * modelMatrix
         let gridLineVertices = Self.makeWorldXYGridLineVertices()
 
-        // Lighting: Scene rig -> VIEW-space GPU buffer. (Only used by lit pipeline.)
-        if meshShadingMode == .litLambert {
+        // Lighting: Scene rig -> VIEW-space GPU buffer. (Only needed for lit items.)
+        let needsLighting = items.contains(where: { $0.shading == .litLambert })
+        if needsLighting {
             LightingSystem.writeGPUUniforms(rig: lighting, viewMatrix: camera.viewMatrix, into: lightingUniformsBuffer)
         }
-
-        // Camera basis in MODEL space (for billboard labels).
-        let invViewModel = simd_inverse(viewModel)
-        var camRight = SIMD3<Float>(invViewModel.columns.0.x, invViewModel.columns.0.y, invViewModel.columns.0.z)
-        var camUp = SIMD3<Float>(invViewModel.columns.1.x, invViewModel.columns.1.y, invViewModel.columns.1.z)
-        camRight = simd_normalize(camRight)
-        camUp = simd_normalize(camUp)
-        let axisLineVertices = Self.makeAxesAndLabelsLineVertices(cameraRightModel: camRight,
-                                                                  cameraUpModel: camUp)
 
         let layout = viewports.layout
         let windowPxH = layout.windowPixelSize.height
@@ -164,7 +196,6 @@ final class Renderer {
 
             let aspect = Float(r.size.width / r.size.height)
             let proj = camera.projectionMatrix(aspect: aspect)
-            let mvp = proj * viewModel
 
             // 0) World XY grid (unlit lines, world-space)
             do {
@@ -180,55 +211,74 @@ final class Renderer {
                 }
             }
 
-            // 1) Main mesh (triangles)
-            switch meshShadingMode {
-            case .unlitVertexColor:
-                enc.setRenderPipelineState(pipelineUnlit)
-                enc.setDepthStencilState(depthStateMesh)
-                var uniforms = Uniforms(mvp: mvp)
-                enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-                enc.setVertexBuffer(meshVertexBuffer, offset: 0, index: 0)
-                enc.drawIndexedPrimitives(
-                    type: .triangle,
-                    indexCount: meshIndexCount,
-                    indexType: .uint32,
-                    indexBuffer: meshIndexBuffer,
-                    indexBufferOffset: 0
-                )
+            // 1) Render items
+            for item in items {
+                let viewModel = camera.viewMatrix * item.modelMatrix
+                let mvp = proj * viewModel
 
-            case .litLambert:
-                enc.setRenderPipelineState(pipelineLit)
-                enc.setDepthStencilState(depthStateMesh)
-                // Some Swift/SDK versions don't provide simd_float3x3(simd_float4x4) initializer.
-                // Extract the upper-left 3x3 (MODEL->VIEW rotation/scale) explicitly.
-                let mv3 = simd_float3x3(columns: (
-                    SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
-                    SIMD3<Float>(viewModel.columns.1.x, viewModel.columns.1.y, viewModel.columns.1.z),
-                    SIMD3<Float>(viewModel.columns.2.x, viewModel.columns.2.y, viewModel.columns.2.z)
-                ))
-                let normalMatrix = simd_transpose(simd_inverse(mv3))
-                var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
-                enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
-                enc.setFragmentBuffer(lightingUniformsBuffer, offset: 0, index: 2)
-                enc.setVertexBuffer(meshVertexBuffer, offset: 0, index: 0)
-                enc.drawIndexedPrimitives(
-                    type: .triangle,
-                    indexCount: meshIndexCount,
-                    indexType: .uint32,
-                    indexBuffer: meshIndexBuffer,
-                    indexBufferOffset: 0
-                )
-            }
+                let mesh = getOrLoadMesh(item.mesh)
 
-            // 2) XYZ axes + labels (lines)
-            enc.setRenderPipelineState(pipelineUnlit)
-            enc.setDepthStencilState(depthStateLines)
-            var uniformsAxes = Uniforms(mvp: mvp)
-            enc.setVertexBytes(&uniformsAxes, length: MemoryLayout<Uniforms>.stride, index: 1)
-            axisLineVertices.withUnsafeBufferPointer { buf in
-                guard let base = buf.baseAddress, buf.count > 0 else { return }
-                enc.setVertexBytes(base, length: buf.count * MemoryLayout<VertexPCN>.stride, index: 0)
-                enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: buf.count)
+                // 1.1) Main mesh (triangles)
+                switch item.shading {
+                case .unlitVertexColor:
+                    enc.setRenderPipelineState(pipelineUnlit)
+                    enc.setDepthStencilState(depthStateMesh)
+                    var uniforms = Uniforms(mvp: mvp)
+                    enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
+                    enc.drawIndexedPrimitives(
+                        type: .triangle,
+                        indexCount: mesh.indexCount,
+                        indexType: .uint32,
+                        indexBuffer: mesh.indexBuffer,
+                        indexBufferOffset: 0
+                    )
+
+                case .litLambert:
+                    enc.setRenderPipelineState(pipelineLit)
+                    enc.setDepthStencilState(depthStateMesh)
+                    // Some Swift/SDK versions don't provide simd_float3x3(simd_float4x4) initializer.
+                    // Extract the upper-left 3x3 (MODEL->VIEW rotation/scale) explicitly.
+                    let mv3 = simd_float3x3(columns: (
+                        SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
+                        SIMD3<Float>(viewModel.columns.1.x, viewModel.columns.1.y, viewModel.columns.1.z),
+                        SIMD3<Float>(viewModel.columns.2.x, viewModel.columns.2.y, viewModel.columns.2.z)
+                    ))
+                    let normalMatrix = simd_transpose(simd_inverse(mv3))
+                    var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
+                    enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
+                    enc.setFragmentBuffer(lightingUniformsBuffer, offset: 0, index: 2)
+                    enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
+                    enc.drawIndexedPrimitives(
+                        type: .triangle,
+                        indexCount: mesh.indexCount,
+                        indexType: .uint32,
+                        indexBuffer: mesh.indexBuffer,
+                        indexBufferOffset: 0
+                    )
+                }
+
+                // 1.2) XYZ axes + labels (optional)
+                if item.debugDrawAxes {
+                    // Camera basis in MODEL space (for billboard labels).
+                    let invViewModel = simd_inverse(viewModel)
+                    var camRight = SIMD3<Float>(invViewModel.columns.0.x, invViewModel.columns.0.y, invViewModel.columns.0.z)
+                    var camUp = SIMD3<Float>(invViewModel.columns.1.x, invViewModel.columns.1.y, invViewModel.columns.1.z)
+                    camRight = simd_normalize(camRight)
+                    camUp = simd_normalize(camUp)
+                    let axisLineVertices = Self.makeAxesAndLabelsLineVertices(cameraRightModel: camRight,
+                                                                              cameraUpModel: camUp)
+
+                    enc.setRenderPipelineState(pipelineUnlit)
+                    enc.setDepthStencilState(depthStateLines)
+                    var uniformsAxes = Uniforms(mvp: mvp)
+                    enc.setVertexBytes(&uniformsAxes, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    axisLineVertices.withUnsafeBufferPointer { buf in
+                        guard let base = buf.baseAddress, buf.count > 0 else { return }
+                        enc.setVertexBytes(base, length: buf.count * MemoryLayout<VertexPCN>.stride, index: 0)
+                        enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: buf.count)
+                    }
+                }
             }
         }
 

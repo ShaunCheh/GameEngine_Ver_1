@@ -1,6 +1,39 @@
 import simd
 
 extension simd_float4x4 {
+    /// Translation matrix (column-major).
+    static func translation(_ t: SIMD3<Float>) -> simd_float4x4 {
+        var m = matrix_identity_float4x4
+        m.columns.3 = SIMD4<Float>(t.x, t.y, t.z, 1)
+        return m
+    }
+
+    /// Rotation matrix from a quaternion (column-major).
+    static func rotation(_ q: simd_quatf) -> simd_float4x4 {
+        let qq = simd_normalize(q)
+        let x = qq.imag.x
+        let y = qq.imag.y
+        let z = qq.imag.z
+        let w = qq.real
+
+        let xx = x * x
+        let yy = y * y
+        let zz = z * z
+        let xy = x * y
+        let xz = x * z
+        let yz = y * z
+        let wx = w * x
+        let wy = w * y
+        let wz = w * z
+
+        // Column-major rotation matrix (matches simd_float4x4 storage).
+        let col0 = SIMD4<Float>(1 - 2 * (yy + zz), 2 * (xy + wz), 2 * (xz - wy), 0)
+        let col1 = SIMD4<Float>(2 * (xy - wz), 1 - 2 * (xx + zz), 2 * (yz + wx), 0)
+        let col2 = SIMD4<Float>(2 * (xz + wy), 2 * (yz - wx), 1 - 2 * (xx + yy), 0)
+        let col3 = SIMD4<Float>(0, 0, 0, 1)
+        return simd_float4x4(col0, col1, col2, col3)
+    }
+
     /// Right-handed look-at matrix.
     /// Convention: in view space, objects in front of the camera have negative z.
     static func lookAtRH(eye: SIMD3<Float>, center: SIMD3<Float>, up: SIMD3<Float>) -> simd_float4x4 {

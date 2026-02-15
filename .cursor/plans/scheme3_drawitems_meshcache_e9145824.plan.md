@@ -4,10 +4,10 @@ overview: "Implement Scheme 3: Scene owns renderable objects; Renderer becomes a
 todos:
   - id: render-types
     content: Make `RenderMeshResource` Hashable; add `RenderItem` type (mesh, modelMatrix, shading, debug flags).
-    status: pending
+    status: completed
   - id: renderer-meshcache
     content: Refactor `Renderer` to hold `MeshCache` and load meshes lazily using existing builders.
-    status: pending
+    status: completed
   - id: renderer-drawitems
     content: Change `Renderer.drawFrame` to `drawFrame(camera:lighting:items:)` and render grid + per-item mesh + optional per-item axes.
     status: pending
