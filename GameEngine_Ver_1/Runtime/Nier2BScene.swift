@@ -29,9 +29,28 @@ final class Nier2BScene {
     private let rotationSpeedRadPerPx: Float = 0.005
     private let zoomSpeedUnitsPerMagnifyDelta: Float = 6.0
     private let rollSpeedRadPerRad: Float = 1.0
-    /// Arrow-key step (Scheme A): per input snapshot tick, scaled by camera distance.
-    /// Example: distance=3 -> step=0.06 world units per key-repeat tick.
+    /// Arrow-key step: per input snapshot tick, scaled by camera distance.
+    /// Note: with frame-sampled input, this applies once per frame; with event-driven input, it depends on OS key-repeat.
+    /// Example: distance=3 -> step=0.06 world units per tick.
     private let arrowKeyMoveStepPerDistance: Float = 0.02
+
+    private enum ArrowMoveMapping: Equatable {
+        /// Legacy mapping: move in camera-right/camera-up (screen-plane style).
+        case cameraRightUp
+        /// New mapping: ←/→ = camera-right projected to world XZ; ↑/↓ = camera-forward projected to world XZ.
+        case projectedXZForwardRight
+    }
+
+    /// Switchable arrow-move mapping strategy.
+    private var arrowMoveMapping: ArrowMoveMapping = .projectedXZForwardRight
+
+    /// Cached forward direction on world XZ plane, used when `camera.forward` projects to ~0 (looking straight up/down).
+    private var cachedMoveForwardXZ = SIMD3<Float>(0, 0, -1)
+
+#if os(macOS)
+    /// For edge-triggered toggles in frame-sampled mode.
+    private var prevPressedKeys: Set<InputSystem.KeyCode> = []
+#endif
 
     // MARK: - Touch tracking (in px)
 
@@ -123,19 +142,64 @@ final class Nier2BScene {
         }
 
 #if os(macOS)
-        // 3.4) Arrow keys: move the STL object in camera-local axes (Scheme A).
-        // - Event-driven: moves once per input snapshot tick (typically driven by OS key repeat).
-        // - Axes: same basis as orbit yaw/pitch (camera.right / camera.up), NOT world axes and NOT model-local axes.
+        // 3.4) Arrow keys: move the STL object (switchable mapping strategies).
+        // - Mapping is switchable via `arrowMoveMapping`.
+        // - Default: projectedXZForwardRight
+        //   - ←/→: camera-right projected onto world XZ plane
+        //   - ↑/↓: camera-forward projected onto world XZ plane
+        // - Legacy: cameraRightUp uses camera.right/camera.up.
+        // Notes:
+        // - world XZ plane: worldUp=(0,1,0).
+        // - When camera.forward projects to ~0 (looking straight up/down), we reuse `cachedMoveForwardXZ` for stability.
+        // - Key codes: left=123, right=124, down=125, up=126 (macOS NSEvent.keyCode)
         do {
+#if DEBUG
+            // Debug toggle: press 'M' to switch mapping strategies.
+            let toggleKeyCode = 46 // 'M' on typical macOS hardware key codes.
+            if input.pressedKeys.contains(toggleKeyCode), !prevPressedKeys.contains(toggleKeyCode) {
+                arrowMoveMapping = (arrowMoveMapping == .cameraRightUp) ? .projectedXZForwardRight : .cameraRightUp
+                print("[ArrowMove] mapping=\(arrowMoveMapping)")
+            }
+#endif
+            prevPressedKeys = input.pressedKeys
+
             let step = arrowKeyMoveStepPerDistance * camera.distance
+
             var mx: Float = 0
             var my: Float = 0
-            if input.pressedKeys.contains(123) { mx -= 1 } // left arrow
-            if input.pressedKeys.contains(124) { mx += 1 } // right arrow
-            if input.pressedKeys.contains(125) { my -= 1 } // down arrow
-            if input.pressedKeys.contains(126) { my += 1 } // up arrow
-            if mx != 0 || my != 0 {
-                objectPosition += camera.right * (mx * step) + camera.up * (my * step)
+            if input.pressedKeys.contains(123) { mx -= 1 } // left
+            if input.pressedKeys.contains(124) { mx += 1 } // right
+            if input.pressedKeys.contains(125) { my -= 1 } // down = backward
+            if input.pressedKeys.contains(126) { my += 1 } // up   = forward
+            if mx == 0, my == 0 {
+                // No arrow key pressed.
+                // Note: `break` is not allowed for exiting a `do {}` block; use a normal branch instead.
+            } else {
+                let basisRight: SIMD3<Float>
+                let basisForward: SIMD3<Float>
+                switch arrowMoveMapping {
+                case .cameraRightUp:
+                    basisRight = camera.right
+                    basisForward = camera.up
+
+                case .projectedXZForwardRight:
+                    let worldUp = SIMD3<Float>(0, 1, 0)
+
+                    // Forward on XZ: project camera.forward onto plane with normal=worldUp.
+                    var f = camera.forward
+                    f -= worldUp * simd_dot(f, worldUp)
+                    let fLen2 = simd_length_squared(f)
+                    if fLen2 > 1e-10 {
+                        cachedMoveForwardXZ = f / sqrt(fLen2)
+                    }
+                    let forwardXZ = cachedMoveForwardXZ
+                    let rightXZ = simd_normalize(simd_cross(forwardXZ, worldUp))
+
+                    basisRight = rightXZ
+                    basisForward = forwardXZ
+                }
+
+                objectPosition += basisRight * (mx * step) + basisForward * (my * step)
             }
         }
 #endif
