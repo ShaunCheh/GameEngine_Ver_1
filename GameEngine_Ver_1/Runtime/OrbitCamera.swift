@@ -67,5 +67,11 @@ final class OrbitCamera {
             orientation = simd_normalize(simd_quatf(angle: rollRadians, axis: axis) * orientation)
         }
     }
+
+    /// Set camera orientation directly (local -> world).
+    /// Useful for syncing other camera modes (e.g. FlyCamera) back into orbit camera.
+    func setOrientation(_ q: simd_quatf) {
+        orientation = simd_normalize(q)
+    }
 }
 

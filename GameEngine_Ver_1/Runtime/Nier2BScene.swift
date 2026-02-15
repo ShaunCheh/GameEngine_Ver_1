@@ -1,4 +1,5 @@
 import CoreGraphics
+import QuartzCore
 import simd
 
 /// Demo scene: render `nier_2b.stl` with the same orbit-camera interaction as `CubeDemoScene`.
@@ -15,6 +16,18 @@ final class Nier2BScene {
     private let camera = OrbitCamera(target: SIMD3<Float>(0, 0, 0), distance: 3.0)
     private let lens = PerspectiveLens()
     private let lighting = RenderLightingRig.headlightPoint()
+
+    private enum CameraMode: Equatable {
+        case orbit
+        case fly
+    }
+
+    private var cameraMode: CameraMode = .orbit
+    private var flyCamera = FlyCamera()
+    private let flyMoveSpeedUnitsPerSec: Float = 3.0
+    private let flyLookSpeedRadPerPx: Float = 0.003
+    private var flyMoveForwardXZCached = SIMD3<Float>(0, 0, -1)
+    private var lastUpdateTimeSec: CFTimeInterval = CACurrentMediaTime()
 
     // MARK: - Scene objects (minimal, Scheme 3)
 
@@ -72,6 +85,9 @@ final class Nier2BScene {
     init() {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
                                 modelMatrix: matrix_identity_float4x4)
+        // Initialize fly camera to match orbit camera's initial pose.
+        flyCamera.position = camera.eye
+        flyCamera.orientation = camera.orientation
         updateViewMatrix()
     }
 
@@ -79,6 +95,104 @@ final class Nier2BScene {
         // Important: InputSnapshot contains per-drain deltas; ensure we consume them once.
         guard input.serial != lastConsumedInputSerial else { return }
         lastConsumedInputSerial = input.serial
+
+        // Frame delta time (used by fly camera movement).
+        let now = CACurrentMediaTime()
+        var dt = Float(now - lastUpdateTimeSec)
+        lastUpdateTimeSec = now
+        if dt < 0 { dt = 0 }
+        if dt > 0.1 { dt = 0.1 }
+
+#if os(macOS)
+        let prevKeys = prevPressedKeys
+
+        // Toggle camera mode: press 'F' to switch orbit <-> fly.
+        // keyCode: F=3 on typical macOS hardware key codes.
+        let toggleModeKeyCode = 3
+        if input.pressedKeys.contains(toggleModeKeyCode), !prevKeys.contains(toggleModeKeyCode) {
+            switch cameraMode {
+            case .orbit:
+                cameraMode = .fly
+                // Sync fly camera from orbit camera (same eye + orientation).
+                flyCamera.position = camera.eye
+                flyCamera.orientation = camera.orientation
+            case .fly:
+                cameraMode = .orbit
+                // Sync orbit camera from fly camera so switching is seamless.
+                camera.setOrientation(flyCamera.orientation)
+                camera.target = flyCamera.position + flyCamera.forward * camera.distance
+            }
+            print("[CameraMode] \(cameraMode)")
+        }
+#endif
+
+        switch cameraMode {
+        case .orbit:
+            updateOrbit(input: input, viewportRectPxTopLeft: viewportRectPxTopLeft)
+
+        case .fly:
+            updateFly(input: input, dt: dt)
+        }
+
+#if os(macOS)
+        prevPressedKeys = input.pressedKeys
+#endif
+
+        updateViewMatrix()
+    }
+
+    private func updateFly(input: InputSystem.InputSnapshot, dt: Float) {
+        // Mouse look (direct camera look): move right -> look right; move up -> look up.
+        let dx = Float(input.pointerDeltaPx.x)
+        let dy = Float(input.pointerDeltaPx.y) // y down-positive
+        if dx != 0 || dy != 0 {
+            let yaw = -dx * flyLookSpeedRadPerPx
+            let pitch = -dy * flyLookSpeedRadPerPx
+            flyCamera.look(yawDeltaRadians: yaw, pitchDeltaRadians: pitch, worldUp: SIMD3<Float>(0, 1, 0))
+        }
+
+#if os(macOS)
+        // WASD (planar) + EQ (vertical) movement in world space.
+        // - WASD: move along camera forward/right projected onto world XZ plane (worldUp=(0,1,0)).
+        // - E/Q: move along worldUp (0,1,0).
+        let worldUp = SIMD3<Float>(0, 1, 0)
+
+        // Project fly forward onto XZ so looking up/down doesn't change height; use E/Q for vertical.
+        var f = flyCamera.forward
+        f -= worldUp * simd_dot(f, worldUp)
+        let fLen2 = simd_length_squared(f)
+        if fLen2 > 1e-10 {
+            flyMoveForwardXZCached = f / sqrt(fLen2)
+        }
+        let forwardXZ = flyMoveForwardXZCached
+        let rightXZ = simd_normalize(simd_cross(forwardXZ, worldUp))
+
+        // macOS hardware key codes (typical):
+        // A=0, S=1, D=2, Q=12, W=13, E=14
+        let kA = 0, kS = 1, kD = 2, kQ = 12, kW = 13, kE = 14
+
+        var move = SIMD3<Float>(0, 0, 0)
+        if input.pressedKeys.contains(kW) { move += forwardXZ }
+        if input.pressedKeys.contains(kS) { move -= forwardXZ }
+        if input.pressedKeys.contains(kD) { move += rightXZ }
+        if input.pressedKeys.contains(kA) { move -= rightXZ }
+        if input.pressedKeys.contains(kE) { move += worldUp }
+        if input.pressedKeys.contains(kQ) { move -= worldUp }
+
+        let moveLen2 = simd_length_squared(move)
+        if moveLen2 > 1e-10 {
+            move /= sqrt(moveLen2) // normalize to avoid faster diagonals
+            flyCamera.position += move * (flyMoveSpeedUnitsPerSec * dt)
+        }
+#else
+        _ = dt
+#endif
+    }
+
+    private func updateOrbit(
+        input: InputSystem.InputSnapshot,
+        viewportRectPxTopLeft: CGRect
+    ) {
 
         // 1) Zoom (pinch / magnify)
         if input.magnificationDelta != 0 {
@@ -161,8 +275,6 @@ final class Nier2BScene {
                 print("[ArrowMove] mapping=\(arrowMoveMapping)")
             }
 #endif
-            prevPressedKeys = input.pressedKeys
-
             let step = arrowKeyMoveStepPerDistance * camera.distance
 
             var mx: Float = 0
@@ -235,7 +347,6 @@ final class Nier2BScene {
         }
 #endif
 
-        updateViewMatrix()
     }
 
     private func consumeSingleTouchRotateDeltaPx(from events: [InputSystem.TouchPoint]) -> CGPoint {
@@ -393,7 +504,12 @@ final class Nier2BScene {
     }
 
     private func updateViewMatrix() {
-        frameState.viewMatrix = camera.viewMatrix
+        switch cameraMode {
+        case .orbit:
+            frameState.viewMatrix = camera.viewMatrix
+        case .fly:
+            frameState.viewMatrix = flyCamera.viewMatrix
+        }
         frameState.modelMatrix = objectModelMatrix
     }
 
