@@ -26,7 +26,6 @@ final class Nier2BScene {
     private var flyCamera = FlyCamera()
     private let flyMoveSpeedUnitsPerSec: Float = 3.0
     private let flyLookSpeedRadPerPx: Float = 0.003
-    private var flyMoveForwardXZCached = SIMD3<Float>(0, 0, -1)
     private var lastUpdateTimeSec: CFTimeInterval = CACurrentMediaTime()
 
     // MARK: - Scene objects (minimal, Scheme 3)
@@ -76,6 +75,10 @@ final class Nier2BScene {
 #if DEBUG
     // Throttle pan debug logs.
     private var panDebugLogRemaining: Int = 25
+
+    // Throttle camera debug logs (position + angles) to avoid console spam.
+    private var cameraDebugNextLogTimeSec: CFTimeInterval = 0
+    private let cameraDebugLogIntervalSec: CFTimeInterval = 0.25
 #endif
 
     private var objectModelMatrix: simd_float4x4 {
@@ -139,7 +142,62 @@ final class Nier2BScene {
 #endif
 
         updateViewMatrix()
+
+#if DEBUG
+        debugLogCameraIfNeeded(now: now)
+#endif
     }
+
+#if DEBUG
+    private func debugLogCameraIfNeeded(now: CFTimeInterval) {
+        if now < cameraDebugNextLogTimeSec { return }
+        cameraDebugNextLogTimeSec = now + cameraDebugLogIntervalSec
+
+        let pos: SIMD3<Float>
+        let forward: SIMD3<Float>
+        let up: SIMD3<Float>
+        switch cameraMode {
+        case .orbit:
+            pos = camera.eye
+            forward = camera.forward
+            up = camera.up
+        case .fly:
+            pos = flyCamera.position
+            forward = flyCamera.forward
+            up = flyCamera.up
+        }
+
+        let fLen2 = simd_length_squared(forward)
+        let f = (fLen2 > 1e-10) ? (forward / sqrt(fLen2)) : SIMD3<Float>(0, 0, -1)
+
+        // Approximate yaw/pitch from forward (worldUp = +Y).
+        let yawRad = atan2(f.x, -f.z)
+        let fy = max(-1.0 as Float, min(1.0 as Float, f.y))
+        let pitchRad = asin(fy)
+
+        // Roll: signed angle from a no-roll reference up to current up, around forward.
+        var rollRad: Float = 0
+        let worldUp = SIMD3<Float>(0, 1, 0)
+        var rightRef = simd_cross(worldUp, f)
+        let rrLen2 = simd_length_squared(rightRef)
+        if rrLen2 > 1e-10 {
+            rightRef /= sqrt(rrLen2)
+            let upRef = simd_cross(f, rightRef)
+            let uLen2 = simd_length_squared(up)
+            let u = (uLen2 > 1e-10) ? (up / sqrt(uLen2)) : SIMD3<Float>(0, 1, 0)
+            rollRad = atan2(simd_dot(simd_cross(upRef, u), f), simd_dot(upRef, u))
+        }
+
+        let toDeg = 180.0 as Float / .pi
+        let yawDeg = yawRad * toDeg
+        let pitchDeg = pitchRad * toDeg
+        let rollDeg = rollRad * toDeg
+
+        print("[CamDbg] mode=\(cameraMode)"
+              + " pos=(\(pos.x), \(pos.y), \(pos.z))"
+              + " yprDeg=(\(yawDeg), \(pitchDeg), \(rollDeg))")
+    }
+#endif
 
     private func updateFly(input: InputSystem.InputSnapshot, dt: Float) {
         // Mouse look (direct camera look): move right -> look right; move up -> look up.
@@ -152,30 +210,23 @@ final class Nier2BScene {
         }
 
 #if os(macOS)
-        // WASD (planar) + EQ (vertical) movement in world space.
-        // - WASD: move along camera forward/right projected onto world XZ plane (worldUp=(0,1,0)).
+        // WASD (6DoF translation) + EQ (vertical) movement in world space.
+        // - WASD: move along camera forward/right (includes vertical component when looking up/down).
         // - E/Q: move along worldUp (0,1,0).
         let worldUp = SIMD3<Float>(0, 1, 0)
 
-        // Project fly forward onto XZ so looking up/down doesn't change height; use E/Q for vertical.
-        var f = flyCamera.forward
-        f -= worldUp * simd_dot(f, worldUp)
-        let fLen2 = simd_length_squared(f)
-        if fLen2 > 1e-10 {
-            flyMoveForwardXZCached = f / sqrt(fLen2)
-        }
-        let forwardXZ = flyMoveForwardXZCached
-        let rightXZ = simd_normalize(simd_cross(forwardXZ, worldUp))
+        let forward = simd_normalize(flyCamera.forward)
+        let right = simd_normalize(flyCamera.right)
 
         // macOS hardware key codes (typical):
         // A=0, S=1, D=2, Q=12, W=13, E=14
         let kA = 0, kS = 1, kD = 2, kQ = 12, kW = 13, kE = 14
 
         var move = SIMD3<Float>(0, 0, 0)
-        if input.pressedKeys.contains(kW) { move += forwardXZ }
-        if input.pressedKeys.contains(kS) { move -= forwardXZ }
-        if input.pressedKeys.contains(kD) { move += rightXZ }
-        if input.pressedKeys.contains(kA) { move -= rightXZ }
+        if input.pressedKeys.contains(kW) { move += forward }
+        if input.pressedKeys.contains(kS) { move -= forward }
+        if input.pressedKeys.contains(kD) { move += right }
+        if input.pressedKeys.contains(kA) { move -= right }
         if input.pressedKeys.contains(kE) { move += worldUp }
         if input.pressedKeys.contains(kQ) { move -= worldUp }
 
