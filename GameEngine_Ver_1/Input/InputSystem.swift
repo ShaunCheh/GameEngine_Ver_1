@@ -134,7 +134,7 @@ final class InputSystem {
     private var serialCounter: UInt64 = 0
     private var samplingMode: InputSamplingMode
 
-    init(store: InputAccumulatorStore, events: EventBus, samplingMode: InputSamplingMode = .eventDriven) {
+    init(store: InputAccumulatorStore, events: EventBus, samplingMode: InputSamplingMode = .frameSampled) {
         self.store = store
         self.samplingMode = samplingMode
         events.subscribe(InputDirty.self) { [weak self] _ in

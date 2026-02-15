@@ -28,7 +28,7 @@ final class EngineRuntime {
     init(
         mtkView: MTKView,
         viewportPolicy: ViewportSystem.ViewportPolicy,
-        inputSamplingMode: InputSystem.InputSamplingMode = .eventDriven,
+        inputSamplingMode: InputSystem.InputSamplingMode = .frameSampled,
         makePresentationFeed: PresentationFeedFactory,
         makePresentationControl: PresentationControlFactory
     ) {
