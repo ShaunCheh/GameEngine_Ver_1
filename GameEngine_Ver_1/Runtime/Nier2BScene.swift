@@ -37,15 +37,15 @@ final class Nier2BScene {
     private enum ArrowMoveMapping: Equatable {
         /// Legacy mapping: move in camera-right/camera-up (screen-plane style).
         case cameraRightUp
-        /// New mapping: ←/→ = camera-right projected to world XZ; ↑/↓ = camera-forward projected to world XZ.
-        case projectedXZForwardRight
+        /// New mapping: ←/→ = camera-right projected to world XY; ↑/↓ = camera-forward projected to world XY.
+        case projectedXYForwardRight
     }
 
     /// Switchable arrow-move mapping strategy.
-    private var arrowMoveMapping: ArrowMoveMapping = .projectedXZForwardRight
+    private var arrowMoveMapping: ArrowMoveMapping = .projectedXYForwardRight
 
-    /// Cached forward direction on world XZ plane, used when `camera.forward` projects to ~0 (looking straight up/down).
-    private var cachedMoveForwardXZ = SIMD3<Float>(0, 0, -1)
+    /// Cached forward direction on world XY plane, used when `camera.forward` projects to ~0 (near plane normal).
+    private var cachedMoveForwardXY = SIMD3<Float>(0, 1, 0)
 
 #if os(macOS)
     /// For edge-triggered toggles in frame-sampled mode.
@@ -144,20 +144,20 @@ final class Nier2BScene {
 #if os(macOS)
         // 3.4) Arrow keys: move the STL object (switchable mapping strategies).
         // - Mapping is switchable via `arrowMoveMapping`.
-        // - Default: projectedXZForwardRight
-        //   - ←/→: camera-right projected onto world XZ plane
-        //   - ↑/↓: camera-forward projected onto world XZ plane
+        // - Default: projectedXYForwardRight
+        //   - ←/→: camera-right projected onto world XY plane
+        //   - ↑/↓: camera-forward projected onto world XY plane
         // - Legacy: cameraRightUp uses camera.right/camera.up.
         // Notes:
-        // - world XZ plane: worldUp=(0,1,0).
-        // - When camera.forward projects to ~0 (looking straight up/down), we reuse `cachedMoveForwardXZ` for stability.
+        // - world XY plane: planeNormal=(0,0,1).
+        // - When camera.forward projects to ~0 (near plane normal), we reuse `cachedMoveForwardXY` for stability.
         // - Key codes: left=123, right=124, down=125, up=126 (macOS NSEvent.keyCode)
         do {
 #if DEBUG
             // Debug toggle: press 'M' to switch mapping strategies.
             let toggleKeyCode = 46 // 'M' on typical macOS hardware key codes.
             if input.pressedKeys.contains(toggleKeyCode), !prevPressedKeys.contains(toggleKeyCode) {
-                arrowMoveMapping = (arrowMoveMapping == .cameraRightUp) ? .projectedXZForwardRight : .cameraRightUp
+                arrowMoveMapping = (arrowMoveMapping == .cameraRightUp) ? .projectedXYForwardRight : .cameraRightUp
                 print("[ArrowMove] mapping=\(arrowMoveMapping)")
             }
 #endif
@@ -182,21 +182,21 @@ final class Nier2BScene {
                     basisRight = camera.right
                     basisForward = camera.up
 
-                case .projectedXZForwardRight:
-                    let worldUp = SIMD3<Float>(0, 1, 0)
+                case .projectedXYForwardRight:
+                    let planeNormal = SIMD3<Float>(0, 0, 1)
 
-                    // Forward on XZ: project camera.forward onto plane with normal=worldUp.
+                    // Forward on XY: project camera.forward onto plane with normal=planeNormal.
                     var f = camera.forward
-                    f -= worldUp * simd_dot(f, worldUp)
+                    f -= planeNormal * simd_dot(f, planeNormal)
                     let fLen2 = simd_length_squared(f)
                     if fLen2 > 1e-10 {
-                        cachedMoveForwardXZ = f / sqrt(fLen2)
+                        cachedMoveForwardXY = f / sqrt(fLen2)
                     }
-                    let forwardXZ = cachedMoveForwardXZ
-                    let rightXZ = simd_normalize(simd_cross(forwardXZ, worldUp))
+                    let forwardXY = cachedMoveForwardXY
+                    let rightXY = simd_normalize(simd_cross(forwardXY, planeNormal))
 
-                    basisRight = rightXZ
-                    basisForward = forwardXZ
+                    basisRight = rightXY
+                    basisForward = forwardXY
                 }
 
                 objectPosition += basisRight * (mx * step) + basisForward * (my * step)
