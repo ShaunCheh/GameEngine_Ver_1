@@ -119,6 +119,8 @@ final class Nier2BScene {
                 // Sync fly camera from orbit camera (same eye + orientation).
                 flyCamera.position = camera.eye
                 flyCamera.orientation = camera.orientation
+                // Start fly mode leveled (Scheme A mouse-look does not introduce roll).
+                flyCamera.removeRoll(worldUp: SIMD3<Float>(0, 0, 1))
             case .fly:
                 cameraMode = .orbit
                 // Sync orbit camera from fly camera so switching is seamless.
@@ -170,15 +172,34 @@ final class Nier2BScene {
         let fLen2 = simd_length_squared(forward)
         let f = (fLen2 > 1e-10) ? (forward / sqrt(fLen2)) : SIMD3<Float>(0, 0, -1)
 
-        // Approximate yaw/pitch from forward (worldUp = +Y).
-        let yawRad = atan2(f.x, -f.z)
-        let fy = max(-1.0 as Float, min(1.0 as Float, f.y))
-        let pitchRad = asin(fy)
+        // Approximate yaw/pitch/roll from basis and a chosen worldUp.
+        // Note: When forward is ~parallel to worldUp, yaw becomes ill-defined; we leave it as 0.
+        let worldUp = SIMD3<Float>(0, 0, 1) // worldUp = +Z (requested)
+        let wUpLen2 = simd_length_squared(worldUp)
+        let wUp = (wUpLen2 > 1e-10) ? (worldUp / sqrt(wUpLen2)) : SIMD3<Float>(0, 0, 1)
+
+        // Pitch: signed elevation relative to the plane orthogonal to worldUp.
+        var fHoriz = f - wUp * simd_dot(f, wUp)
+        let fHorizLen2 = simd_length_squared(fHoriz)
+        let pitchRad = atan2(simd_dot(f, wUp), (fHorizLen2 > 1e-10) ? sqrt(fHorizLen2) : 0)
+
+        // Yaw: signed angle in the "horizontal" plane around worldUp.
+        var yawRad: Float = 0
+        if fHorizLen2 > 1e-10 {
+            fHoriz /= sqrt(fHorizLen2)
+            // Choose a stable reference direction not parallel to worldUp.
+            let ref0: SIMD3<Float> = (abs(wUp.z) < 0.99) ? SIMD3<Float>(0, 0, -1) : SIMD3<Float>(0, 1, 0)
+            var ref = ref0 - wUp * simd_dot(ref0, wUp)
+            let refLen2 = simd_length_squared(ref)
+            if refLen2 > 1e-10 {
+                ref /= sqrt(refLen2)
+                yawRad = atan2(simd_dot(simd_cross(ref, fHoriz), wUp), simd_dot(ref, fHoriz))
+            }
+        }
 
         // Roll: signed angle from a no-roll reference up to current up, around forward.
         var rollRad: Float = 0
-        let worldUp = SIMD3<Float>(0, 1, 0)
-        var rightRef = simd_cross(worldUp, f)
+        var rightRef = simd_cross(wUp, f)
         let rrLen2 = simd_length_squared(rightRef)
         if rrLen2 > 1e-10 {
             rightRef /= sqrt(rrLen2)
@@ -200,20 +221,21 @@ final class Nier2BScene {
 #endif
 
     private func updateFly(input: InputSystem.InputSnapshot, dt: Float) {
-        // Mouse look (direct camera look): move right -> look right; move up -> look up.
+        // Mouse look (direct camera look): move right -> look right; move up -> look DOWN.
+        // Scheme A: yaw around worldUp, pitch around camera right, keep roll removed (leveled).
         let dx = Float(input.pointerDeltaPx.x)
         let dy = Float(input.pointerDeltaPx.y) // y down-positive
         if dx != 0 || dy != 0 {
             let yaw = -dx * flyLookSpeedRadPerPx
-            let pitch = -dy * flyLookSpeedRadPerPx
-            flyCamera.look(yawDeltaRadians: yaw, pitchDeltaRadians: pitch, worldUp: SIMD3<Float>(0, 1, 0))
+            let pitch = dy * flyLookSpeedRadPerPx
+            flyCamera.lookNoRollWorldUp(yawDeltaRadians: yaw, pitchDeltaRadians: pitch, worldUp: SIMD3<Float>(0, 0, 1))
         }
 
 #if os(macOS)
-        // WASD (6DoF translation) + EQ (vertical) movement in world space.
+        // WASD (6DoF translation) + EQ (world Z) movement in world space.
         // - WASD: move along camera forward/right (includes vertical component when looking up/down).
-        // - E/Q: move along worldUp (0,1,0).
-        let worldUp = SIMD3<Float>(0, 1, 0)
+        // - E/Q: move along world Z axis (0,0,1).
+        let worldZ = SIMD3<Float>(0, 0, 1)
 
         let forward = simd_normalize(flyCamera.forward)
         let right = simd_normalize(flyCamera.right)
@@ -227,8 +249,8 @@ final class Nier2BScene {
         if input.pressedKeys.contains(kS) { move -= forward }
         if input.pressedKeys.contains(kD) { move += right }
         if input.pressedKeys.contains(kA) { move -= right }
-        if input.pressedKeys.contains(kE) { move += worldUp }
-        if input.pressedKeys.contains(kQ) { move -= worldUp }
+        if input.pressedKeys.contains(kE) { move += worldZ }
+        if input.pressedKeys.contains(kQ) { move -= worldZ }
 
         let moveLen2 = simd_length_squared(move)
         if moveLen2 > 1e-10 {
