@@ -49,7 +49,8 @@ final class Renderer {
 
     private let pipelineUnlit: MTLRenderPipelineState
     private let pipelineLit: MTLRenderPipelineState
-    private let depthState: MTLDepthStencilState
+    private let depthStateMesh: MTLDepthStencilState
+    private let depthStateLines: MTLDepthStencilState
 
     private let meshVertexBuffer: MTLBuffer
     private let meshIndexBuffer: MTLBuffer
@@ -91,7 +92,9 @@ final class Renderer {
         self.meshIndexBuffer = mesh.indexBuffer
         self.meshIndexCount = mesh.indexCount
 
-        self.depthState = Self.makeDepthState(device: device)
+        self.depthStateMesh = Self.makeDepthState(device: device)
+        // Lines should not write depth; otherwise they can block other lines at the same depth.
+        self.depthStateLines = Self.makeDepthState(device: device, compare: .lessEqual, writeEnabled: false)
         self.pipelineUnlit = Self.makePipeline(
             device: device,
             view: mtkView,
@@ -123,11 +126,11 @@ final class Renderer {
             depth.clearDepth = 1.0
         }
 
-        enc.setDepthStencilState(depthState)
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
 
         let viewModel = camera.viewMatrix * modelMatrix
+        let gridLineVertices = Self.makeWorldXYGridLineVertices()
 
         // Lighting: Scene rig -> VIEW-space GPU buffer. (Only used by lit pipeline.)
         if meshShadingMode == .litLambert {
@@ -163,10 +166,25 @@ final class Renderer {
             let proj = camera.projectionMatrix(aspect: aspect)
             let mvp = proj * viewModel
 
+            // 0) World XY grid (unlit lines, world-space)
+            do {
+                enc.setRenderPipelineState(pipelineUnlit)
+                enc.setDepthStencilState(depthStateLines)
+                let mvpWorld = proj * camera.viewMatrix
+                var u = Uniforms(mvp: mvpWorld)
+                enc.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+                gridLineVertices.withUnsafeBufferPointer { buf in
+                    guard let base = buf.baseAddress, buf.count > 0 else { return }
+                    enc.setVertexBytes(base, length: buf.count * MemoryLayout<VertexPCN>.stride, index: 0)
+                    enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: buf.count)
+                }
+            }
+
             // 1) Main mesh (triangles)
             switch meshShadingMode {
             case .unlitVertexColor:
                 enc.setRenderPipelineState(pipelineUnlit)
+                enc.setDepthStencilState(depthStateMesh)
                 var uniforms = Uniforms(mvp: mvp)
                 enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
                 enc.setVertexBuffer(meshVertexBuffer, offset: 0, index: 0)
@@ -180,6 +198,7 @@ final class Renderer {
 
             case .litLambert:
                 enc.setRenderPipelineState(pipelineLit)
+                enc.setDepthStencilState(depthStateMesh)
                 // Some Swift/SDK versions don't provide simd_float3x3(simd_float4x4) initializer.
                 // Extract the upper-left 3x3 (MODEL->VIEW rotation/scale) explicitly.
                 let mv3 = simd_float3x3(columns: (
@@ -203,6 +222,7 @@ final class Renderer {
 
             // 2) XYZ axes + labels (lines)
             enc.setRenderPipelineState(pipelineUnlit)
+            enc.setDepthStencilState(depthStateLines)
             var uniformsAxes = Uniforms(mvp: mvp)
             enc.setVertexBytes(&uniformsAxes, length: MemoryLayout<Uniforms>.stride, index: 1)
             axisLineVertices.withUnsafeBufferPointer { buf in
@@ -263,10 +283,14 @@ final class Renderer {
         }
     }
 
-    private static func makeDepthState(device: MTLDevice) -> MTLDepthStencilState {
+    private static func makeDepthState(
+        device: MTLDevice,
+        compare: MTLCompareFunction = .less,
+        writeEnabled: Bool = true
+    ) -> MTLDepthStencilState {
         let desc = MTLDepthStencilDescriptor()
-        desc.depthCompareFunction = .less
-        desc.isDepthWriteEnabled = true
+        desc.depthCompareFunction = compare
+        desc.isDepthWriteEnabled = writeEnabled
         guard let state = device.makeDepthStencilState(descriptor: desc) else {
             fatalError("Failed to create depth state")
         }
@@ -492,6 +516,43 @@ final class Renderer {
         addLetterX(at: SIMD3<Float>(axisLen + labelOffset, 0, 0), color: xColor)
         addLetterY(at: SIMD3<Float>(0, axisLen + labelOffset, 0), color: yColor)
         addLetterZ(at: SIMD3<Float>(0, 0, axisLen + labelOffset), color: zColor)
+
+        return out
+    }
+
+    private static func makeWorldXYGridLineVertices(
+        halfExtent: Float = 10,
+        spacing: Float = 1,
+        majorEvery: Int = 5
+    ) -> [VertexPCN] {
+        guard halfExtent > 0, spacing > 0 else { return [] }
+
+        let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
+        let minor = SIMD3<Float>(0.72, 0.72, 0.72)
+        let major = SIMD3<Float>(0.58, 0.58, 0.58)
+
+        let steps = Int((halfExtent / spacing).rounded(.down))
+        let lineCount = (steps * 2 + 1) * 2
+
+        var out: [VertexPCN] = []
+        out.reserveCapacity(lineCount * 2)
+
+        @inline(__always)
+        func addLine(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>) {
+            out.append(VertexPCN(position: a, color: c, normal: n))
+            out.append(VertexPCN(position: b, color: c, normal: n))
+        }
+
+        for i in (-steps)...steps {
+            let v = Float(i) * spacing
+            let isMajor = (majorEvery > 0) && (i % majorEvery == 0)
+            let c = isMajor ? major : minor
+
+            // Lines parallel to X axis (vary Y).
+            addLine(SIMD3<Float>(-halfExtent, v, 0), SIMD3<Float>(halfExtent, v, 0), c)
+            // Lines parallel to Y axis (vary X).
+            addLine(SIMD3<Float>(v, -halfExtent, 0), SIMD3<Float>(v, halfExtent, 0), c)
+        }
 
         return out
     }

@@ -22,6 +22,11 @@ final class macOSMTKContentView: MTKView {
     private var tracking: NSTrackingArea?
     private var modifierKeyDown: Set<UInt16> = []
 
+#if DEBUG
+    // Throttle debug logging to avoid console spam.
+    private var debugScrollLogRemaining: Int = 25
+#endif
+
     override init(frame: CGRect, device: MTLDevice?) {
         super.init(frame: frame, device: device)
     }
@@ -137,8 +142,20 @@ final class macOSMTKContentView: MTKView {
             let pInSelf = convert(pInContent, from: contentView)
             let yDown = bounds.size.height - pInSelf.y
             ingress?.onPointerPositionLogical(.init(x: pInSelf.x, y: yDown))
+
+#if DEBUG
+            if debugScrollLogRemaining > 0 {
+                debugScrollLogRemaining -= 1
+                print("[PanDbg][macOS scrollWheel] rawDelta=(\(event.scrollingDeltaX), \(event.scrollingDeltaY))"
+                      + " precise=\(event.hasPreciseScrollingDeltas)"
+                      + " invertedFromDevice=\(event.isDirectionInvertedFromDevice)"
+                      + " posSelfPoints=(\(pInSelf.x), \(pInSelf.y)) posTopLeftPoints=(\(pInSelf.x), \(yDown))")
+            }
+#endif
         }
-        ingress?.onScrollLogical(.init(x: event.scrollingDeltaX, y: event.scrollingDeltaY))
+        // Invert macOS scroll deltas for direct-manipulation grab-pan feel.
+        // Note: horizontal/vertical can feel different on trackpad; tune signs here.
+        ingress?.onScrollLogical(.init(x: event.scrollingDeltaX, y: -event.scrollingDeltaY))
     }
 
     // MARK: - Trackpad gestures

@@ -35,6 +35,11 @@ final class CubeDemoScene {
 
     private var lastConsumedInputSerial: UInt64 = 0
 
+#if DEBUG
+    // Throttle pan debug logs.
+    private var panDebugLogRemaining: Int = 25
+#endif
+
     init() {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
                                 modelMatrix: matrix_identity_float4x4)
@@ -226,6 +231,17 @@ final class CubeDemoScene {
         // Convert view-space translation into world-space using camera basis.
         let deltaWorld = camera.right * deltaVS.x + camera.up * deltaVS.y
         camera.target += deltaWorld
+
+#if DEBUG
+        if panDebugLogRemaining > 0 {
+            panDebugLogRemaining -= 1
+            let dpPx = CGPoint(x: currPx.x - prevPx.x, y: currPx.y - prevPx.y)
+            print("[PanDbg][grabPan] dpPx=\(dpPx) prevPx=\(prevPx) currPx=\(currPx)"
+                  + " zPlaneVS=\(zPlane)"
+                  + " deltaVS=(\(deltaVS.x), \(deltaVS.y), \(deltaVS.z))"
+                  + " deltaWorld=(\(deltaWorld.x), \(deltaWorld.y), \(deltaWorld.z))")
+        }
+#endif
     }
 
     private func applyScreenSpaceOrbitDrag(dxPx: Float, dyPx: Float, pitchSign: Float) {
