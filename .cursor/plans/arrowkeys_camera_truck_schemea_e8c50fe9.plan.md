@@ -1,27 +1,27 @@
 ---
 name: arrowkeys_camera_truck_schemeA
-overview: Add arrow-key camera movement using Scheme A (event-driven, uses key repeat) and camera-local axes (same basis as yaw/pitch). Works with current `InputSystem` dirty-driven snapshot + `serial` consume-once guard.
+overview: Add arrow-key STL object movement using Scheme A (event-driven, uses key repeat) in camera-local axes (same basis as yaw/pitch). Works with current `InputSystem` dirty-driven snapshot + `serial` consume-once guard.
 todos:
   - id: add-arrow-move-nier2b
-    content: Add arrow-key camera movement (Scheme A) in `Nier2BScene.update` using `camera.right/up` and translating `camera.target`.
-    status: pending
+    content: Add arrow-key STL object movement (Scheme A) in `Nier2BScene.update` using `camera.right/up` and translating the object position (`objectPosition`).
+    status: completed
   - id: add-arrow-move-cube
-    content: Add same arrow-key camera movement (Scheme A) in `CubeDemoScene.update` for consistency/compilation.
-    status: pending
+    content: Optional: add same arrow-key object movement (Scheme A) in `CubeDemoScene.update` if we also want the cube to be movable; not required for STL-only.
+    status: completed
   - id: lint-verify
     content: Run lints on modified files; quick manual sanity check on macOS key repeat behavior.
-    status: pending
+    status: completed
 isProject: false
 ---
 
-# ArrowKeys: Camera-local move (SchemeA)
+# ArrowKeys: STL-object move in camera axes (SchemeA)
 
 ## Goal
 
 - Add arrow key response so:
-  - `→` moves **camera to camera-right** (not world-right, not model-right)
-  - `←` moves to camera-left
-  - `↑/↓` move along the **same camera-local basis** (default: camera-up / camera-down)
+  - `→` moves the **STL model object** toward camera-right (not world-right, not model-right)
+  - `←` moves the object toward camera-left
+  - `↑/↓` move the object along the **same camera-local basis** (default: camera-up / camera-down)
 - Implementation uses **Scheme A**: movement happens on input snapshot updates driven by key repeat.
 
 ## Why Scheme A fits current input sampling
@@ -42,12 +42,11 @@ isProject: false
 - **Where to apply**:
   - Add logic inside the existing `serial` guard block in:
     - `GameEngine_Ver_1/Runtime/Nier2BScene.swift` `update(input:viewportRectPxTopLeft:)`
-    - `GameEngine_Ver_1/Runtime/CubeDemoScene.swift` `update(input:viewportRectPxTopLeft:)`
 - **Movement space (same as rotation axes)**:
-  - Use `OrbitCamera.right` and `OrbitCamera.up` (camera-local basis in world space) and translate `**camera.target**`:
+  - Use `OrbitCamera.right` and `OrbitCamera.up` (camera-local basis in world space) and translate the **STL object's position** (`objectPosition`), not the camera:
 
 ```swift
-// camera truck/pedestal in camera-local axes
+// object translate in camera-local axes (world-space vectors derived from current camera orientation)
 let step: Float = /* units per key-repeat tick; scale by camera.distance if desired */
 var mx: Float = 0
 var my: Float = 0
@@ -56,7 +55,7 @@ if input.pressedKeys.contains(124) { mx += 1 } // right
 if input.pressedKeys.contains(125) { my -= 1 } // down
 if input.pressedKeys.contains(126) { my += 1 } // up
 if mx != 0 || my != 0 {
-    camera.target += camera.right * (mx * step) + camera.up * (my * step)
+    objectPosition += camera.right * (mx * step) + camera.up * (my * step)
 }
 ```
 
@@ -68,11 +67,10 @@ if mx != 0 || my != 0 {
 ## Verification
 
 - Hold arrow keys on macOS:
-  - Camera translates along camera-local right/up even after orbiting/rolling.
+  - STL object translates along camera-local right/up even after orbiting/rolling (axes rotate with the camera, but we're moving the object).
   - No changes to existing mouse/touch orbit/pan/zoom/roll.
 - Run diagnostics/lints for modified files:
   - `GameEngine_Ver_1/Runtime/Nier2BScene.swift`
-  - `GameEngine_Ver_1/Runtime/CubeDemoScene.swift`
 
 ## Follow-up option
 

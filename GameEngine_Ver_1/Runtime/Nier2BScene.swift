@@ -29,6 +29,9 @@ final class Nier2BScene {
     private let rotationSpeedRadPerPx: Float = 0.005
     private let zoomSpeedUnitsPerMagnifyDelta: Float = 6.0
     private let rollSpeedRadPerRad: Float = 1.0
+    /// Arrow-key step (Scheme A): per input snapshot tick, scaled by camera distance.
+    /// Example: distance=3 -> step=0.06 world units per key-repeat tick.
+    private let arrowKeyMoveStepPerDistance: Float = 0.02
 
     // MARK: - Touch tracking (in px)
 
@@ -118,6 +121,24 @@ final class Nier2BScene {
             let rollRad = -Float(input.rotationDeltaRad) * rollSpeedRadPerRad
             camera.rotate(yawRadians: 0, pitchRadians: 0, rollRadians: rollRad)
         }
+
+#if os(macOS)
+        // 3.4) Arrow keys: move the STL object in camera-local axes (Scheme A).
+        // - Event-driven: moves once per input snapshot tick (typically driven by OS key repeat).
+        // - Axes: same basis as orbit yaw/pitch (camera.right / camera.up), NOT world axes and NOT model-local axes.
+        do {
+            let step = arrowKeyMoveStepPerDistance * camera.distance
+            var mx: Float = 0
+            var my: Float = 0
+            if input.pressedKeys.contains(123) { mx -= 1 } // left arrow
+            if input.pressedKeys.contains(124) { mx += 1 } // right arrow
+            if input.pressedKeys.contains(125) { my -= 1 } // down arrow
+            if input.pressedKeys.contains(126) { my += 1 } // up arrow
+            if mx != 0 || my != 0 {
+                objectPosition += camera.right * (mx * step) + camera.up * (my * step)
+            }
+        }
+#endif
 
 #if os(macOS)
         // 3.5) Object manipulation (macOS only)
