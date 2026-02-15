@@ -6,6 +6,27 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		286D23622F41BC3700862F59 /* GameEngine_Ver_1.app in Resources */ = {isa = PBXBuildFile; fileRef = 281D26282F0E0B9E000E0BBB /* GameEngine_Ver_1.app */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		286D23632F41BC3700862F59 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 281D26202F0E0B9E000E0BBB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 281D26272F0E0B9E000E0BBB;
+			remoteInfo = GameEngine_Ver_1;
+		};
+		286D23652F41BC4700862F59 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 281D26202F0E0B9E000E0BBB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 281D26272F0E0B9E000E0BBB;
+			remoteInfo = GameEngine_Ver_1;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		281D26282F0E0B9E000E0BBB /* GameEngine_Ver_1.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GameEngine_Ver_1.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		286D23562F41B89A00862F59 /* GameDemo1.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GameDemo1.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -47,6 +68,7 @@
 			children = (
 				281D262A2F0E0B9E000E0BBB /* GameEngine_Ver_1 */,
 				286D23572F41B89A00862F59 /* GameDemo1 */,
+				286D23612F41BC3700862F59 /* Frameworks */,
 				281D26292F0E0B9E000E0BBB /* Products */,
 			);
 			sourceTree = "<group>";
@@ -58,6 +80,13 @@
 				286D23562F41B89A00862F59 /* GameDemo1.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		286D23612F41BC3700862F59 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			name = Frameworks;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -96,6 +125,8 @@
 			buildRules = (
 			);
 			dependencies = (
+				286D23642F41BC3700862F59 /* PBXTargetDependency */,
+				286D23662F41BC4700862F59 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				286D23572F41B89A00862F59 /* GameDemo1 */,
@@ -157,6 +188,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				286D23622F41BC3700862F59 /* GameEngine_Ver_1.app in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -178,6 +210,19 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		286D23642F41BC3700862F59 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 281D26272F0E0B9E000E0BBB /* GameEngine_Ver_1 */;
+			targetProxy = 286D23632F41BC3700862F59 /* PBXContainerItemProxy */;
+		};
+		286D23662F41BC4700862F59 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 281D26272F0E0B9E000E0BBB /* GameEngine_Ver_1 */;
+			targetProxy = 286D23652F41BC4700862F59 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		281D26312F0E0B9F000E0BBB /* Debug */ = {
