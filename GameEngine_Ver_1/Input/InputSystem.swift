@@ -6,6 +6,14 @@ final class InputSystem {
     enum MouseButton: Hashable { case left, right, middle, other(Int) }
     typealias KeyCode = Int
 
+    enum InputSamplingMode: Equatable {
+        /// Current behavior: commit a new snapshot when an input event arrives (InputDirty).
+        case eventDriven
+        /// Commit exactly once per render frame via `commitFrame()`.
+        /// Input events are accumulated in the store until the next frame commit.
+        case frameSampled
+    }
+
     enum TouchPhase: Equatable { case began, moved, ended, cancelled }
     struct TouchPoint: Equatable { var id: Int; var positionPx: CGPoint; var phase: TouchPhase }
 
@@ -124,16 +132,32 @@ final class InputSystem {
     private let store: InputAccumulatorStore
     private(set) var current: InputSnapshot = .init()
     private var serialCounter: UInt64 = 0
+    private var samplingMode: InputSamplingMode
 
-    init(store: InputAccumulatorStore, events: EventBus) {
+    init(store: InputAccumulatorStore, events: EventBus, samplingMode: InputSamplingMode = .eventDriven) {
         self.store = store
+        self.samplingMode = samplingMode
         events.subscribe(InputDirty.self) { [weak self] _ in
             guard let self else { return }
-            var snap = self.store.drainSnapshot()
-            self.serialCounter &+= 1
-            snap.serial = self.serialCounter
-            self.current = snap
+            guard self.samplingMode == .eventDriven else { return }
+            self.commitSnapshot()
         }
+    }
+
+    func setSamplingMode(_ mode: InputSamplingMode) {
+        samplingMode = mode
+    }
+
+    func commitFrame() {
+        guard samplingMode == .frameSampled else { return }
+        commitSnapshot()
+    }
+
+    private func commitSnapshot() {
+        var snap = store.drainSnapshot()
+        serialCounter &+= 1
+        snap.serial = serialCounter
+        current = snap
     }
 
     func resetAll() {

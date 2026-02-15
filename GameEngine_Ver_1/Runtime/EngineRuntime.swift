@@ -28,6 +28,7 @@ final class EngineRuntime {
     init(
         mtkView: MTKView,
         viewportPolicy: ViewportSystem.ViewportPolicy,
+        inputSamplingMode: InputSystem.InputSamplingMode = .eventDriven,
         makePresentationFeed: PresentationFeedFactory,
         makePresentationControl: PresentationControlFactory
     ) {
@@ -67,7 +68,7 @@ final class EngineRuntime {
 
         self.presentation = PresentationSystem(initial: initial, store: displayStore, events: events)
         self.viewports = ViewportSystem(initialDisplay: initial, policy: viewportPolicy, events: events)
-        self.input = InputSystem(store: inputStore, events: events)
+        self.input = InputSystem(store: inputStore, events: events, samplingMode: inputSamplingMode)
 
         self.inputIngress = InputIngress(store: inputStore, events: events, scaleProvider: { [weak presentation] in
             presentation?.state.scale ?? 1
@@ -91,6 +92,7 @@ final class EngineRuntime {
     func tickRenderFrame() {
         events.drain()
         presentation.flushControlCommands()
+        input.commitFrame()
         let mainViewportRectPx: CGRect = viewports.layout.viewports.first?.rectPxTopLeft ?? .zero
         demoScene.update(input: input.current, viewportRectPxTopLeft: mainViewportRectPx)
         renderer.drawFrame(camera: demoScene.renderCamera,
