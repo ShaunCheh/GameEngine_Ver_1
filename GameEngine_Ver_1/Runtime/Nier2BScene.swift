@@ -63,7 +63,8 @@ final class Nier2BScene {
 
     private var objectPosition = SIMD3<Float>(0, 0, 0)
     private var objectOrientation = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
-    private let objectMesh: RenderMeshResource = .stl(name: "nier_2b")
+    // private let objectMesh: RenderMeshResource = .stl(name: "nier_2b") // disabled (STL)
+    private let objectMesh: RenderMeshResource = .glb(name: "fbx-nier")
     private let objectShading: MeshShadingMode = .litLambert
 
     private let minDistance: Float = 1.2
@@ -987,7 +988,10 @@ final class Nier2BScene {
             RenderItem(mesh: objectMesh,
                        shading: objectShading,
                        modelMatrix: objectModelMatrix,
-                       debugDrawAxes: true)
+                       debugDrawAxes: true,
+                       // Enable when using a `.glb` mesh resource with skin/joints.
+                       // For STL/OBJ this will do nothing.
+                       debugDrawSkeleton: true)
         ]
     }
 }

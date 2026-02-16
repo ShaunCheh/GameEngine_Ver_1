@@ -6,6 +6,8 @@ import simd
 enum RenderMeshResource: Hashable {
     case obj(name: String)
     case stl(name: String)
+    /// glTF binary container.
+    case glb(name: String)
 }
 
 /// How the main mesh should be shaded.
@@ -27,17 +29,21 @@ struct RenderItem: Equatable {
     var modelMatrix: simd_float4x4
     /// Draw debug XYZ axes + billboard labels at the item's local origin.
     var debugDrawAxes: Bool
+    /// Draw debug skeleton lines (parent joint -> child joint), if available for this mesh.
+    var debugDrawSkeleton: Bool
 
     init(
         mesh: RenderMeshResource,
         shading: MeshShadingMode,
         modelMatrix: simd_float4x4,
-        debugDrawAxes: Bool = false
+        debugDrawAxes: Bool = false,
+        debugDrawSkeleton: Bool = false
     ) {
         self.mesh = mesh
         self.shading = shading
         self.modelMatrix = modelMatrix
         self.debugDrawAxes = debugDrawAxes
+        self.debugDrawSkeleton = debugDrawSkeleton
     }
 }
 
@@ -84,6 +90,7 @@ final class Renderer {
     }
 
     private var meshCache: [RenderMeshResource: MeshGPU] = [:]
+    private var skeletonCache: [RenderMeshResource: GltfSkeletonLoader.SkeletonLines] = [:]
     private let fallbackMesh: MeshGPU
     private let lightingUniformsBuffer: MTLBuffer
 
@@ -137,6 +144,9 @@ final class Renderer {
                 return Self.makeObjMesh(device: device, resourceName: name, resourceExtension: "obj")
             case .stl(let name):
                 return Self.makeStlMesh(device: device, resourceName: name, resourceExtension: "stl")
+            case .glb:
+                // Mesh loading for glb is not implemented yet; we can still draw debug skeleton lines.
+                return nil
             }
         }()
 
@@ -151,6 +161,16 @@ final class Renderer {
 
         meshCache[resource] = mesh
         return mesh
+    }
+
+    private func getOrLoadSkeletonLines(_ resource: RenderMeshResource) -> GltfSkeletonLoader.SkeletonLines? {
+        if let cached = skeletonCache[resource] {
+            return cached
+        }
+        guard case .glb(let name) = resource else { return nil }
+        guard let skel = GltfSkeletonLoader.loadSkeletonLinesFromGlb(resourceName: name) else { return nil }
+        skeletonCache[resource] = skel
+        return skel
     }
 
     func drawFrame(camera: RenderCamera, lighting: RenderLightingRig, items: [RenderItem]) {
@@ -274,6 +294,20 @@ final class Renderer {
                     var uniformsAxes = Uniforms(mvp: mvp)
                     enc.setVertexBytes(&uniformsAxes, length: MemoryLayout<Uniforms>.stride, index: 1)
                     axisLineVertices.withUnsafeBufferPointer { buf in
+                        guard let base = buf.baseAddress, buf.count > 0 else { return }
+                        enc.setVertexBytes(base, length: buf.count * MemoryLayout<VertexPCN>.stride, index: 0)
+                        enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: buf.count)
+                    }
+                }
+
+                // 1.3) Skeleton lines (optional, debug)
+                if item.debugDrawSkeleton, let skel = getOrLoadSkeletonLines(item.mesh) {
+                    let skelLineVertices = Self.makeSkeletonLineVertices(skeleton: skel, color: SIMD3<Float>(1, 1, 0.2))
+                    enc.setRenderPipelineState(pipelineUnlit)
+                    enc.setDepthStencilState(depthStateLines)
+                    var uniformsSkel = Uniforms(mvp: mvp)
+                    enc.setVertexBytes(&uniformsSkel, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    skelLineVertices.withUnsafeBufferPointer { buf in
                         guard let base = buf.baseAddress, buf.count > 0 else { return }
                         enc.setVertexBytes(base, length: buf.count * MemoryLayout<VertexPCN>.stride, index: 0)
                         enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: buf.count)
@@ -604,6 +638,27 @@ final class Renderer {
             addLine(SIMD3<Float>(v, -halfExtent, 0), SIMD3<Float>(v, halfExtent, 0), c)
         }
 
+        return out
+    }
+
+    private static func makeSkeletonLineVertices(
+        skeleton: GltfSkeletonLoader.SkeletonLines,
+        color: SIMD3<Float>
+    ) -> [VertexPCN] {
+        let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
+        let parents = skeleton.jointParents
+        let pos = skeleton.jointPositionsModel
+        guard parents.count == pos.count, !pos.isEmpty else { return [] }
+
+        var out: [VertexPCN] = []
+        out.reserveCapacity(pos.count * 2)
+
+        for i in 0..<pos.count {
+            let p = parents[i]
+            if p < 0 || p >= pos.count { continue }
+            out.append(VertexPCN(position: pos[p], color: color, normal: n))
+            out.append(VertexPCN(position: pos[i], color: color, normal: n))
+        }
         return out
     }
 
