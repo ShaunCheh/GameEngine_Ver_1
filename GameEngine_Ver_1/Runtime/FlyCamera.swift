@@ -5,8 +5,8 @@ import simd
 /// Conventions (match `OrbitCamera`):
 /// - Local axes:
 ///   - +X: right
-///   - +Y: up
-///   - +Z: out of screen (towards viewer)
+///   - +Y: forward (into the scene)
+///   - +Z: up
 /// - `orientation` maps local -> world.
 /// - In view space, objects in front have negative z.
 struct FlyCamera {
@@ -16,10 +16,9 @@ struct FlyCamera {
 
     init(
         position: SIMD3<Float> = SIMD3<Float>(0, -3, 0),
-        // Default: Z-up world, camera is on world -Y side (so -Y points to the camera).
+        // Default: identity (camera local axes match world axes).
         orientation: simd_quatf = {
-            let qX90 = simd_quatf(angle: Float.pi * 0.5, axis: SIMD3<Float>(1, 0, 0))
-            return simd_normalize(qX90)
+            simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
         }()
     ) {
         self.position = position
@@ -29,8 +28,8 @@ struct FlyCamera {
     // MARK: - Basis (world space)
 
     var right: SIMD3<Float> { orientation.act(SIMD3<Float>(1, 0, 0)) }
-    var up: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 1, 0)) }
-    var forward: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 0, -1)) }
+    var up: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 0, 1)) }
+    var forward: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 1, 0)) }
 
     // MARK: - Derived transforms
 
@@ -91,7 +90,7 @@ struct FlyCamera {
 
         let upNoRoll = upProj / sqrt(upLen2)
 
-        // 2) Right: forward × up (RH, so that right×up = -forward).
+        // 2) Right: forward × up (RH, so that right×forward = up).
         var r = simd_cross(f, upNoRoll)
         let rLen2 = simd_length_squared(r)
         if rLen2 <= eps { return }
@@ -109,8 +108,8 @@ struct FlyCamera {
         }
 
         // Build local->world rotation matrix: columns are images of local axes.
-        // Local +Z corresponds to world -forward (since local -Z is forward).
-        let m = simd_float3x3(columns: (r, u, -f))
+        // Local axes are (right, forward, up) = (+X, +Y, +Z).
+        let m = simd_float3x3(columns: (r, f, u))
         orientation = simd_normalize(simd_quatf(m))
     }
 
