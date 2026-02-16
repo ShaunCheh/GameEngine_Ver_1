@@ -32,7 +32,13 @@ final class Nier2BScene {
     // MARK: - Third-person (Scheme 3)
 
     private var thirdRig = ThirdPersonCameraRig()
+    // Legacy: CharacterMotor (kept for reference / future removal).
     private var motor = CharacterMotor()
+
+    // Scheme 3 (physics): dynamic character body + physics world + controller.
+    private var thirdPhysicsWorld = PhysicsWorld()
+    private var thirdCharacterBody = PhysicsSphereBody(position: SIMD3<Float>(0, 0, 0), radius: 0.25)
+    private var thirdController = ThirdPersonCharacterController()
     private var thirdSimAccumulator: Float = 0
     private let thirdSimFixedDt: Float = 1.0 / 120.0
 
@@ -126,6 +132,23 @@ final class Nier2BScene {
         motor.reset(to: objectPosition, zeroVelocity: true)
         thirdRig.eye = camera.eye
         thirdRig.eyeVelocity = .zero
+
+        // Initialize physics (third-person only).
+        // - Keep the character sphere above ground.
+        thirdCharacterBody.position = objectPosition
+        thirdCharacterBody.position.z = max(thirdCharacterBody.radius, thirdCharacterBody.position.z)
+        thirdCharacterBody.velocity = .zero
+
+        // Static colliders for validation: ground + a couple of AABBs.
+        thirdPhysicsWorld.staticColliders = [
+            .groundZ0,
+            // Small box obstacle near origin (block strafing/forward movement).
+            .aabb(.init(min: SIMD3<Float>(0.8, -0.2, 0.0),
+                        max: SIMD3<Float>(1.4, 0.6, 1.0))),
+            // Another box to the left.
+            .aabb(.init(min: SIMD3<Float>(-1.8, 1.0, 0.0),
+                        max: SIMD3<Float>(-1.0, 1.8, 1.0))),
+        ]
         updateViewMatrix()
     }
 
@@ -213,6 +236,11 @@ final class Nier2BScene {
                 let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
                 thirdRig.syncFromCurrentView(eye: camera.eye, pivot: pivot, worldUp: worldUp)
 
+                // Sync physics body from object.
+                thirdCharacterBody.position = objectPosition
+                thirdCharacterBody.position.z = max(thirdCharacterBody.radius, thirdCharacterBody.position.z)
+                thirdCharacterBody.velocity = .zero
+
             case .fly:
                 // Fly -> ThirdPerson (sync rig from current fly eye)
                 cameraMode = .thirdPerson
@@ -220,6 +248,11 @@ final class Nier2BScene {
                 thirdSimAccumulator = 0
                 let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
                 thirdRig.syncFromCurrentView(eye: flyCamera.position, pivot: pivot, worldUp: worldUp)
+
+                // Sync physics body from object.
+                thirdCharacterBody.position = objectPosition
+                thirdCharacterBody.position.z = max(thirdCharacterBody.radius, thirdCharacterBody.position.z)
+                thirdCharacterBody.velocity = .zero
             }
             print("[CameraMode] \(cameraMode)")
         }
@@ -388,6 +421,15 @@ final class Nier2BScene {
         if input.pressedKeys.contains(kS) { moveInput.y -= 1 }
 #endif
 
+#if os(macOS)
+        // Space (jump): keyCode=49 on typical macOS hardware key codes.
+        let kSpace = 49
+        // Edge-trigger: jump only once per key press.
+        let jumpPressedEdge = input.pressedKeys.contains(kSpace) && !prevPressedKeys.contains(kSpace)
+#else
+        let jumpPressedEdge = false
+#endif
+
 #if DEBUG
         // Diagnose: strafing changes facing (A/D only).
         let debugStrafeOnly = (moveInput.x != 0 && moveInput.y == 0)
@@ -398,6 +440,7 @@ final class Nier2BScene {
         thirdSimAccumulator += dt
         let maxSteps = 32
         var steps = 0
+        var jumpPending = jumpPressedEdge
         while thirdSimAccumulator >= thirdSimFixedDt, steps < maxSteps {
             // Movement basis (Do #1 fix):
             // Use the camera yaw angle to derive a stable heading on world XY, instead of using (pivot-eye)
@@ -421,10 +464,17 @@ final class Nier2BScene {
                 headingRightXY = SIMD3<Float>(1, 0, 0)
             }
 
-            motor.step(moveInput: moveInput,
-                       basisRight: headingRightXY,
-                       basisForward: headingForwardXY,
-                       dt: thirdSimFixedDt)
+            // Controller -> body velocity (horizontal) + jump impulse.
+            thirdController.step(body: &thirdCharacterBody,
+                                 moveInput: moveInput,
+                                 basisRightXY: headingRightXY,
+                                 basisForwardXY: headingForwardXY,
+                                 jumpPressedEdge: jumpPending,
+                                 dt: thirdSimFixedDt)
+            jumpPending = false
+
+            // Physics integration + collisions.
+            thirdPhysicsWorld.step(body: &thirdCharacterBody, dt: thirdSimFixedDt)
 
             // Facing (Scheme A): when moving, rotate the MODEL around worldUp so that its forward
             // aligns with the move direction on the world XY plane (natural third-person look).
@@ -444,7 +494,7 @@ final class Nier2BScene {
                     if moveInput.x != 0 || moveInput.y != 0 {
                         desired = headingRightXY * moveInput.x + headingForwardXY * moveInput.y
                     } else {
-                        desired = motor.velocity
+                        desired = thirdCharacterBody.velocity
                     }
                 case .cameraProjected:
                     desired = headingForwardXY
@@ -519,7 +569,7 @@ final class Nier2BScene {
             }
 
             // Update camera follow after moving the entity.
-            let pivotAfterMove = thirdRig.pivot(for: motor.position, worldUp: worldUp)
+            let pivotAfterMove = thirdRig.pivot(for: thirdCharacterBody.position, worldUp: worldUp)
             thirdRig.step(pivot: pivotAfterMove, dt: thirdSimFixedDt, worldUp: worldUp)
 
             thirdSimAccumulator -= thirdSimFixedDt
@@ -532,7 +582,7 @@ final class Nier2BScene {
         }
 
         // Write back to render transform.
-        objectPosition = motor.position
+        objectPosition = thirdCharacterBody.position
     }
 
     /// Build a no-roll camera orientation that looks from `eye` to `center` with up aligned to `worldUp`.
