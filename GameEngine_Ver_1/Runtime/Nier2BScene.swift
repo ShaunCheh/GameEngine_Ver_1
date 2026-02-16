@@ -20,6 +20,7 @@ final class Nier2BScene {
     private enum CameraMode: Equatable {
         case orbit
         case fly
+        case thirdPerson
     }
 
     private var cameraMode: CameraMode = .orbit
@@ -27,6 +28,13 @@ final class Nier2BScene {
     private let flyMoveSpeedUnitsPerSec: Float = 3.0
     private let flyLookSpeedRadPerPx: Float = 0.003
     private var lastUpdateTimeSec: CFTimeInterval = CACurrentMediaTime()
+
+    // MARK: - Third-person (Scheme 3)
+
+    private var thirdRig = ThirdPersonCameraRig()
+    private var motor = CharacterMotor()
+    private var thirdSimAccumulator: Float = 0
+    private let thirdSimFixedDt: Float = 1.0 / 120.0
 
     // MARK: - Scene objects (minimal, Scheme 3)
 
@@ -92,6 +100,11 @@ final class Nier2BScene {
         // Initialize fly camera to match orbit camera's initial pose.
         flyCamera.position = camera.eye
         flyCamera.orientation = camera.orientation
+
+        // Initialize third-person rig + motor to a sensible starting state.
+        motor.reset(to: objectPosition, zeroVelocity: true)
+        thirdRig.eye = camera.eye
+        thirdRig.eyeVelocity = .zero
         updateViewMatrix()
     }
 
@@ -110,22 +123,73 @@ final class Nier2BScene {
 #if os(macOS)
         let prevKeys = prevPressedKeys
 
-        // Toggle camera mode: press 'F' to switch orbit <-> fly.
+        let worldUp = SIMD3<Float>(0, 0, 1)
+
+        // Toggle Fly camera: press 'F'.
         // keyCode: F=3 on typical macOS hardware key codes.
-        let toggleModeKeyCode = 3
-        if input.pressedKeys.contains(toggleModeKeyCode), !prevKeys.contains(toggleModeKeyCode) {
+        let toggleFlyKeyCode = 3
+        if input.pressedKeys.contains(toggleFlyKeyCode), !prevKeys.contains(toggleFlyKeyCode) {
             switch cameraMode {
+            case .fly:
+                // Fly -> Orbit (keep existing behavior)
+                cameraMode = .orbit
+                camera.setOrientation(flyCamera.orientation)
+                camera.target = flyCamera.position + flyCamera.forward * camera.distance
+
             case .orbit:
+                // Orbit -> Fly (keep existing behavior)
                 cameraMode = .fly
                 // Sync fly camera from orbit camera (same eye + orientation).
                 flyCamera.position = camera.eye
                 flyCamera.orientation = camera.orientation
                 // flyCamera.removeRoll(worldUp: SIMD3<Float>(0, 0, 1)) // TEMP: disabled for testing
-            case .fly:
+
+            case .thirdPerson:
+                // ThirdPerson -> Fly (match current third-person view)
+                cameraMode = .fly
+                let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
+                flyCamera.position = thirdRig.eye
+                if let q = makeNoRollOrientation(eye: thirdRig.eye, center: pivot, worldUp: worldUp) {
+                    flyCamera.orientation = q
+                }
+            }
+            print("[CameraMode] \(cameraMode)")
+        }
+
+        // Toggle Third-person: press 'T'.
+        // keyCode: T=17 on typical macOS hardware key codes.
+        let toggleThirdPersonKeyCode = 17
+        if input.pressedKeys.contains(toggleThirdPersonKeyCode), !prevKeys.contains(toggleThirdPersonKeyCode) {
+            switch cameraMode {
+            case .thirdPerson:
+                // ThirdPerson -> Orbit (match current third-person view)
+                let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
                 cameraMode = .orbit
-                // Sync orbit camera from fly camera so switching is seamless.
-                camera.setOrientation(flyCamera.orientation)
-                camera.target = flyCamera.position + flyCamera.forward * camera.distance
+                camera.target = pivot
+                let dir = pivot - thirdRig.eye
+                let dist = simd_length(dir)
+                if dist > 1e-6 {
+                    camera.distance = dist
+                    if let q = makeNoRollOrientation(eye: thirdRig.eye, center: pivot, worldUp: worldUp) {
+                        camera.setOrientation(q)
+                    }
+                }
+
+            case .orbit:
+                // Orbit -> ThirdPerson (sync rig from current orbit eye)
+                cameraMode = .thirdPerson
+                motor.reset(to: objectPosition, zeroVelocity: true)
+                thirdSimAccumulator = 0
+                let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
+                thirdRig.syncFromCurrentView(eye: camera.eye, pivot: pivot, worldUp: worldUp)
+
+            case .fly:
+                // Fly -> ThirdPerson (sync rig from current fly eye)
+                cameraMode = .thirdPerson
+                motor.reset(to: objectPosition, zeroVelocity: true)
+                thirdSimAccumulator = 0
+                let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
+                thirdRig.syncFromCurrentView(eye: flyCamera.position, pivot: pivot, worldUp: worldUp)
             }
             print("[CameraMode] \(cameraMode)")
         }
@@ -137,6 +201,9 @@ final class Nier2BScene {
 
         case .fly:
             updateFly(input: input, dt: dt)
+
+        case .thirdPerson:
+            updateThirdPerson(input: input, dt: dt)
         }
 
 #if os(macOS)
@@ -167,6 +234,12 @@ final class Nier2BScene {
             pos = flyCamera.position
             forward = flyCamera.forward
             up = flyCamera.up
+        case .thirdPerson:
+            let wUp = SIMD3<Float>(0, 0, 1)
+            let pivot = objectPosition + wUp * thirdRig.pivotHeight
+            pos = thirdRig.eye
+            forward = pivot - thirdRig.eye
+            up = wUp
         }
 
         let fLen2 = simd_length_squared(forward)
@@ -262,6 +335,129 @@ final class Nier2BScene {
 #else
         _ = dt
 #endif
+    }
+
+    private func updateThirdPerson(input: InputSystem.InputSnapshot, dt: Float) {
+        let worldUp = SIMD3<Float>(0, 0, 1)
+
+        // Mouse look (yaw/pitch around the entity pivot).
+        let dx = Float(input.pointerDeltaPx.x)
+        let dy = Float(input.pointerDeltaPx.y) // y down-positive
+        if dx != 0 || dy != 0 {
+            thirdRig.applyMouseLook(dxPx: dx, dyPx: dy)
+        }
+
+        // WASD: entity movement (on world XY plane) relative to the camera look direction.
+        var moveInput = SIMD2<Float>(0, 0)
+#if os(macOS)
+        // macOS hardware key codes (typical): A=0, S=1, D=2, W=13
+        let kA = 0, kS = 1, kD = 2, kW = 13
+        if input.pressedKeys.contains(kD) { moveInput.x += 1 }
+        if input.pressedKeys.contains(kA) { moveInput.x -= 1 }
+        if input.pressedKeys.contains(kW) { moveInput.y += 1 }
+        if input.pressedKeys.contains(kS) { moveInput.y -= 1 }
+#endif
+
+        // Fixed-step simulation (stable feel).
+        thirdSimAccumulator += dt
+        let maxSteps = 32
+        var steps = 0
+        while thirdSimAccumulator >= thirdSimFixedDt, steps < maxSteps {
+            // Compute movement basis from the camera look direction projected onto world XY:
+            // forwardXY = proj( (pivot - eye), onto XY plane )
+            let pivot = thirdRig.pivot(for: motor.position, worldUp: worldUp)
+            var camForward = pivot - thirdRig.eye
+            var forwardXY = camForward - worldUp * simd_dot(camForward, worldUp)
+            let fLen2 = simd_length_squared(forwardXY)
+            if fLen2 > 1e-10 {
+                forwardXY /= sqrt(fLen2)
+                cachedMoveForwardXY = forwardXY
+            } else {
+                // Degenerate (camera is almost above/below pivot): keep last stable forward.
+                forwardXY = cachedMoveForwardXY
+            }
+
+            var rightXY = simd_cross(forwardXY, worldUp) // RH: right = forward × up
+            let rLen2 = simd_length_squared(rightXY)
+            if rLen2 > 1e-10 {
+                rightXY /= sqrt(rLen2)
+            } else {
+                rightXY = SIMD3<Float>(1, 0, 0)
+            }
+
+            motor.step(moveInput: moveInput,
+                       basisRight: rightXY,
+                       basisForward: forwardXY,
+                       dt: thirdSimFixedDt)
+
+            // Update camera follow after moving the entity.
+            let pivotAfterMove = thirdRig.pivot(for: motor.position, worldUp: worldUp)
+            thirdRig.step(pivot: pivotAfterMove, dt: thirdSimFixedDt, worldUp: worldUp)
+
+            thirdSimAccumulator -= thirdSimFixedDt
+            steps += 1
+        }
+
+        if steps == maxSteps {
+            // Avoid spiral-of-death if dt is too large; drop remainder.
+            thirdSimAccumulator = 0
+        }
+
+        // Write back to render transform.
+        objectPosition = motor.position
+    }
+
+    /// Build a no-roll camera orientation that looks from `eye` to `center` with up aligned to `worldUp`.
+    /// Returns nil when the basis is degenerate.
+    private func makeNoRollOrientation(
+        eye: SIMD3<Float>,
+        center: SIMD3<Float>,
+        worldUp: SIMD3<Float>
+    ) -> simd_quatf? {
+        let eps: Float = 1e-10
+
+        // Forward: eye -> center.
+        var f = center - eye
+        let fLen2 = simd_length_squared(f)
+        if fLen2 <= eps { return nil }
+        f /= sqrt(fLen2)
+
+        let upW = simd_normalize(worldUp)
+
+        // Desired up (no roll): worldUp projected onto plane orthogonal to forward.
+        var uProj = upW - f * simd_dot(upW, f)
+        var uLen2 = simd_length_squared(uProj)
+
+        if uLen2 <= eps {
+            // Choose a fallback axis not parallel to forward.
+            let axX = SIMD3<Float>(1, 0, 0)
+            let axY = SIMD3<Float>(0, 1, 0)
+            let axZ = SIMD3<Float>(0, 0, 1)
+            let dx = abs(simd_dot(f, axX))
+            let dy = abs(simd_dot(f, axY))
+            let dz = abs(simd_dot(f, axZ))
+            let safeAxis: SIMD3<Float> = (dx <= dy && dx <= dz) ? axX : ((dy <= dz) ? axY : axZ)
+            uProj = safeAxis - f * simd_dot(safeAxis, f)
+            uLen2 = simd_length_squared(uProj)
+            if uLen2 <= eps { return nil }
+        }
+
+        let u = uProj / sqrt(uLen2)
+
+        // Right: forward × up (RH so that right×forward = up).
+        var r = simd_cross(f, u)
+        let rLen2 = simd_length_squared(r)
+        if rLen2 <= eps { return nil }
+        r /= sqrt(rLen2)
+
+        // Recompute up to ensure orthonormal basis.
+        var up = simd_cross(r, f)
+        let upLen2 = simd_length_squared(up)
+        if upLen2 > eps { up /= sqrt(upLen2) }
+
+        // Local axes are (right, forward, up) = (+X, +Y, +Z).
+        let m = simd_float3x3(columns: (r, f, up))
+        return simd_normalize(simd_quatf(m))
     }
 
     private func updateOrbit(
@@ -586,6 +782,10 @@ final class Nier2BScene {
             frameState.viewMatrix = camera.viewMatrix
         case .fly:
             frameState.viewMatrix = flyCamera.viewMatrix
+        case .thirdPerson:
+            let worldUp = SIMD3<Float>(0, 0, 1)
+            let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
+            frameState.viewMatrix = thirdRig.viewMatrix(pivot: pivot, worldUp: worldUp)
         }
         frameState.modelMatrix = objectModelMatrix
     }
@@ -601,7 +801,7 @@ final class Nier2BScene {
     /// Engine hint: whether we want FPS-style pointer capture (lock cursor to center).
     /// Used by `EngineRuntime` to request platform pointer capture in Fly mode.
     var wantsPointerLockedToCenter: Bool {
-        cameraMode == .fly
+        cameraMode == .fly || cameraMode == .thirdPerson
     }
 
     var renderItems: [RenderItem] {
