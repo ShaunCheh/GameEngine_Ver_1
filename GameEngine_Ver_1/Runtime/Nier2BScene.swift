@@ -35,6 +35,11 @@ final class Nier2BScene {
     private var motor = CharacterMotor()
     private var thirdSimAccumulator: Float = 0
     private let thirdSimFixedDt: Float = 1.0 / 120.0
+    /// Turn rate (yaw only) for making the model face its move direction in third-person.
+    private let thirdFacingTurnRateRadPerSec: Float = 10.0
+    /// Assumed model local forward axis used for facing.
+    /// Convention in this engine: +Y is forward (into the scene).
+    private let objectLocalForwardAxis = SIMD3<Float>(0, 1, 0)
 
     // MARK: - Scene objects (minimal, Scheme 3)
 
@@ -389,6 +394,53 @@ final class Nier2BScene {
                        basisRight: rightXY,
                        basisForward: forwardXY,
                        dt: thirdSimFixedDt)
+
+            // Facing (Scheme A): when moving, rotate the MODEL around worldUp so that its forward
+            // aligns with the move direction on the world XY plane (natural third-person look).
+            do {
+                let eps: Float = 1e-10
+
+                // Desired move direction:
+                // - Prefer current input direction (camera-relative).
+                // - If no input but still sliding, use velocity direction.
+                var desired = SIMD3<Float>(0, 0, 0)
+                if moveInput.x != 0 || moveInput.y != 0 {
+                    desired = rightXY * moveInput.x + forwardXY * moveInput.y
+                } else {
+                    desired = motor.velocity
+                }
+                desired.z = 0
+                let desiredLen2 = simd_length_squared(desired)
+                if desiredLen2 > eps {
+                    desired /= sqrt(desiredLen2)
+
+                    // Current model forward direction in world, projected onto XY.
+                    var cur = objectOrientation.act(objectLocalForwardAxis)
+                    cur -= worldUp * simd_dot(cur, worldUp)
+                    let curLen2 = simd_length_squared(cur)
+                    if curLen2 > eps {
+                        cur /= sqrt(curLen2)
+                    } else {
+                        // If degenerate, snap current to desired to avoid NaN.
+                        cur = desired
+                    }
+
+                    // Signed yaw delta around worldUp from cur -> desired.
+                    let sinTerm = simd_dot(simd_cross(cur, desired), worldUp)
+                    let cosTerm = simd_dot(cur, desired)
+                    var deltaYaw = atan2(sinTerm, cosTerm)
+
+                    // Clamp turn rate (smooth, framerate-independent because we are in fixed dt).
+                    let maxDelta = thirdFacingTurnRateRadPerSec * thirdSimFixedDt
+                    if deltaYaw > maxDelta { deltaYaw = maxDelta }
+                    if deltaYaw < -maxDelta { deltaYaw = -maxDelta }
+
+                    if abs(deltaYaw) > 1e-7 {
+                        let q = simd_quatf(angle: deltaYaw, axis: worldUp)
+                        objectOrientation = simd_normalize(q * objectOrientation)
+                    }
+                }
+            }
 
             // Update camera follow after moving the entity.
             let pivotAfterMove = thirdRig.pivot(for: motor.position, worldUp: worldUp)
