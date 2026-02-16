@@ -200,7 +200,8 @@ final class CubeDemoScene {
             if lx.isNaN || ly.isNaN { return nil }
             let ndcX = (2 * (lx / w)) - 1
             let ndcY = 1 - (2 * (ly / h))
-            var d = SIMD3<Float>(ndcX * tanHalfFovX, ndcY * tanHalfFovY, -1)
+            // View-space forward is +Z (objects in front have +z).
+            var d = SIMD3<Float>(ndcX * tanHalfFovX, ndcY * tanHalfFovY, 1)
             let len2 = simd_length_squared(d)
             if len2 < 1e-12 { return nil }
             d /= sqrt(len2)
@@ -248,9 +249,9 @@ final class CubeDemoScene {
         // Convention: map screen drag direction to perceived rotation direction.
         // (Input Y is down-positive.)
         //
-        // - Drag left  -> orbit right => object appears to rotate left  => yaw is -dx
-        // - Drag right -> orbit left  => object appears to rotate right => yaw is -dx
-        let yawRad = -dxPx * rotationSpeedRadPerPx
+        // - Drag right -> object appears to rotate right
+        // - Drag left  -> object appears to rotate left
+        let yawRad = dxPx * rotationSpeedRadPerPx
 
         // Pitch sign can be flipped per input source for UX consistency.
         let pitchDeltaRad = pitchSign * dyPx * rotationSpeedRadPerPx

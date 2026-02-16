@@ -4,7 +4,7 @@ import simd
 ///
 /// Notes:
 /// - Projection uses depth range \([0, 1]\), matching Metal.
-/// - In view space, objects in front of the camera have negative z (RH convention).
+/// - In view space, objects in front of the camera have positive z.
 struct PerspectiveLens: Equatable {
     var fovYRadians: Float
     var nearZ: Float

@@ -6,16 +6,19 @@ import simd
 /// - Local axes:
 ///   - +X: right
 ///   - +Y: up
-///   - +Z: out of screen (towards viewer)
+///   - +Z: forward (into the scene)
 /// - `orientation` maps local -> world.
-/// - `forward` points towards screen (world-space): local (0,0,-1).
+/// - In view space, objects in front have **positive z**.
 struct FlyCamera {
     var position: SIMD3<Float>
     /// Local -> world rotation.
     var orientation: simd_quatf
 
-    init(position: SIMD3<Float> = SIMD3<Float>(0, 0, 3),
-         orientation: simd_quatf = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))) {
+    init(
+        position: SIMD3<Float> = SIMD3<Float>(0, 3, 0),
+        // Default: Z-up world, camera faces world forward (-Y).
+        orientation: simd_quatf = simd_quatf(angle: Float.pi * 0.5, axis: SIMD3<Float>(1, 0, 0))
+    ) {
         self.position = position
         self.orientation = simd_normalize(orientation)
     }
@@ -24,7 +27,7 @@ struct FlyCamera {
 
     var right: SIMD3<Float> { orientation.act(SIMD3<Float>(1, 0, 0)) }
     var up: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 1, 0)) }
-    var forward: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 0, -1)) }
+    var forward: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 0, 1)) }
 
     // MARK: - Derived transforms
 
@@ -70,7 +73,14 @@ struct FlyCamera {
 
         // Still degenerate: pick an arbitrary axis not parallel to forward.
         if upLen2 <= eps {
-            let safeAxis: SIMD3<Float> = (abs(f.y) < 0.99) ? SIMD3<Float>(0, 1, 0) : SIMD3<Float>(1, 0, 0)
+            // Choose the axis most orthogonal to forward (stable fallback).
+            let axX = SIMD3<Float>(1, 0, 0)
+            let axY = SIMD3<Float>(0, 1, 0)
+            let axZ = SIMD3<Float>(0, 0, 1)
+            let dx = abs(simd_dot(f, axX))
+            let dy = abs(simd_dot(f, axY))
+            let dz = abs(simd_dot(f, axZ))
+            let safeAxis: SIMD3<Float> = (dx <= dy && dx <= dz) ? axX : ((dy <= dz) ? axY : axZ)
             upProj = projectOntoPlane(safeAxis)
             upLen2 = simd_length_squared(upProj)
             if upLen2 <= eps { return }
@@ -78,14 +88,14 @@ struct FlyCamera {
 
         let upNoRoll = upProj / sqrt(upLen2)
 
-        // 2) Right: forward × up (RH).
-        var r = simd_cross(f, upNoRoll)
+        // 2) Right: up × forward (RH, so that right×up = forward).
+        var r = simd_cross(upNoRoll, f)
         let rLen2 = simd_length_squared(r)
         if rLen2 <= eps { return }
         r /= sqrt(rLen2)
 
         // 3) Recompute up to ensure orthonormal basis.
-        var u = simd_cross(r, f)
+        var u = simd_cross(f, r)
         let uLen2 = simd_length_squared(u)
         if uLen2 > eps { u /= sqrt(uLen2) }
 
@@ -96,8 +106,8 @@ struct FlyCamera {
         }
 
         // Build local->world rotation matrix: columns are images of local axes.
-        // Local +Z corresponds to world -forward (since local -Z is forward).
-        let m = simd_float3x3(columns: (r, u, -f))
+        // Local +Z corresponds to world +forward.
+        let m = simd_float3x3(columns: (r, u, f))
         orientation = simd_normalize(simd_quatf(m))
     }
 

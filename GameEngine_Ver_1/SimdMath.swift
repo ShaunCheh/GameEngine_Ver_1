@@ -35,35 +35,45 @@ extension simd_float4x4 {
     }
 
     /// Right-handed look-at matrix.
-    /// Convention: in view space, objects in front of the camera have negative z.
+    ///
+    /// Convention (updated for Z-up world migration):
+    /// - View space is right-handed.
+    /// - Objects in front of the camera have **positive z**.
+    ///   (i.e. camera forward is +Z in view space.)
     static func lookAtRH(eye: SIMD3<Float>, center: SIMD3<Float>, up: SIMD3<Float>) -> simd_float4x4 {
         let f = simd_normalize(center - eye)
-        let s = simd_normalize(simd_cross(f, up))
-        let u = simd_cross(s, f)
+        // Build a RH basis (right, up, forward) such that:
+        // - right = up × forward
+        // - upOrtho = forward × right
+        let r = simd_normalize(simd_cross(up, f))
+        let u = simd_cross(f, r)
 
-        // Column-major (simd_float4x4 stores columns).
-        // This is the column-major form of the standard RH lookAt matrix:
-        //
-        // [  s.x   s.y   s.z  -dot(s,eye) ]
+        // Row-major form:
+        // [  r.x   r.y   r.z  -dot(r,eye) ]
         // [  u.x   u.y   u.z  -dot(u,eye) ]
-        // [ -f.x  -f.y  -f.z   dot(f,eye) ]
+        // [  f.x   f.y   f.z  -dot(f,eye) ]
         // [   0     0     0        1      ]
         //
-        // Note: rows above correspond to camera basis; columns below are the transposed layout.
-        let col0 = SIMD4<Float>(s.x, u.x, -f.x, 0)
-        let col1 = SIMD4<Float>(s.y, u.y, -f.y, 0)
-        let col2 = SIMD4<Float>(s.z, u.z, -f.z, 0)
+        // Column-major storage (simd_float4x4 stores columns):
+        let col0 = SIMD4<Float>(r.x, u.x, f.x, 0)
+        let col1 = SIMD4<Float>(r.y, u.y, f.y, 0)
+        let col2 = SIMD4<Float>(r.z, u.z, f.z, 0)
         let col3 = SIMD4<Float>(
-            -simd_dot(s, eye),
+            -simd_dot(r, eye),
             -simd_dot(u, eye),
-            simd_dot(f, eye),
+            -simd_dot(f, eye),
             1
         )
         return simd_float4x4(col0, col1, col2, col3)
     }
 
     /// Right-handed perspective projection with depth range \([0, 1]\) (Metal/D3D-style).
-    /// Convention: in view space, objects in front of the camera have negative z.
+    ///
+    /// Convention (updated for Z-up world migration):
+    /// - In view space, objects in front of the camera have **positive z**.
+    /// - After projection and perspective divide, z maps to \([0, 1]\) where:
+    ///   - z=near -> 0
+    ///   - z=far  -> 1
     static func perspectiveRH_ZO(fovyRadians: Float, aspect: Float, nearZ: Float, farZ: Float) -> simd_float4x4 {
         precondition(aspect > 0)
         precondition(nearZ > 0 && farZ > nearZ)
@@ -71,12 +81,17 @@ extension simd_float4x4 {
         let yScale = 1 / tan(fovyRadians * 0.5)
         let xScale = yScale / aspect
 
-        let zScale = farZ / (nearZ - farZ)
-        let wzScale = (nearZ * farZ) / (nearZ - farZ)
+        // For +Z-forward view space:
+        // z_ndc = (A*z + B) / z, with:
+        // - z=near -> 0
+        // - z=far  -> 1
+        let zScale = farZ / (farZ - nearZ)
+        let wzScale = (-nearZ * farZ) / (farZ - nearZ)
 
         let col0 = SIMD4<Float>(xScale, 0, 0, 0)
         let col1 = SIMD4<Float>(0, yScale, 0, 0)
-        let col2 = SIMD4<Float>(0, 0, zScale, -1)
+        // w_clip = +z_view
+        let col2 = SIMD4<Float>(0, 0, zScale, 1)
         let col3 = SIMD4<Float>(0, 0, wzScale, 0)
         return simd_float4x4(col0, col1, col2, col3)
     }
