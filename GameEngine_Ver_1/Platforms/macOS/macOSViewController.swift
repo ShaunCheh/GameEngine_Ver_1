@@ -235,7 +235,7 @@ final class MainViewController: NSViewController {
 
         if let window = view.window {
             feedBackend.bind(view: view, window: window)
-            controlBackend.bind(window: window)
+            controlBackend.bind(window: window, view: view)
             runtime.refreshPresentationSample()
         }
 

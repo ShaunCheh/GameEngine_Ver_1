@@ -95,6 +95,12 @@ final class EngineRuntime {
         input.commitFrame()
         let mainViewportRectPx: CGRect = viewports.layout.viewports.first?.rectPxTopLeft ?? .zero
         demoScene.update(input: input.current, viewportRectPxTopLeft: mainViewportRectPx)
+
+        // Pointer capture (FPS-style): lock cursor to window center in Fly mode (macOS).
+        let captureMode: PresentationSystem.PointerCaptureMode = demoScene.wantsPointerLockedToCenter ? .lockedCenter : .free
+        presentation.enqueuePointerCapture(captureMode)
+        presentation.flushControlCommands() // apply immediately in the same frame
+
         renderer.drawFrame(camera: demoScene.renderCamera,
                            lighting: demoScene.renderLighting,
                            items: demoScene.renderItems)
@@ -102,5 +108,8 @@ final class EngineRuntime {
 
     func onFocusLost() {
         input.resetAll()
+        // Always release pointer capture when losing focus.
+        presentation.enqueuePointerCapture(.free)
+        presentation.flushControlCommands()
     }
 }

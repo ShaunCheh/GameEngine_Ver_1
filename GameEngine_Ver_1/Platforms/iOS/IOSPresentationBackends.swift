@@ -94,5 +94,10 @@ final class IOSPresentationControlBackend: PresentationSystem.PresentationContro
     func requestWindowLogicalSize(_ size: CGSize) -> PresentationSystem.RequestResult {
         .unsupported
     }
+
+    func requestPointerCapture(_ mode: PresentationSystem.PointerCaptureMode) -> PresentationSystem.RequestResult {
+        // iOS does not support system cursor capture in the same way as macOS.
+        .unsupported
+    }
 }
 #endif

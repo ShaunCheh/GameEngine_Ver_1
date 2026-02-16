@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import CoreGraphics
 
 final class MacPresentationFeedBackend: NSObject, PresentationSystem.PresentationFeedPort, NSWindowDelegate {
     private let store: PresentationSystem.LatestDisplayStateStore
@@ -50,8 +51,14 @@ final class MacPresentationFeedBackend: NSObject, PresentationSystem.Presentatio
 
 final class MacPresentationControlBackend: PresentationSystem.PresentationControlPort {
     private weak var window: NSWindow?
+    private weak var view: NSView?
+    private var isPointerCaptured: Bool = false
+    private var didHideCursor: Bool = false
 
-    func bind(window: NSWindow?) { self.window = window }
+    func bind(window: NSWindow?, view: NSView?) {
+        self.window = window
+        self.view = view
+    }
 
     func requestOrientationLock(_ lock: PresentationSystem.OrientationLock) -> PresentationSystem.RequestResult {
         .unsupported
@@ -60,6 +67,63 @@ final class MacPresentationControlBackend: PresentationSystem.PresentationContro
     func requestWindowLogicalSize(_ size: CGSize) -> PresentationSystem.RequestResult {
         guard let window else { return .failed("No NSWindow bound") }
         window.setContentSize(size)
+        return .ok
+    }
+
+    func requestPointerCapture(_ mode: PresentationSystem.PointerCaptureMode) -> PresentationSystem.RequestResult {
+        switch mode {
+        case .free:
+            return releasePointerCapture()
+        case .lockedCenter:
+            return acquirePointerCaptureLockedCenter()
+        }
+    }
+
+    private func acquirePointerCaptureLockedCenter() -> PresentationSystem.RequestResult {
+        guard let window else { return .failed("No NSWindow bound") }
+        guard let view else { return .failed("No NSView bound") }
+        if isPointerCaptured { return .ok }
+
+        // 1) Warp cursor to view center (CoreGraphics uses a different coordinate system than Cocoa).
+        let centerInView = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let centerInWindow = view.convert(centerInView, to: nil)
+        let cocoaScreenPoint = window.convertPoint(toScreen: centerInWindow) // origin: bottom-left, y up
+
+        // CoreGraphics global display coordinates: origin at top-left of primary display, y down.
+        let primaryFrame = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame
+            ?? NSScreen.main?.frame
+            ?? .zero
+        let cgScreenPoint = CGPoint(x: cocoaScreenPoint.x, y: primaryFrame.height - cocoaScreenPoint.y)
+
+        if CGWarpMouseCursorPosition(cgScreenPoint) != .success {
+            return .failed("CGWarpMouseCursorPosition failed (check Accessibility permissions if needed)")
+        }
+
+        // 2) Dissociate mouse and cursor so the cursor stays centered while we still receive deltas.
+        if CGAssociateMouseAndMouseCursorPosition(0) != .success {
+            return .failed("CGAssociateMouseAndMouseCursorPosition(false) failed")
+        }
+
+        // 3) Hide cursor (FPS-style).
+        if !didHideCursor {
+            NSCursor.hide()
+            didHideCursor = true
+        }
+
+        isPointerCaptured = true
+        return .ok
+    }
+
+    private func releasePointerCapture() -> PresentationSystem.RequestResult {
+        // Idempotent release.
+        if isPointerCaptured {
+            _ = CGAssociateMouseAndMouseCursorPosition(1)
+            isPointerCaptured = false
+        }
+        if didHideCursor {
+            NSCursor.unhide()
+            didHideCursor = false
+        }
         return .ok
     }
 }

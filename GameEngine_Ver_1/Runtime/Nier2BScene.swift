@@ -598,6 +598,12 @@ final class Nier2BScene {
         lighting
     }
 
+    /// Engine hint: whether we want FPS-style pointer capture (lock cursor to center).
+    /// Used by `EngineRuntime` to request platform pointer capture in Fly mode.
+    var wantsPointerLockedToCenter: Bool {
+        cameraMode == .fly
+    }
+
     var renderItems: [RenderItem] {
         [
             RenderItem(mesh: objectMesh,

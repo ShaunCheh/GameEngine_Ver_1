@@ -7,7 +7,7 @@ todos:
     status: pending
   - id: scene_exposes_capture_intent
     content: Expose `wantsPointerLockedToCenter` from Nier2BScene based on cameraMode==fly.
-    status: pending
+    status: completed
   - id: runtime_drives_capture
     content: EngineRuntime enqueues/flushes pointer capture mode each frame and releases on focus lost.
     status: pending

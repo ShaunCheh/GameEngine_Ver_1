@@ -62,11 +62,16 @@ final class PresentationSystem {
 
     /// DOWNSTREAM: engine -> platform (requests/effects)
     enum OrientationLock: Equatable { case unlock, portraitOnly, landscapeOnly }
+    enum PointerCaptureMode: Equatable { case free, lockedCenter }
     enum RequestResult: Equatable { case ok, unsupported, failed(String) }
 
     protocol PresentationControlPort: AnyObject {
         func requestOrientationLock(_ lock: OrientationLock) -> RequestResult
         func requestWindowLogicalSize(_ size: CGSize) -> RequestResult
+        /// Pointer capture / cursor locking (FPS-style look).
+        /// - `.lockedCenter`: hide cursor and lock it at window center (macOS).
+        /// - `.free`: restore normal cursor behavior.
+        func requestPointerCapture(_ mode: PointerCaptureMode) -> RequestResult
     }
 
     // MARK: Control commands (queued to avoid re-entrancy)
@@ -74,6 +79,7 @@ final class PresentationSystem {
     enum ControlCommand: Equatable {
         case setOrientationLock(OrientationLock)
         case setWindowLogicalSize(CGSize)
+        case setPointerCapture(PointerCaptureMode)
     }
 
     // MARK: State + deps
@@ -110,6 +116,7 @@ final class PresentationSystem {
 
     func enqueueOrientationLock(_ lock: OrientationLock) { enqueue(.setOrientationLock(lock)) }
     func enqueueWindowLogicalSize(_ size: CGSize) { enqueue(.setWindowLogicalSize(size)) }
+    func enqueuePointerCapture(_ mode: PointerCaptureMode) { enqueue(.setPointerCapture(mode)) }
 
     private func enqueue(_ cmd: ControlCommand) {
         if lastEnqueued == cmd { return }
@@ -136,6 +143,8 @@ final class PresentationSystem {
                 _ = controlPort.requestOrientationLock(lock)
             case .setWindowLogicalSize(let size):
                 _ = controlPort.requestWindowLogicalSize(size)
+            case .setPointerCapture(let mode):
+                _ = controlPort.requestPointerCapture(mode)
             }
         }
     }
