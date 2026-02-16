@@ -91,6 +91,9 @@ final class Renderer {
 
     private var meshCache: [RenderMeshResource: MeshGPU] = [:]
     private var skeletonCache: [RenderMeshResource: GltfSkeletonLoader.SkeletonLines] = [:]
+    /// Uniform import scale for `.glb` meshes so they appear at a sensible size in our world units.
+    /// Keyed by the same `RenderMeshResource` used for mesh/skeleton caches.
+    private var glbImportScaleCache: [RenderMeshResource: Float] = [:]
     private let fallbackMesh: MeshGPU
     private let lightingUniformsBuffer: MTLBuffer
     
@@ -98,6 +101,12 @@ final class Renderer {
     // NOTE: `setVertexBytes` has a hard 4KB limit; large line vertex arrays must use a buffer.
     private var dynamicLineVertexBuffer: MTLBuffer?
     private var dynamicLineVertexBufferCapacityBytes: Int = 0
+
+#if DEBUG
+    // Render debug logs are throttled to avoid console spam.
+    private var renderDebugLogRemaining: Int = 40
+    private var didLogFirstSuccessfulFrame: Bool = false
+#endif
 
     init(
         mtkView: MTKView,
@@ -178,12 +187,76 @@ final class Renderer {
         let built: (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int)? = {
             switch resource {
             case .obj(let name):
+#if DEBUG
+                if renderDebugLogRemaining > 0 {
+                    renderDebugLogRemaining -= 1
+                    print("[Renderer] loadMesh .obj(\(name))")
+                }
+#endif
                 return Self.makeObjMesh(device: device, resourceName: name, resourceExtension: "obj")
             case .stl(let name):
+#if DEBUG
+                if renderDebugLogRemaining > 0 {
+                    renderDebugLogRemaining -= 1
+                    print("[Renderer] loadMesh .stl(\(name))")
+                }
+#endif
                 return Self.makeStlMesh(device: device, resourceName: name, resourceExtension: "stl")
-            case .glb:
-                // Mesh loading for glb is not implemented yet; we can still draw debug skeleton lines.
-                return nil
+            case .glb(let name):
+                // Load merged triangle mesh from GLB (materials/skin/anim not supported).
+#if DEBUG
+                if renderDebugLogRemaining > 0 {
+                    renderDebugLogRemaining -= 1
+                    print("[Renderer] loadMesh .glb(\(name)) begin")
+                }
+#endif
+                guard let data = GltfMeshLoader.loadMergedTriangleMeshFromGlb(resourceName: name) else {
+#if DEBUG
+                    print("[Renderer] GLB mesh load failed; fallback cube will be used: \(name).glb")
+#endif
+                    return nil
+                }
+
+#if DEBUG
+                // Compute and cache a per-asset uniform scale so tiny GLBs become visible.
+                // We apply this scale consistently to both mesh + skeleton lines (see skeleton draw path).
+#endif
+                let glbScale: Float = {
+                    var minV = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+                    var maxV = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+                    for p in data.positions {
+                        minV = simd_min(minV, p)
+                        maxV = simd_max(maxV, p)
+                    }
+                    let ext = maxV - minV
+                    let maxExtent = max(ext.x, max(ext.y, ext.z))
+                    let targetMaxExtent: Float = 2.0
+                    if maxExtent > 1e-9 {
+                        return targetMaxExtent / maxExtent
+                    }
+                    return 1.0
+                }()
+                glbImportScaleCache[resource] = glbScale
+
+#if DEBUG
+                if renderDebugLogRemaining > 0 {
+                    renderDebugLogRemaining -= 1
+                    print("[Renderer] loadMesh .glb(\(name)) ok verts=\(data.positions.count) idx=\(data.indices.count) importScale=\(glbScale)")
+                }
+#endif
+                let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
+                var vertices: [VertexPCN] = []
+                vertices.reserveCapacity(data.positions.count)
+                for i in 0..<data.positions.count {
+                    vertices.append(VertexPCN(position: data.positions[i] * glbScale,
+                                              color: albedo,
+                                              normal: data.normals[i]))
+                }
+                return Self.makeMeshBuffers(device: device,
+                                            vertices: vertices,
+                                            indices: data.indices,
+                                            vertexLabel: "Mesh.GLB.Vertices",
+                                            indexLabel: "Mesh.GLB.Indices")
             }
         }()
 
@@ -211,11 +284,58 @@ final class Renderer {
     }
 
     func drawFrame(camera: RenderCamera, lighting: RenderLightingRig, items: [RenderItem]) {
-        guard let v = view,
-              let drawable = v.currentDrawable,
-              let rpd = v.currentRenderPassDescriptor,
-              let cmd = queue.makeCommandBuffer(),
-              let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else { return }
+        guard let v = view else {
+#if DEBUG
+            if renderDebugLogRemaining > 0 {
+                renderDebugLogRemaining -= 1
+                print("[Renderer] drawFrame early-exit: view == nil")
+            }
+#endif
+            return
+        }
+        guard let drawable = v.currentDrawable else {
+#if DEBUG
+            if renderDebugLogRemaining > 0 {
+                renderDebugLogRemaining -= 1
+                print("[Renderer] drawFrame early-exit: currentDrawable == nil")
+            }
+#endif
+            return
+        }
+        guard let rpd = v.currentRenderPassDescriptor else {
+#if DEBUG
+            if renderDebugLogRemaining > 0 {
+                renderDebugLogRemaining -= 1
+                print("[Renderer] drawFrame early-exit: currentRenderPassDescriptor == nil")
+            }
+#endif
+            return
+        }
+        guard let cmd = queue.makeCommandBuffer() else {
+#if DEBUG
+            if renderDebugLogRemaining > 0 {
+                renderDebugLogRemaining -= 1
+                print("[Renderer] drawFrame early-exit: makeCommandBuffer failed")
+            }
+#endif
+            return
+        }
+        guard let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else {
+#if DEBUG
+            if renderDebugLogRemaining > 0 {
+                renderDebugLogRemaining -= 1
+                print("[Renderer] drawFrame early-exit: makeRenderCommandEncoder failed")
+            }
+#endif
+            return
+        }
+
+#if DEBUG
+        if !didLogFirstSuccessfulFrame {
+            didLogFirstSuccessfulFrame = true
+            print("[Renderer] drawFrame first-success: items=\(items.count) drawableSize=\(v.drawableSize) colorPF=\(v.colorPixelFormat.rawValue) depthPF=\(v.depthStencilPixelFormat.rawValue)")
+        }
+#endif
 
         // Ensure depth is cleared when depth attachment is present.
         if let depth = rpd.depthAttachment {
@@ -238,9 +358,24 @@ final class Renderer {
         let layout = viewports.layout
         let windowPxH = layout.windowPixelSize.height
 
+#if DEBUG
+        if renderDebugLogRemaining > 0 {
+            renderDebugLogRemaining -= 1
+            print("[Renderer] viewports windowPx=\(layout.windowPixelSize) viewportCount=\(layout.viewports.count)")
+        }
+#endif
+
         for vp in layout.viewports {
             let r = vp.rectPxTopLeft
-            if r.size.width <= 0 || r.size.height <= 0 { continue }
+            if r.size.width <= 0 || r.size.height <= 0 {
+#if DEBUG
+                if renderDebugLogRemaining > 0 {
+                    renderDebugLogRemaining -= 1
+                    print("[Renderer] skip viewport: rectPxTopLeft=\(r)")
+                }
+#endif
+                continue
+            }
             let metalY = Double(windowPxH - (r.origin.y + r.size.height))
             enc.setViewport(MTLViewport(
                 originX: Double(r.origin.x),
@@ -269,6 +404,12 @@ final class Renderer {
 
             // 1) Render items
             for item in items {
+#if DEBUG
+                if renderDebugLogRemaining > 0 {
+                    renderDebugLogRemaining -= 1
+                    print("[Renderer] draw item mesh=\(item.mesh) shading=\(item.shading) axes=\(item.debugDrawAxes) skel=\(item.debugDrawSkeleton)")
+                }
+#endif
                 let viewModel = camera.viewMatrix * item.modelMatrix
                 let mvp = proj * viewModel
 
@@ -337,7 +478,10 @@ final class Renderer {
 
                 // 1.3) Skeleton lines (optional, debug)
                 if item.debugDrawSkeleton, let skel = getOrLoadSkeletonLines(item.mesh) {
-                    let skelLineVertices = Self.makeSkeletonLineVertices(skeleton: skel, color: SIMD3<Float>(1, 1, 0.2))
+                    let scale = glbImportScaleCache[item.mesh] ?? 1.0
+                    let skelLineVertices = Self.makeSkeletonLineVertices(skeleton: skel,
+                                                                         color: SIMD3<Float>(1, 1, 0.2),
+                                                                         scale: scale)
                     enc.setRenderPipelineState(pipelineUnlit)
                     enc.setDepthStencilState(depthStateLines)
                     var uniformsSkel = Uniforms(mvp: mvp)
@@ -677,7 +821,8 @@ final class Renderer {
 
     private static func makeSkeletonLineVertices(
         skeleton: GltfSkeletonLoader.SkeletonLines,
-        color: SIMD3<Float>
+        color: SIMD3<Float>,
+        scale: Float = 1.0
     ) -> [VertexPCN] {
         let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
         let parents = skeleton.jointParents
@@ -690,8 +835,8 @@ final class Renderer {
         for i in 0..<pos.count {
             let p = parents[i]
             if p < 0 || p >= pos.count { continue }
-            out.append(VertexPCN(position: pos[p], color: color, normal: n))
-            out.append(VertexPCN(position: pos[i], color: color, normal: n))
+            out.append(VertexPCN(position: pos[p] * scale, color: color, normal: n))
+            out.append(VertexPCN(position: pos[i] * scale, color: color, normal: n))
         }
         return out
     }
