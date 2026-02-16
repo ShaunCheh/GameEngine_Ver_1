@@ -437,16 +437,14 @@ final class Nier2BScene {
                 var desired = SIMD3<Float>(0, 0, 0)
                 switch thirdFacingMode {
                 case .moveDirection:
-                    // Requested: do NOT use composite (rightXY/forwardXY) direction for facing.
-                    // When moving forward/backward (W/S), face camera heading i.e. headingForwardXY.
-                    // When strafing only (A/D), DO NOT update facing (keep current model yaw).
-                    // When no input, DO NOT update facing (keep current model yaw).
-                    if moveInput.y != 0 {
-                        desired = headingForwardXY
-                    } else if moveInput.x != 0 {
-                        desired = .zero // strafe-only: skip facing update
+                    // Key-based facing (requested):
+                    // - With input: face the direction implied by WASD on the camera heading basis.\n
+                    //   W=+forward, S=-forward, D=+right, A=-right; diagonals face the composite (45° etc.).
+                    // - No input: face velocity direction (sliding).
+                    if moveInput.x != 0 || moveInput.y != 0 {
+                        desired = headingRightXY * moveInput.x + headingForwardXY * moveInput.y
                     } else {
-                        desired = .zero // no-input: skip facing update
+                        desired = motor.velocity
                     }
                 case .cameraProjected:
                     desired = headingForwardXY
@@ -478,8 +476,7 @@ final class Nier2BScene {
                     if deltaYaw < -maxDelta { deltaYaw = -maxDelta }
 
 #if DEBUG
-                    // Only log periodically, and primarily when the user is strafing (A/D only),
-                    // since that is the reported case where facing changes unexpectedly.
+                    // Log periodically, focusing on strafing (A/D only) to verify key-facing.
                     if debugStrafeOnly && debugNow >= thirdFacingDebugNextLogTimeSec {
                         thirdFacingDebugNextLogTimeSec = debugNow + thirdFacingDebugLogIntervalSec
 
@@ -518,27 +515,6 @@ final class Nier2BScene {
                         let q = simd_quatf(angle: deltaYaw, axis: worldUp)
                         objectOrientation = simd_normalize(q * objectOrientation)
                     }
-                } else {
-#if DEBUG
-                    // Strafe-only may intentionally skip facing (desired == 0).
-                    if debugStrafeOnly && debugNow >= thirdFacingDebugNextLogTimeSec {
-                        thirdFacingDebugNextLogTimeSec = debugNow + thirdFacingDebugLogIntervalSec
-                        let toDeg: Float = 180 / .pi
-                        let headingYawDeg = thirdRig.yawRad * toDeg
-                        let headingForwardYawDeg = atan2(headingForwardXY.x, headingForwardXY.y) * toDeg
-                        var cur = objectOrientation.act(objectLocalForwardAxis)
-                        cur -= worldUp * simd_dot(cur, worldUp)
-                        let curLen2 = simd_length_squared(cur)
-                        let curYawDeg: Float = (curLen2 > 1e-10) ? (atan2(cur.x, cur.y) * toDeg) : 0
-                        print("[ThirdFacingDbg]"
-                              + " mode=\(thirdFacingMode.rawValue)"
-                              + " moveInput=(\(moveInput.x),\(moveInput.y))"
-                              + " headingYawDeg=\(headingYawDeg)"
-                              + " headingForwardYawDeg=\(headingForwardYawDeg)"
-                              + " curYawDeg=\(curYawDeg)"
-                              + " note=skipFacing(desiredLen2=\(desiredLen2))")
-                    }
-#endif
                 }
             }
 
