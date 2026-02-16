@@ -438,10 +438,13 @@ final class Nier2BScene {
                 switch thirdFacingMode {
                 case .moveDirection:
                     // Requested: do NOT use composite (rightXY/forwardXY) direction for facing.
-                    // When moving (any input), always face camera heading i.e. headingForwardXY.
+                    // When moving forward/backward (W/S), face camera heading i.e. headingForwardXY.
+                    // When strafing only (A/D), DO NOT update facing (keep current model yaw).
                     // When sliding with no input, face velocity direction.
-                    if moveInput.x != 0 || moveInput.y != 0 {
+                    if moveInput.y != 0 {
                         desired = headingForwardXY
+                    } else if moveInput.x != 0 {
+                        desired = .zero // strafe-only: skip facing update
                     } else {
                         desired = motor.velocity
                     }
@@ -515,6 +518,27 @@ final class Nier2BScene {
                         let q = simd_quatf(angle: deltaYaw, axis: worldUp)
                         objectOrientation = simd_normalize(q * objectOrientation)
                     }
+                } else {
+#if DEBUG
+                    // Strafe-only may intentionally skip facing (desired == 0).
+                    if debugStrafeOnly && debugNow >= thirdFacingDebugNextLogTimeSec {
+                        thirdFacingDebugNextLogTimeSec = debugNow + thirdFacingDebugLogIntervalSec
+                        let toDeg: Float = 180 / .pi
+                        let headingYawDeg = thirdRig.yawRad * toDeg
+                        let headingForwardYawDeg = atan2(headingForwardXY.x, headingForwardXY.y) * toDeg
+                        var cur = objectOrientation.act(objectLocalForwardAxis)
+                        cur -= worldUp * simd_dot(cur, worldUp)
+                        let curLen2 = simd_length_squared(cur)
+                        let curYawDeg: Float = (curLen2 > 1e-10) ? (atan2(cur.x, cur.y) * toDeg) : 0
+                        print("[ThirdFacingDbg]"
+                              + " mode=\(thirdFacingMode.rawValue)"
+                              + " moveInput=(\(moveInput.x),\(moveInput.y))"
+                              + " headingYawDeg=\(headingYawDeg)"
+                              + " headingForwardYawDeg=\(headingForwardYawDeg)"
+                              + " curYawDeg=\(curYawDeg)"
+                              + " note=skipFacing(desiredLen2=\(desiredLen2))")
+                    }
+#endif
                 }
             }
 
