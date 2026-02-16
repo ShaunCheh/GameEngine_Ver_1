@@ -6,11 +6,11 @@ import simd
 /// - Camera local axes:
 ///   - +X: right
 ///   - +Y: up
-///   - +Z: forward (into the scene)
+///   - +Z: out of screen (towards viewer)
 /// - `orientation` maps local -> world.
-/// - In view space, objects in front have **positive z**.
+/// - In view space, objects in front have negative z.
 /// - Camera world position is computed as:
-///   `eye = target - forward * distance`
+///   `eye = target + orientation.act((0,0,distance))`
 ///
 /// Rotation API:
 /// - `yawRadians`: rotate around the camera's CURRENT up axis.
@@ -23,7 +23,12 @@ final class OrbitCamera {
     /// Local -> world rotation.
     private(set) var orientation: simd_quatf
 
-    /// Default orientation: Z-up world, camera faces world forward (-Y).
+    /// Default orientation: Z-up world, camera is on world -Y side (so -Y points to the camera).
+    ///
+    /// Concretely (when targeting the origin):
+    /// - camera.up      -> world +Z
+    /// - camera.forward -> world +Y
+    /// - camera.eye     -> world -Y side (because local +Z maps to world -Y)
     static let defaultOrientation: simd_quatf =
         simd_quatf(angle: Float.pi * 0.5, axis: SIMD3<Float>(1, 0, 0))
 
@@ -41,11 +46,11 @@ final class OrbitCamera {
 
     var right: SIMD3<Float> { orientation.act(SIMD3<Float>(1, 0, 0)) }
     var up: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 1, 0)) }
-    var forward: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 0, 1)) } // into the scene
+    var forward: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 0, -1)) } // towards screen
 
     // MARK: - Derived transforms
 
-    var eye: SIMD3<Float> { target - forward * distance }
+    var eye: SIMD3<Float> { target + orientation.act(SIMD3<Float>(0, 0, distance)) }
 
     var viewMatrix: simd_float4x4 {
         simd_float4x4.lookAtRH(eye: eye, center: target, up: up)

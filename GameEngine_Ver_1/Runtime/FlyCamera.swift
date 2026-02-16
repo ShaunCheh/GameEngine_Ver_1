@@ -6,18 +6,21 @@ import simd
 /// - Local axes:
 ///   - +X: right
 ///   - +Y: up
-///   - +Z: forward (into the scene)
+///   - +Z: out of screen (towards viewer)
 /// - `orientation` maps local -> world.
-/// - In view space, objects in front have **positive z**.
+/// - In view space, objects in front have negative z.
 struct FlyCamera {
     var position: SIMD3<Float>
     /// Local -> world rotation.
     var orientation: simd_quatf
 
     init(
-        position: SIMD3<Float> = SIMD3<Float>(0, 3, 0),
-        // Default: Z-up world, camera faces world forward (-Y).
-        orientation: simd_quatf = simd_quatf(angle: Float.pi * 0.5, axis: SIMD3<Float>(1, 0, 0))
+        position: SIMD3<Float> = SIMD3<Float>(0, -3, 0),
+        // Default: Z-up world, camera is on world -Y side (so -Y points to the camera).
+        orientation: simd_quatf = {
+            let qX90 = simd_quatf(angle: Float.pi * 0.5, axis: SIMD3<Float>(1, 0, 0))
+            return simd_normalize(qX90)
+        }()
     ) {
         self.position = position
         self.orientation = simd_normalize(orientation)
@@ -27,7 +30,7 @@ struct FlyCamera {
 
     var right: SIMD3<Float> { orientation.act(SIMD3<Float>(1, 0, 0)) }
     var up: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 1, 0)) }
-    var forward: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 0, 1)) }
+    var forward: SIMD3<Float> { orientation.act(SIMD3<Float>(0, 0, -1)) }
 
     // MARK: - Derived transforms
 
@@ -88,14 +91,14 @@ struct FlyCamera {
 
         let upNoRoll = upProj / sqrt(upLen2)
 
-        // 2) Right: up × forward (RH, so that right×up = forward).
-        var r = simd_cross(upNoRoll, f)
+        // 2) Right: forward × up (RH, so that right×up = -forward).
+        var r = simd_cross(f, upNoRoll)
         let rLen2 = simd_length_squared(r)
         if rLen2 <= eps { return }
         r /= sqrt(rLen2)
 
         // 3) Recompute up to ensure orthonormal basis.
-        var u = simd_cross(f, r)
+        var u = simd_cross(r, f)
         let uLen2 = simd_length_squared(u)
         if uLen2 > eps { u /= sqrt(uLen2) }
 
@@ -106,8 +109,8 @@ struct FlyCamera {
         }
 
         // Build local->world rotation matrix: columns are images of local axes.
-        // Local +Z corresponds to world +forward.
-        let m = simd_float3x3(columns: (r, u, f))
+        // Local +Z corresponds to world -forward (since local -Z is forward).
+        let m = simd_float3x3(columns: (r, u, -f))
         orientation = simd_normalize(simd_quatf(m))
     }
 

@@ -57,8 +57,8 @@ final class Nier2BScene {
     private var arrowMoveMapping: ArrowMoveMapping = .projectedXYForwardRight
 
     /// Cached forward direction on world XY plane, used when `camera.forward` projects to ~0 (near plane normal).
-    // World forward is -Y in the Z-up coordinate system.
-    private var cachedMoveForwardXY = SIMD3<Float>(0, -1, 0)
+    // Default world forward (into the scene) is +Y; -Y points towards the camera.
+    private var cachedMoveForwardXY = SIMD3<Float>(0, 1, 0)
 
 #if os(macOS)
     /// For edge-triggered toggles in frame-sampled mode.
@@ -171,8 +171,8 @@ final class Nier2BScene {
         }
 
         let fLen2 = simd_length_squared(forward)
-        // World forward is -Y in the Z-up coordinate system.
-        let f = (fLen2 > 1e-10) ? (forward / sqrt(fLen2)) : SIMD3<Float>(0, -1, 0)
+        // Default world forward (into the scene) is +Y; -Y points towards the camera.
+        let f = (fLen2 > 1e-10) ? (forward / sqrt(fLen2)) : SIMD3<Float>(0, 1, 0)
 
         // Approximate yaw/pitch/roll from basis and a chosen worldUp.
         // Note: When forward is ~parallel to worldUp, yaw becomes ill-defined; we leave it as 0.
@@ -190,7 +190,7 @@ final class Nier2BScene {
         if fHorizLen2 > 1e-10 {
             fHoriz /= sqrt(fHorizLen2)
             // Choose a stable reference direction not parallel to worldUp.
-            let ref0: SIMD3<Float> = SIMD3<Float>(0, -1, 0) // worldForward
+            let ref0: SIMD3<Float> = SIMD3<Float>(0, 1, 0) // worldForward
             var ref = ref0 - wUp * simd_dot(ref0, wUp)
             let refLen2 = simd_length_squared(ref)
             if refLen2 > 1e-10 {
@@ -223,12 +223,12 @@ final class Nier2BScene {
 #endif
 
     private func updateFly(input: InputSystem.InputSnapshot, dt: Float) {
-        // Mouse look (direct camera look): move right -> look right; move up -> look up.
+        // Mouse look (direct camera look): move right -> look right; move up -> look DOWN.
         // Scheme A: yaw around worldUp, pitch around camera right, keep roll removed (leveled).
         let dx = Float(input.pointerDeltaPx.x)
         let dy = Float(input.pointerDeltaPx.y) // y down-positive
         if dx != 0 || dy != 0 {
-            let yaw = dx * flyLookSpeedRadPerPx
+            let yaw = -dx * flyLookSpeedRadPerPx
             let pitch = dy * flyLookSpeedRadPerPx
             flyCamera.lookNoRollWorldUp(yawDeltaRadians: yaw, pitchDeltaRadians: pitch, worldUp: SIMD3<Float>(0, 0, 1))
         }
@@ -380,8 +380,8 @@ final class Nier2BScene {
                         cachedMoveForwardXY = f / sqrt(fLen2)
                     }
                     let forwardXY = cachedMoveForwardXY
-                    // RH Z-up: right = up × forward.
-                    let rightXY = simd_normalize(simd_cross(planeNormal, forwardXY))
+                    // RH Z-up: right = forward × up.
+                    let rightXY = simd_normalize(simd_cross(forwardXY, planeNormal))
 
                     basisRight = rightXY
                     basisForward = forwardXY
@@ -504,8 +504,8 @@ final class Nier2BScene {
             if lx.isNaN || ly.isNaN { return nil }
             let ndcX = (2 * (lx / w)) - 1
             let ndcY = 1 - (2 * (ly / h))
-            // View-space forward is +Z (objects in front have +z).
-            var d = SIMD3<Float>(ndcX * tanHalfFovX, ndcY * tanHalfFovY, 1)
+            // View-space forward is -Z (objects in front have -z).
+            var d = SIMD3<Float>(ndcX * tanHalfFovX, ndcY * tanHalfFovY, -1)
             let len2 = simd_length_squared(d)
             if len2 < 1e-12 { return nil }
             d /= sqrt(len2)
@@ -559,9 +559,9 @@ final class Nier2BScene {
         // Convention: map screen drag direction to perceived rotation direction.
         // (Input Y is down-positive.)
         //
-        // - Drag right -> object appears to rotate right
-        // - Drag left  -> object appears to rotate left
-        let yawRad = dxPx * rotationSpeedRadPerPx
+        // - Drag left  -> orbit right => object appears to rotate left  => yaw is -dx
+        // - Drag right -> orbit left  => object appears to rotate right => yaw is -dx
+        let yawRad = -dxPx * rotationSpeedRadPerPx
 
         // Pitch sign can be flipped per input source for UX consistency.
         let pitchDeltaRad = pitchSign * dyPx * rotationSpeedRadPerPx
