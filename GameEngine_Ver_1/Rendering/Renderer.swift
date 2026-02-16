@@ -93,6 +93,11 @@ final class Renderer {
     private var skeletonCache: [RenderMeshResource: GltfSkeletonLoader.SkeletonLines] = [:]
     private let fallbackMesh: MeshGPU
     private let lightingUniformsBuffer: MTLBuffer
+    
+    // Dynamic line vertex streaming (grid / axes labels / skeleton debug).
+    // NOTE: `setVertexBytes` has a hard 4KB limit; large line vertex arrays must use a buffer.
+    private var dynamicLineVertexBuffer: MTLBuffer?
+    private var dynamicLineVertexBufferCapacityBytes: Int = 0
 
     init(
         mtkView: MTKView,
@@ -131,6 +136,38 @@ final class Renderer {
             label: "Pipeline.LitLambert"
         )
         self.lightingUniformsBuffer = LightingSystem.makeLightingBuffer(device: device)
+    }
+    
+    // MARK: - Dynamic buffer helpers
+    
+    /// Uploads `[VertexPCN]` into a reusable shared `MTLBuffer` and binds it as a vertex buffer.
+    /// Returns the vertex count (for draw calls).
+    private func bindDynamicLineVertices(_ vertices: [VertexPCN],
+                                         encoder enc: MTLRenderCommandEncoder,
+                                         at index: Int) -> Int {
+        let count = vertices.count
+        guard count > 0 else { return 0 }
+        
+        let byteCount = count * MemoryLayout<VertexPCN>.stride
+        if dynamicLineVertexBuffer == nil || dynamicLineVertexBufferCapacityBytes < byteCount {
+            // Grow with some slack to avoid reallocating every frame.
+            let newCap = max(byteCount, max(16_384, dynamicLineVertexBufferCapacityBytes * 2))
+            guard let buf = device.makeBuffer(length: newCap, options: [.storageModeShared]) else {
+                return 0
+            }
+            buf.label = "Dynamic.LineVertices.VertexPCN"
+            dynamicLineVertexBuffer = buf
+            dynamicLineVertexBufferCapacityBytes = newCap
+        }
+        
+        guard let vb = dynamicLineVertexBuffer else { return 0 }
+        vertices.withUnsafeBytes { src in
+            guard let base = src.baseAddress else { return }
+            memcpy(vb.contents(), base, byteCount)
+        }
+        
+        enc.setVertexBuffer(vb, offset: 0, index: index)
+        return count
     }
 
     private func getOrLoadMesh(_ resource: RenderMeshResource) -> MeshGPU {
@@ -224,10 +261,9 @@ final class Renderer {
                 let mvpWorld = proj * camera.viewMatrix
                 var u = Uniforms(mvp: mvpWorld)
                 enc.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-                gridLineVertices.withUnsafeBufferPointer { buf in
-                    guard let base = buf.baseAddress, buf.count > 0 else { return }
-                    enc.setVertexBytes(base, length: buf.count * MemoryLayout<VertexPCN>.stride, index: 0)
-                    enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: buf.count)
+                let vc = bindDynamicLineVertices(gridLineVertices, encoder: enc, at: 0)
+                if vc > 0 {
+                    enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
                 }
             }
 
@@ -293,10 +329,9 @@ final class Renderer {
                     enc.setDepthStencilState(depthStateLines)
                     var uniformsAxes = Uniforms(mvp: mvp)
                     enc.setVertexBytes(&uniformsAxes, length: MemoryLayout<Uniforms>.stride, index: 1)
-                    axisLineVertices.withUnsafeBufferPointer { buf in
-                        guard let base = buf.baseAddress, buf.count > 0 else { return }
-                        enc.setVertexBytes(base, length: buf.count * MemoryLayout<VertexPCN>.stride, index: 0)
-                        enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: buf.count)
+                    let vc = bindDynamicLineVertices(axisLineVertices, encoder: enc, at: 0)
+                    if vc > 0 {
+                        enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
                     }
                 }
 
@@ -307,10 +342,9 @@ final class Renderer {
                     enc.setDepthStencilState(depthStateLines)
                     var uniformsSkel = Uniforms(mvp: mvp)
                     enc.setVertexBytes(&uniformsSkel, length: MemoryLayout<Uniforms>.stride, index: 1)
-                    skelLineVertices.withUnsafeBufferPointer { buf in
-                        guard let base = buf.baseAddress, buf.count > 0 else { return }
-                        enc.setVertexBytes(base, length: buf.count * MemoryLayout<VertexPCN>.stride, index: 0)
-                        enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: buf.count)
+                    let vc = bindDynamicLineVertices(skelLineVertices, encoder: enc, at: 0)
+                    if vc > 0 {
+                        enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
                     }
                 }
             }
