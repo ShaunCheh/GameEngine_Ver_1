@@ -105,6 +105,10 @@ final class Nier2BScene {
     // Throttle camera debug logs (position + angles) to avoid console spam.
     private var cameraDebugNextLogTimeSec: CFTimeInterval = 0
     private let cameraDebugLogIntervalSec: CFTimeInterval = 0.25
+
+    // Throttle third-person facing debug logs (to diagnose unexpected yaw changes).
+    private var thirdFacingDebugNextLogTimeSec: CFTimeInterval = 0
+    private let thirdFacingDebugLogIntervalSec: CFTimeInterval = 0.25
 #endif
 
     private var objectModelMatrix: simd_float4x4 {
@@ -384,36 +388,42 @@ final class Nier2BScene {
         if input.pressedKeys.contains(kS) { moveInput.y -= 1 }
 #endif
 
+#if DEBUG
+        // Diagnose: strafing changes facing (A/D only).
+        let debugStrafeOnly = (moveInput.x != 0 && moveInput.y == 0)
+        let debugNow = CACurrentMediaTime()
+#endif
+
         // Fixed-step simulation (stable feel).
         thirdSimAccumulator += dt
         let maxSteps = 32
         var steps = 0
         while thirdSimAccumulator >= thirdSimFixedDt, steps < maxSteps {
-            // Compute movement basis from the camera look direction projected onto world XY:
-            // forwardXY = proj( (pivot - eye), onto XY plane )
-            let pivot = thirdRig.pivot(for: motor.position, worldUp: worldUp)
-            var camForward = pivot - thirdRig.eye
-            var forwardXY = camForward - worldUp * simd_dot(camForward, worldUp)
-            let fLen2 = simd_length_squared(forwardXY)
-            if fLen2 > 1e-10 {
-                forwardXY /= sqrt(fLen2)
-                cachedMoveForwardXY = forwardXY
+            // Movement basis (Do #1 fix):
+            // Use the camera yaw angle to derive a stable heading on world XY, instead of using (pivot-eye)
+            // which is affected by spring/lag and can drift during strafing.
+            let qYaw = simd_quatf(angle: thirdRig.yawRad, axis: worldUp)
+            var headingForwardXY = qYaw.act(SIMD3<Float>(0, 1, 0)) // +Y is forward
+            headingForwardXY -= worldUp * simd_dot(headingForwardXY, worldUp)
+            let hfLen2 = simd_length_squared(headingForwardXY)
+            if hfLen2 > 1e-10 {
+                headingForwardXY /= sqrt(hfLen2)
             } else {
-                // Degenerate (camera is almost above/below pivot): keep last stable forward.
-                forwardXY = cachedMoveForwardXY
+                // Should not happen for yaw-based heading, but keep a safe fallback.
+                headingForwardXY = SIMD3<Float>(0, 1, 0)
             }
 
-            var rightXY = simd_cross(forwardXY, worldUp) // RH: right = forward × up
-            let rLen2 = simd_length_squared(rightXY)
-            if rLen2 > 1e-10 {
-                rightXY /= sqrt(rLen2)
+            var headingRightXY = simd_cross(headingForwardXY, worldUp) // RH: right = forward × up
+            let hrLen2 = simd_length_squared(headingRightXY)
+            if hrLen2 > 1e-10 {
+                headingRightXY /= sqrt(hrLen2)
             } else {
-                rightXY = SIMD3<Float>(1, 0, 0)
+                headingRightXY = SIMD3<Float>(1, 0, 0)
             }
 
             motor.step(moveInput: moveInput,
-                       basisRight: rightXY,
-                       basisForward: forwardXY,
+                       basisRight: headingRightXY,
+                       basisForward: headingForwardXY,
                        dt: thirdSimFixedDt)
 
             // Facing (Scheme A): when moving, rotate the MODEL around worldUp so that its forward
@@ -423,20 +433,20 @@ final class Nier2BScene {
 
                 // Desired move direction:
                 // - Scheme A (moveDirection): input first (camera-relative), else velocity direction.
-                // - Scheme B (cameraProjected): face the camera look direction projected onto XY (forwardXY).
+                // - Scheme B (cameraProjected): face the camera heading (yaw-based) projected onto XY.
                 var desired = SIMD3<Float>(0, 0, 0)
                 switch thirdFacingMode {
                 case .moveDirection:
                     // Requested: do NOT use composite (rightXY/forwardXY) direction for facing.
-                    // When moving (any input), always face camera-forward (projected) i.e. forwardXY.
+                    // When moving (any input), always face camera heading i.e. headingForwardXY.
                     // When sliding with no input, face velocity direction.
                     if moveInput.x != 0 || moveInput.y != 0 {
-                        desired = forwardXY
+                        desired = headingForwardXY
                     } else {
                         desired = motor.velocity
                     }
                 case .cameraProjected:
-                    desired = forwardXY
+                    desired = headingForwardXY
                 }
                 desired.z = 0
                 let desiredLen2 = simd_length_squared(desired)
@@ -463,6 +473,43 @@ final class Nier2BScene {
                     let maxDelta = thirdFacingTurnRateRadPerSec * thirdSimFixedDt
                     if deltaYaw > maxDelta { deltaYaw = maxDelta }
                     if deltaYaw < -maxDelta { deltaYaw = -maxDelta }
+
+#if DEBUG
+                    // Only log periodically, and primarily when the user is strafing (A/D only),
+                    // since that is the reported case where facing changes unexpectedly.
+                    if debugStrafeOnly && debugNow >= thirdFacingDebugNextLogTimeSec {
+                        thirdFacingDebugNextLogTimeSec = debugNow + thirdFacingDebugLogIntervalSec
+
+                        let toDeg: Float = 180 / .pi
+                        let deltaYawDeg = deltaYaw * toDeg
+                        let maxDeltaDeg = maxDelta * toDeg
+                        // Yaw of a direction on XY, with +Y as 0.
+                        let curYawDeg = atan2(cur.x, cur.y) * toDeg
+                        let desiredYawDeg = atan2(desired.x, desired.y) * toDeg
+                        let headingYawDeg = thirdRig.yawRad * toDeg
+                        let headingForwardYawDeg = atan2(headingForwardXY.x, headingForwardXY.y) * toDeg
+
+                        // Also compute pivot-eye forward yaw for comparison (this can drift due to spring/lag).
+                        let pivot = thirdRig.pivot(for: motor.position, worldUp: worldUp)
+                        var pivotEye = pivot - thirdRig.eye
+                        pivotEye -= worldUp * simd_dot(pivotEye, worldUp)
+                        let peLen2 = simd_length_squared(pivotEye)
+                        let pivotEyeYawDeg: Float = (peLen2 > 1e-10)
+                            ? (atan2(pivotEye.x, pivotEye.y) * toDeg)
+                            : 0
+
+                        print("[ThirdFacingDbg]"
+                              + " mode=\(thirdFacingMode.rawValue)"
+                              + " moveInput=(\(moveInput.x),\(moveInput.y))"
+                              + " headingYawDeg=\(headingYawDeg)"
+                              + " headingForwardYawDeg=\(headingForwardYawDeg)"
+                              + " pivotEyeYawDeg=\(pivotEyeYawDeg)"
+                              + " curYawDeg=\(curYawDeg)"
+                              + " desiredYawDeg=\(desiredYawDeg)"
+                              + " deltaYawDeg=\(deltaYawDeg)"
+                              + " maxDeltaDeg=\(maxDeltaDeg)")
+                    }
+#endif
 
                     if abs(deltaYaw) > 1e-7 {
                         let q = simd_quatf(angle: deltaYaw, axis: worldUp)
