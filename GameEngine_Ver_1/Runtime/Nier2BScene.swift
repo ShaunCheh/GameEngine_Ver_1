@@ -43,8 +43,9 @@ final class Nier2BScene {
         case cameraProjected
     }
 
-    /// Default: Scheme B (more typical TPS feel: model follows camera heading).
-    private var thirdFacingMode: ThirdFacingMode = .cameraProjected
+    /// Default: Scheme A (requested): face forwardXY when moving, else face velocity when sliding.
+    /// (You can still toggle A/B at runtime with 'Y'.)
+    private var thirdFacingMode: ThirdFacingMode = .moveDirection
 
     /// Turn rate (yaw only) for making the model face its move direction in third-person.
     private let thirdFacingTurnRateRadPerSec: Float = 10.0
