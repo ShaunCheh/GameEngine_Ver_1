@@ -35,6 +35,17 @@ final class Nier2BScene {
     private var motor = CharacterMotor()
     private var thirdSimAccumulator: Float = 0
     private let thirdSimFixedDt: Float = 1.0 / 120.0
+
+    private enum ThirdFacingMode: String, Equatable {
+        /// Scheme A: model faces the move direction (input first, else velocity).
+        case moveDirection
+        /// Scheme B: model faces the camera look direction projected onto world XY (independent of movement).
+        case cameraProjected
+    }
+
+    /// Default: Scheme B (more typical TPS feel: model follows camera heading).
+    private var thirdFacingMode: ThirdFacingMode = .cameraProjected
+
     /// Turn rate (yaw only) for making the model face its move direction in third-person.
     private let thirdFacingTurnRateRadPerSec: Float = 10.0
     /// Assumed model local forward axis used for facing.
@@ -129,6 +140,15 @@ final class Nier2BScene {
         let prevKeys = prevPressedKeys
 
         let worldUp = SIMD3<Float>(0, 0, 1)
+
+        // Toggle third-person facing mode (Scheme A/B): press 'Y' (keyCode=16).
+        // - A: face move direction
+        // - B: face camera projected direction (default)
+        let toggleFacingKeyCode = 16
+        if input.pressedKeys.contains(toggleFacingKeyCode), !prevKeys.contains(toggleFacingKeyCode) {
+            thirdFacingMode = (thirdFacingMode == .moveDirection) ? .cameraProjected : .moveDirection
+            print("[ThirdFacing] mode=\(thirdFacingMode.rawValue)")
+        }
 
         // Toggle Fly camera: press 'F'.
         // keyCode: F=3 on typical macOS hardware key codes.
@@ -401,13 +421,18 @@ final class Nier2BScene {
                 let eps: Float = 1e-10
 
                 // Desired move direction:
-                // - Prefer current input direction (camera-relative).
-                // - If no input but still sliding, use velocity direction.
+                // - Scheme A (moveDirection): input first (camera-relative), else velocity direction.
+                // - Scheme B (cameraProjected): face the camera look direction projected onto XY (forwardXY).
                 var desired = SIMD3<Float>(0, 0, 0)
-                if moveInput.x != 0 || moveInput.y != 0 {
-                    desired = rightXY * moveInput.x + forwardXY * moveInput.y
-                } else {
-                    desired = motor.velocity
+                switch thirdFacingMode {
+                case .moveDirection:
+                    if moveInput.x != 0 || moveInput.y != 0 {
+                        desired = rightXY * moveInput.x + forwardXY * moveInput.y
+                    } else {
+                        desired = motor.velocity
+                    }
+                case .cameraProjected:
+                    desired = forwardXY
                 }
                 desired.z = 0
                 let desiredLen2 = simd_length_squared(desired)
