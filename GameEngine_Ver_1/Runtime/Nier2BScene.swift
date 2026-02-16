@@ -440,13 +440,13 @@ final class Nier2BScene {
                     // Requested: do NOT use composite (rightXY/forwardXY) direction for facing.
                     // When moving forward/backward (W/S), face camera heading i.e. headingForwardXY.
                     // When strafing only (A/D), DO NOT update facing (keep current model yaw).
-                    // When sliding with no input, face velocity direction.
+                    // When no input, DO NOT update facing (keep current model yaw).
                     if moveInput.y != 0 {
                         desired = headingForwardXY
                     } else if moveInput.x != 0 {
                         desired = .zero // strafe-only: skip facing update
                     } else {
-                        desired = motor.velocity
+                        desired = .zero // no-input: skip facing update
                     }
                 case .cameraProjected:
                     desired = headingForwardXY
