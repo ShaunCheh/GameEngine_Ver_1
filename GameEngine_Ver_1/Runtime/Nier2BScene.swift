@@ -125,6 +125,13 @@ final class Nier2BScene {
     init() {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
                                 modelMatrix: matrix_identity_float4x4)
+
+        // Make the world XY grid visible by default.
+        //
+        // Without an initial pitch, the orbit camera looks along +Y while staying on z=0,
+        // which makes the z=0 XY plane appear edge-on (often collapsing to a thin line).
+        camera.rotate(yawRadians: 0, pitchRadians: -0.6)
+
         // Initialize fly camera to match orbit camera's initial pose.
         flyCamera.position = camera.eye
         flyCamera.orientation = camera.orientation

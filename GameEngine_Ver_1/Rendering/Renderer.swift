@@ -82,6 +82,9 @@ final class Renderer {
     private let pipelineLit: MTLRenderPipelineState
     private let depthStateMesh: MTLDepthStencilState
     private let depthStateLines: MTLDepthStencilState
+    /// Debug overlay depth state: always pass, no depth writes.
+    /// Used to test whether the world grid is being overwritten/occluded.
+    private let depthStateGridOverlay: MTLDepthStencilState
 
     private struct MeshGPU {
         let vertexBuffer: MTLBuffer
@@ -96,8 +99,15 @@ final class Renderer {
     
     // Dynamic line vertex streaming (grid / axes labels / skeleton debug).
     // NOTE: `setVertexBytes` has a hard 4KB limit; large line vertex arrays must use a buffer.
-    private var dynamicLineVertexBuffer: MTLBuffer?
-    private var dynamicLineVertexBufferCapacityBytes: Int = 0
+    //
+    // IMPORTANT:
+    // - We may emit multiple line draw calls per frame (grid + axes + skeleton).
+    // - If we always upload into the SAME buffer region (offset=0), later uploads can overwrite earlier data
+    //   before the GPU consumes it, causing "draw call executed but nothing visible".
+    // - Fix: use a small ring buffer (triple-buffered) and allocate per-draw offsets within the buffer.
+    private var dynamicLineVertexBuffers: [MTLBuffer?] = [nil, nil, nil] // 3-frame ring
+    private var dynamicLineFrameIndex: Int = 0
+    private var dynamicLineWriteHeadBytes: Int = 0
 
 #if DEBUG
     // Render debug logs are throttled to avoid console spam.
@@ -127,6 +137,8 @@ final class Renderer {
         self.depthStateMesh = Self.makeDepthState(device: device)
         // Lines should not write depth; otherwise they can block other lines at the same depth.
         self.depthStateLines = Self.makeDepthState(device: device, compare: .lessEqual, writeEnabled: false)
+        // Grid overlay: disable depth testing so it can't be occluded by later draws.
+        self.depthStateGridOverlay = Self.makeDepthState(device: device, compare: .always, writeEnabled: false)
         self.pipelineUnlit = Self.makePipeline(
             device: device,
             view: mtkView,
@@ -146,6 +158,18 @@ final class Renderer {
     
     // MARK: - Dynamic buffer helpers
     
+    @inline(__always)
+    private static func alignUp(_ value: Int, _ alignment: Int) -> Int {
+        precondition(alignment > 0 && (alignment & (alignment - 1)) == 0, "alignment must be power-of-two")
+        return (value + (alignment - 1)) & ~(alignment - 1)
+    }
+    
+    /// Reset ring-buffer write head for a new frame.
+    private func beginDynamicLineStreamFrame() {
+        dynamicLineFrameIndex = (dynamicLineFrameIndex + 1) % dynamicLineVertexBuffers.count
+        dynamicLineWriteHeadBytes = 0
+    }
+    
     /// Uploads `[VertexPCN]` into a reusable shared `MTLBuffer` and binds it as a vertex buffer.
     /// Returns the vertex count (for draw calls).
     private func bindDynamicLineVertices(_ vertices: [VertexPCN],
@@ -155,24 +179,30 @@ final class Renderer {
         guard count > 0 else { return 0 }
         
         let byteCount = count * MemoryLayout<VertexPCN>.stride
-        if dynamicLineVertexBuffer == nil || dynamicLineVertexBufferCapacityBytes < byteCount {
-            // Grow with some slack to avoid reallocating every frame.
-            let newCap = max(byteCount, max(16_384, dynamicLineVertexBufferCapacityBytes * 2))
+        // Vertex buffer offset alignment requirement is 4 bytes; we use 256 for safety.
+        let offset = Self.alignUp(dynamicLineWriteHeadBytes, 256)
+        let required = offset + byteCount
+        
+        let current = dynamicLineVertexBuffers[dynamicLineFrameIndex]
+        if current == nil || current!.length < required {
+            let curCap = current?.length ?? 0
+            // Grow with some slack to avoid reallocating too often.
+            let newCap = max(required, max(16_384, curCap * 2))
             guard let buf = device.makeBuffer(length: newCap, options: [.storageModeShared]) else {
                 return 0
             }
-            buf.label = "Dynamic.LineVertices.VertexPCN"
-            dynamicLineVertexBuffer = buf
-            dynamicLineVertexBufferCapacityBytes = newCap
+            buf.label = "Dynamic.LineVertices.VertexPCN[\(dynamicLineFrameIndex)]"
+            dynamicLineVertexBuffers[dynamicLineFrameIndex] = buf
         }
         
-        guard let vb = dynamicLineVertexBuffer else { return 0 }
+        guard let vb = dynamicLineVertexBuffers[dynamicLineFrameIndex] else { return 0 }
         vertices.withUnsafeBytes { src in
             guard let base = src.baseAddress else { return }
-            memcpy(vb.contents(), base, byteCount)
+            memcpy(vb.contents().advanced(by: offset), base, byteCount)
         }
         
-        enc.setVertexBuffer(vb, offset: 0, index: index)
+        enc.setVertexBuffer(vb, offset: offset, index: index)
+        dynamicLineWriteHeadBytes = required
         return count
     }
 
@@ -305,11 +335,13 @@ final class Renderer {
 #endif
             return
         }
+        
+        beginDynamicLineStreamFrame()
 
 #if DEBUG
         if !didLogFirstSuccessfulFrame {
             didLogFirstSuccessfulFrame = true
-            print("[Renderer] drawFrame first-success: items=\(items.count) drawableSize=\(v.drawableSize) colorPF=\(v.colorPixelFormat.rawValue) depthPF=\(v.depthStencilPixelFormat.rawValue)")
+            print("[Renderer] drawFrame first-success: items=\(items.count) drawableSize=\(v.drawableSize) clearColor=\(v.clearColor) sampleCount=\(v.sampleCount) colorPF=\(v.colorPixelFormat.rawValue) depthPF=\(v.depthStencilPixelFormat.rawValue)")
         }
 #endif
 
@@ -364,21 +396,9 @@ final class Renderer {
 
             let aspect = Float(r.size.width / r.size.height)
             let proj = camera.projectionMatrix(aspect: aspect)
+            let mvpWorld = proj * camera.viewMatrix
 
-            // 0) World XY grid (unlit lines, world-space)
-            do {
-                enc.setRenderPipelineState(pipelineUnlit)
-                enc.setDepthStencilState(depthStateLines)
-                let mvpWorld = proj * camera.viewMatrix
-                var u = Uniforms(mvp: mvpWorld)
-                enc.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-                let vc = bindDynamicLineVertices(gridLineVertices, encoder: enc, at: 0)
-                if vc > 0 {
-                    enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
-                }
-            }
-
-            // 1) Render items
+            // 1) Render items (triangles first)
             for item in items {
 #if DEBUG
                 if renderDebugLogRemaining > 0 {
@@ -430,6 +450,44 @@ final class Renderer {
                         indexBufferOffset: 0
                     )
                 }
+            }
+
+            // 2) World XY grid overlay (unlit lines, world-space)
+            //
+            // Draw AFTER triangles with depth compare = ALWAYS.
+            // This answers the question: is the grid being overwritten/occluded by mesh draws?
+            do {
+                enc.setRenderPipelineState(pipelineUnlit)
+                enc.setDepthStencilState(depthStateGridOverlay)
+                var u = Uniforms(mvp: mvpWorld)
+                enc.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+                let vc = bindDynamicLineVertices(gridLineVertices, encoder: enc, at: 0)
+                if vc > 0 {
+                    enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
+#if DEBUG
+                    if renderDebugLogRemaining > 0 {
+                        renderDebugLogRemaining -= 1
+                        // Also log the projected origin to confirm it is on-screen.
+                        let clip = simd_mul(mvpWorld, SIMD4<Float>(0, 0, 0, 1))
+                        let invW = (abs(clip.w) > 1e-12) ? (1.0 / clip.w) : 0
+                        let ndc = SIMD3<Float>(clip.x * invW, clip.y * invW, clip.z * invW)
+                        print("[Renderer] grid overlay: vertexCount=\(vc) originNDC=\(ndc)")
+                    }
+#endif
+                } else {
+#if DEBUG
+                    if renderDebugLogRemaining > 0 {
+                        renderDebugLogRemaining -= 1
+                        print("[Renderer] grid overlay skipped: vertexCount=0")
+                    }
+#endif
+                }
+            }
+
+            // 3) Per-item debug lines (axes + skeleton)
+            for item in items {
+                let viewModel = camera.viewMatrix * item.modelMatrix
+                let mvp = proj * viewModel
 
                 // 1.2) XYZ axes + labels (optional)
                 if item.debugDrawAxes {
@@ -764,8 +822,9 @@ final class Renderer {
         guard halfExtent > 0, spacing > 0 else { return [] }
 
         let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
-        let minor = SIMD3<Float>(0.72, 0.72, 0.72)
-        let major = SIMD3<Float>(0.58, 0.58, 0.58)
+        // Debug grid colors (unlit). User requested pure black.
+        let minor = SIMD3<Float>(0, 0, 0)
+        let major = SIMD3<Float>(0, 0, 0)
 
         let steps = Int((halfExtent / spacing).rounded(.down))
         let lineCount = (steps * 2 + 1) * 2
