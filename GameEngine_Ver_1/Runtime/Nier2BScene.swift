@@ -426,8 +426,11 @@ final class Nier2BScene {
                 var desired = SIMD3<Float>(0, 0, 0)
                 switch thirdFacingMode {
                 case .moveDirection:
+                    // Requested: do NOT use composite (rightXY/forwardXY) direction for facing.
+                    // When moving (any input), always face camera-forward (projected) i.e. forwardXY.
+                    // When sliding with no input, face velocity direction.
                     if moveInput.x != 0 || moveInput.y != 0 {
-                        desired = rightXY * moveInput.x + forwardXY * moveInput.y
+                        desired = forwardXY
                     } else {
                         desired = motor.velocity
                     }
