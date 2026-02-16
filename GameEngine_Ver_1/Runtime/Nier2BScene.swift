@@ -120,8 +120,7 @@ final class Nier2BScene {
                 // Sync fly camera from orbit camera (same eye + orientation).
                 flyCamera.position = camera.eye
                 flyCamera.orientation = camera.orientation
-                // Start fly mode leveled (Scheme A mouse-look does not introduce roll).
-                flyCamera.removeRoll(worldUp: SIMD3<Float>(0, 0, 1))
+                // flyCamera.removeRoll(worldUp: SIMD3<Float>(0, 0, 1)) // TEMP: disabled for testing
             case .fly:
                 cameraMode = .orbit
                 // Sync orbit camera from fly camera so switching is seamless.
@@ -224,14 +223,14 @@ final class Nier2BScene {
 
     private func updateFly(input: InputSystem.InputSnapshot, dt: Float) {
         // Mouse look (direct camera look): move right -> look right; move up -> look DOWN.
-        // Yaw axis: camera's current up (not fixed worldUp).
+        // Yaw axis: fixed worldUp (+Z), i.e. rotate around world Z axis.
         // Then remove roll relative to worldUp so mouse-look never introduces tilt.
         let dx = Float(input.pointerDeltaPx.x)
         let dy = Float(input.pointerDeltaPx.y) // y down-positive
         if dx != 0 || dy != 0 {
             let yaw = -dx * flyLookSpeedRadPerPx
             let pitch = dy * flyLookSpeedRadPerPx
-            flyCamera.lookNoRoll(yawDeltaRadians: yaw, pitchDeltaRadians: pitch, worldUp: SIMD3<Float>(0, 0, 1))
+            flyCamera.lookNoRollWorldUp(yawDeltaRadians: yaw, pitchDeltaRadians: pitch, worldUp: SIMD3<Float>(0, 0, 1))
         }
 
 #if os(macOS)

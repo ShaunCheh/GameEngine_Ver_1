@@ -135,7 +135,7 @@ struct FlyCamera {
     mutating func lookNoRoll(yawDeltaRadians: Float, pitchDeltaRadians: Float, worldUp: SIMD3<Float>) {
         if yawDeltaRadians == 0, pitchDeltaRadians == 0 { return }
         look(yawDeltaRadians: yawDeltaRadians, pitchDeltaRadians: pitchDeltaRadians)
-        removeRoll(worldUp: worldUp)
+        // removeRoll(worldUp: worldUp) // TEMP: disabled for testing
     }
 
     /// Scheme A (FPS-style): yaw around fixed `worldUp`, pitch around the camera's current right,
@@ -155,7 +155,7 @@ struct FlyCamera {
             orientation = simd_normalize(simd_quatf(angle: pitchDeltaRadians, axis: axis) * orientation)
         }
 
-        removeRoll(worldUp: worldUp)
+        // removeRoll(worldUp: worldUp) // TEMP: disabled for testing
     }
 }
 
