@@ -91,9 +91,6 @@ final class Renderer {
 
     private var meshCache: [RenderMeshResource: MeshGPU] = [:]
     private var skeletonCache: [RenderMeshResource: GltfSkeletonLoader.SkeletonLines] = [:]
-    /// Uniform import scale for `.glb` meshes so they appear at a sensible size in our world units.
-    /// Keyed by the same `RenderMeshResource` used for mesh/skeleton caches.
-    private var glbImportScaleCache: [RenderMeshResource: Float] = [:]
     private let fallbackMesh: MeshGPU
     private let lightingUniformsBuffer: MTLBuffer
     
@@ -218,37 +215,16 @@ final class Renderer {
                 }
 
 #if DEBUG
-                // Compute and cache a per-asset uniform scale so tiny GLBs become visible.
-                // We apply this scale consistently to both mesh + skeleton lines (see skeleton draw path).
-#endif
-                let glbScale: Float = {
-                    var minV = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
-                    var maxV = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
-                    for p in data.positions {
-                        minV = simd_min(minV, p)
-                        maxV = simd_max(maxV, p)
-                    }
-                    let ext = maxV - minV
-                    let maxExtent = max(ext.x, max(ext.y, ext.z))
-                    let targetMaxExtent: Float = 2.0
-                    if maxExtent > 1e-9 {
-                        return targetMaxExtent / maxExtent
-                    }
-                    return 1.0
-                }()
-                glbImportScaleCache[resource] = glbScale
-
-#if DEBUG
                 if renderDebugLogRemaining > 0 {
                     renderDebugLogRemaining -= 1
-                    print("[Renderer] loadMesh .glb(\(name)) ok verts=\(data.positions.count) idx=\(data.indices.count) importScale=\(glbScale)")
+                    print("[Renderer] loadMesh .glb(\(name)) ok verts=\(data.positions.count) idx=\(data.indices.count)")
                 }
 #endif
                 let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
                 var vertices: [VertexPCN] = []
                 vertices.reserveCapacity(data.positions.count)
                 for i in 0..<data.positions.count {
-                    vertices.append(VertexPCN(position: data.positions[i] * glbScale,
+                    vertices.append(VertexPCN(position: data.positions[i],
                                               color: albedo,
                                               normal: data.normals[i]))
                 }
@@ -478,10 +454,8 @@ final class Renderer {
 
                 // 1.3) Skeleton lines (optional, debug)
                 if item.debugDrawSkeleton, let skel = getOrLoadSkeletonLines(item.mesh) {
-                    let scale = glbImportScaleCache[item.mesh] ?? 1.0
                     let skelLineVertices = Self.makeSkeletonLineVertices(skeleton: skel,
-                                                                         color: SIMD3<Float>(1, 1, 0.2),
-                                                                         scale: scale)
+                                                                         color: SIMD3<Float>(0, 1, 0))
                     enc.setRenderPipelineState(pipelineUnlit)
                     enc.setDepthStencilState(depthStateLines)
                     var uniformsSkel = Uniforms(mvp: mvp)
@@ -821,8 +795,7 @@ final class Renderer {
 
     private static func makeSkeletonLineVertices(
         skeleton: GltfSkeletonLoader.SkeletonLines,
-        color: SIMD3<Float>,
-        scale: Float = 1.0
+        color: SIMD3<Float>
     ) -> [VertexPCN] {
         let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
         let parents = skeleton.jointParents
@@ -835,8 +808,8 @@ final class Renderer {
         for i in 0..<pos.count {
             let p = parents[i]
             if p < 0 || p >= pos.count { continue }
-            out.append(VertexPCN(position: pos[p] * scale, color: color, normal: n))
-            out.append(VertexPCN(position: pos[i] * scale, color: color, normal: n))
+            out.append(VertexPCN(position: pos[p], color: color, normal: n))
+            out.append(VertexPCN(position: pos[i], color: color, normal: n))
         }
         return out
     }
