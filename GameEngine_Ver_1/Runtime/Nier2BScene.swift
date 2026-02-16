@@ -224,13 +224,14 @@ final class Nier2BScene {
 
     private func updateFly(input: InputSystem.InputSnapshot, dt: Float) {
         // Mouse look (direct camera look): move right -> look right; move up -> look DOWN.
-        // Scheme A: yaw around worldUp, pitch around camera right, keep roll removed (leveled).
+        // Yaw axis: camera's current up (not fixed worldUp).
+        // Then remove roll relative to worldUp so mouse-look never introduces tilt.
         let dx = Float(input.pointerDeltaPx.x)
         let dy = Float(input.pointerDeltaPx.y) // y down-positive
         if dx != 0 || dy != 0 {
             let yaw = -dx * flyLookSpeedRadPerPx
             let pitch = dy * flyLookSpeedRadPerPx
-            flyCamera.lookNoRollWorldUp(yawDeltaRadians: yaw, pitchDeltaRadians: pitch, worldUp: SIMD3<Float>(0, 0, 1))
+            flyCamera.lookNoRoll(yawDeltaRadians: yaw, pitchDeltaRadians: pitch, worldUp: SIMD3<Float>(0, 0, 1))
         }
 
 #if os(macOS)
