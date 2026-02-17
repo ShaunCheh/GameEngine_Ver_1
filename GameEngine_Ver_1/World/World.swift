@@ -53,17 +53,20 @@ extension simd_float4x4 {
 struct RenderableComponent: Equatable {
     var mesh: RenderMeshResource
     var shading: MeshShadingMode
+    var skinningMode: RenderSkinningMode
     var debugDrawAxes: Bool
     var debugDrawSkeleton: Bool
 
     init(
         mesh: RenderMeshResource,
         shading: MeshShadingMode,
+        skinningMode: RenderSkinningMode = .none,
         debugDrawAxes: Bool = false,
         debugDrawSkeleton: Bool = false
     ) {
         self.mesh = mesh
         self.shading = shading
+        self.skinningMode = skinningMode
         self.debugDrawAxes = debugDrawAxes
         self.debugDrawSkeleton = debugDrawSkeleton
     }

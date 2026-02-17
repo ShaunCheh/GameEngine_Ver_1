@@ -17,6 +17,7 @@ enum RenderGatherSystem {
                 mesh: r.mesh,
                 shading: r.shading,
                 modelMatrix: t.matrix,
+                skinningMode: r.skinningMode,
                 debugDrawAxes: r.debugDrawAxes,
                 debugDrawSkeleton: r.debugDrawSkeleton
             ))

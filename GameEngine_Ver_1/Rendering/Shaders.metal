@@ -6,6 +6,14 @@ struct VertexIn {
     float3 color    [[attribute(1)]];
 };
 
+// Skinned unlit input (Phase 0 skinning pipeline).
+struct VertexInSkinned {
+    float3 position [[attribute(0)]];
+    float3 color    [[attribute(1)]];
+    uchar4 joints0  [[attribute(3)]];
+    float4 weights0 [[attribute(4)]];
+};
+
 struct Uniforms {
     float4x4 mvp;
 };
@@ -24,6 +32,26 @@ vertex VertexOut vertex_main(VertexIn in [[stage_in]],
     return out;
 }
 
+vertex VertexOut vertex_main_skinned(VertexInSkinned in [[stage_in]],
+                                     constant Uniforms& u [[buffer(1)]],
+                                     const device float4x4* jointMatrices [[buffer(3)]])
+{
+    // 4-bone linear blend skinning in MODEL space.
+    float4 pos = float4(0.0);
+    const float4 p = float4(in.position, 1.0);
+    const uchar4 j = in.joints0;
+    for (uint k = 0; k < 4; ++k) {
+        const uint ji = (uint)j[k];
+        const float w = in.weights0[k];
+        pos += (jointMatrices[ji] * p) * w;
+    }
+
+    VertexOut out;
+    out.position = u.mvp * pos;
+    out.color = in.color;
+    return out;
+}
+
 fragment float4 fragment_main(VertexOut in [[stage_in]])
 {
     return float4(in.color, 1.0);
@@ -35,6 +63,15 @@ struct VertexInLit {
     float3 position [[attribute(0)]];
     float3 albedo   [[attribute(1)]];
     float3 normal   [[attribute(2)]];
+};
+
+// Skinned lit input (Phase 0 skinning pipeline).
+struct VertexInLitSkinned {
+    float3 position [[attribute(0)]];
+    float3 albedo   [[attribute(1)]];
+    float3 normal   [[attribute(2)]];
+    uchar4 joints0  [[attribute(3)]];
+    float4 weights0 [[attribute(4)]];
 };
 
 struct MeshUniformsLit {
@@ -76,6 +113,33 @@ vertex VertexOutLit vertex_lit(VertexInLit in [[stage_in]],
     out.albedo = in.albedo;
     out.posVS = (u.modelView * posMS).xyz;
     out.normalVS = normalize(u.normalMatrix * in.normal);
+    return out;
+}
+
+vertex VertexOutLit vertex_lit_skinned(VertexInLitSkinned in [[stage_in]],
+                                       constant MeshUniformsLit& u [[buffer(1)]],
+                                       const device float4x4* jointMatrices [[buffer(3)]])
+{
+    // 4-bone linear blend skinning in MODEL space.
+    float4 posMS = float4(0.0);
+    float3 nMS = float3(0.0);
+    const float4 p = float4(in.position, 1.0);
+    const float3 n0 = in.normal;
+    const uchar4 j = in.joints0;
+    for (uint k = 0; k < 4; ++k) {
+        const uint ji = (uint)j[k];
+        const float w = in.weights0[k];
+        const float4x4 jm = jointMatrices[ji];
+        posMS += (jm * p) * w;
+        nMS += (float3x3(jm[0].xyz, jm[1].xyz, jm[2].xyz) * n0) * w;
+    }
+    nMS = normalize(nMS);
+
+    VertexOutLit out;
+    out.position = u.mvp * posMS;
+    out.albedo = in.albedo;
+    out.posVS = (u.modelView * posMS).xyz;
+    out.normalVS = normalize(u.normalMatrix * nMS);
     return out;
 }
 

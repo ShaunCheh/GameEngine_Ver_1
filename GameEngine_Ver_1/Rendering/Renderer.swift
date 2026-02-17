@@ -18,6 +18,15 @@ enum MeshShadingMode: Equatable {
     case litLambert
 }
 
+/// Skinning mode for a render item.
+///
+/// Phase 0 (XPBD ragdoll plan) starts with `.restPose` to validate the GPU skinning pipeline.
+enum RenderSkinningMode: Equatable {
+    case none
+    /// Use the asset's rest-pose joint matrices (bind pose). This should visually match the non-skinned mesh.
+    case restPose
+}
+
 /// A single draw item for `Renderer`.
 ///
 /// Notes:
@@ -27,6 +36,7 @@ struct RenderItem: Equatable {
     var mesh: RenderMeshResource
     var shading: MeshShadingMode
     var modelMatrix: simd_float4x4
+    var skinningMode: RenderSkinningMode
     /// Draw debug XYZ axes + billboard labels at the item's local origin.
     var debugDrawAxes: Bool
     /// Draw debug skeleton lines (parent joint -> child joint), if available for this mesh.
@@ -36,12 +46,14 @@ struct RenderItem: Equatable {
         mesh: RenderMeshResource,
         shading: MeshShadingMode,
         modelMatrix: simd_float4x4,
+        skinningMode: RenderSkinningMode = .none,
         debugDrawAxes: Bool = false,
         debugDrawSkeleton: Bool = false
     ) {
         self.mesh = mesh
         self.shading = shading
         self.modelMatrix = modelMatrix
+        self.skinningMode = skinningMode
         self.debugDrawAxes = debugDrawAxes
         self.debugDrawSkeleton = debugDrawSkeleton
     }
@@ -63,6 +75,19 @@ final class Renderer {
         var color: SIMD3<Float>
         /// Vertex normal in MODEL space.
         var normal: SIMD3<Float>
+    }
+
+    /// Skinned vertex (Phase 0 skinning pipeline).
+    private struct VertexSkinned {
+        var position: SIMD3<Float>
+        /// Base color / albedo (used by both unlit + lit).
+        var color: SIMD3<Float>
+        /// Vertex normal in MODEL space.
+        var normal: SIMD3<Float>
+        /// JOINTS_0 indices (4 bones), typically U8 in glTF.
+        var joints0: SIMD4<UInt8>
+        /// WEIGHTS_0 (4 weights).
+        var weights0: SIMD4<Float>
     }
 
     private struct Uniforms {
@@ -87,6 +112,8 @@ final class Renderer {
 
     private let pipelineUnlit: MTLRenderPipelineState
     private let pipelineLit: MTLRenderPipelineState
+    private let pipelineUnlitSkinned: MTLRenderPipelineState
+    private let pipelineLitSkinned: MTLRenderPipelineState
     private let depthStateMesh: MTLDepthStencilState
     private let depthStateLines: MTLDepthStencilState
     /// Debug line depth state: depth test enabled, no depth writes.
@@ -102,7 +129,9 @@ final class Renderer {
     }
 
     private var meshCache: [RenderMeshResource: MeshGPU] = [:]
+    private var meshCacheSkinned: [RenderMeshResource: MeshGPU] = [:]
     private var skeletonCache: [RenderMeshResource: GltfSkeletonLoader.SkeletonLines] = [:]
+    private var restPoseJointMatricesCache: [String: [simd_float4x4]] = [:]
     private let fallbackMesh: MeshGPU
     private let lightingUniformsBuffer: MTLBuffer
     
@@ -117,6 +146,10 @@ final class Renderer {
     private var dynamicLineVertexBuffers: [MTLBuffer?] = [nil, nil, nil] // 3-frame ring
     private var dynamicLineFrameIndex: Int = 0
     private var dynamicLineWriteHeadBytes: Int = 0
+
+    // Dynamic skinning palette streaming (jointMatrices uploaded per draw).
+    private var dynamicSkinPaletteBuffers: [MTLBuffer?] = [nil, nil, nil] // 3-frame ring
+    private var dynamicSkinWriteHeadBytes: Int = 0
 
 #if DEBUG
     // Render debug logs are throttled to avoid console spam.
@@ -150,11 +183,15 @@ final class Renderer {
         self.depthStateGrid = Self.makeDepthState(device: device, compare: .lessEqual, writeEnabled: false)
         // Debug overlay: always pass depth test, no depth writes.
         self.depthStateOverlayLines = Self.makeDepthState(device: device, compare: .always, writeEnabled: false)
+        let vdPCN = Self.makeVertexDescriptorPCN()
+        let vdSkinned = Self.makeVertexDescriptorSkinned()
+
         self.pipelineUnlit = Self.makePipeline(
             device: device,
             view: mtkView,
             vertexFnName: "vertex_main",
             fragmentFnName: "fragment_main",
+            vertexDescriptor: vdPCN,
             label: "Pipeline.UnlitVertexColor"
         )
         self.pipelineLit = Self.makePipeline(
@@ -162,7 +199,24 @@ final class Renderer {
             view: mtkView,
             vertexFnName: "vertex_lit",
             fragmentFnName: "fragment_lit",
+            vertexDescriptor: vdPCN,
             label: "Pipeline.LitLambert"
+        )
+        self.pipelineUnlitSkinned = Self.makePipeline(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_main_skinned",
+            fragmentFnName: "fragment_main",
+            vertexDescriptor: vdSkinned,
+            label: "Pipeline.UnlitVertexColor.Skinned"
+        )
+        self.pipelineLitSkinned = Self.makePipeline(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_lit_skinned",
+            fragmentFnName: "fragment_lit",
+            vertexDescriptor: vdSkinned,
+            label: "Pipeline.LitLambert.Skinned"
         )
         self.lightingUniformsBuffer = LightingSystem.makeLightingBuffer(device: device)
     }
@@ -179,6 +233,45 @@ final class Renderer {
     private func beginDynamicLineStreamFrame() {
         dynamicLineFrameIndex = (dynamicLineFrameIndex + 1) % dynamicLineVertexBuffers.count
         dynamicLineWriteHeadBytes = 0
+        dynamicSkinWriteHeadBytes = 0
+    }
+
+    /// Reset joint-matrix upload ring-buffer write head for a new frame.
+    private func beginDynamicSkinPaletteFrame() {
+        // Uses the same 3-frame ring index as dynamic lines (`dynamicLineFrameIndex`).
+        dynamicSkinWriteHeadBytes = 0
+    }
+
+    /// Uploads `[simd_float4x4]` into a reusable shared `MTLBuffer` and binds it as a vertex buffer.
+    private func bindDynamicJointMatrices(
+        _ jointMatrices: [simd_float4x4],
+        encoder enc: MTLRenderCommandEncoder,
+        at index: Int
+    ) {
+        let count = max(1, min(jointMatrices.count, Self.maxSkinJoints))
+        let byteCount = count * MemoryLayout<simd_float4x4>.stride
+        let offset = Self.alignUp(dynamicSkinWriteHeadBytes, 256)
+        let required = offset + byteCount
+
+        let current = dynamicSkinPaletteBuffers[dynamicLineFrameIndex]
+        if current == nil || current!.length < required {
+            let curCap = current?.length ?? 0
+            let newCap = max(required, max(16_384, curCap * 2))
+            guard let buf = device.makeBuffer(length: newCap, options: [.storageModeShared]) else {
+                return
+            }
+            buf.label = "Dynamic.SkinPalette.Mat4x4[\(dynamicLineFrameIndex)]"
+            dynamicSkinPaletteBuffers[dynamicLineFrameIndex] = buf
+        }
+
+        guard let vb = dynamicSkinPaletteBuffers[dynamicLineFrameIndex] else { return }
+        jointMatrices.withUnsafeBytes { src in
+            guard let base = src.baseAddress else { return }
+            memcpy(vb.contents().advanced(by: offset), base, byteCount)
+        }
+
+        enc.setVertexBuffer(vb, offset: offset, index: index)
+        dynamicSkinWriteHeadBytes = required
     }
     
     /// Uploads `[VertexPCN]` into a reusable shared `MTLBuffer` and binds it as a vertex buffer.
@@ -290,6 +383,79 @@ final class Renderer {
         return mesh
     }
 
+    private func getOrLoadSkinnedMesh(_ resource: RenderMeshResource) -> MeshGPU {
+        if let cached = meshCacheSkinned[resource] {
+            return cached
+        }
+
+        let mesh: MeshGPU = {
+            guard case .glb(let name) = resource else {
+                return getOrLoadMesh(resource)
+            }
+
+#if DEBUG
+            if renderDebugLogRemaining > 0 {
+                renderDebugLogRemaining -= 1
+                print("[Renderer] loadMesh .glb(\(name)) skinned begin")
+            }
+#endif
+            guard let data = GltfSkinnedMeshLoader.loadMergedSkinnedTriangleMeshFromGlb(resourceName: name) else {
+#if DEBUG
+                print("[Renderer] GLB skinned mesh load failed; fallback cube will be used: \(name).glb")
+#endif
+                return fallbackMesh
+            }
+
+#if DEBUG
+            if renderDebugLogRemaining > 0 {
+                renderDebugLogRemaining -= 1
+                print("[Renderer] loadMesh .glb(\(name)) skinned ok verts=\(data.positions.count) idx=\(data.indices.count)")
+            }
+#endif
+
+            let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
+            var vertices: [VertexSkinned] = []
+            vertices.reserveCapacity(data.positions.count)
+            for i in 0..<data.positions.count {
+                vertices.append(VertexSkinned(position: data.positions[i],
+                                              color: albedo,
+                                              normal: data.normals[i],
+                                              joints0: data.joints0[i],
+                                              weights0: data.weights0[i]))
+            }
+
+            guard let built = Self.makeMeshBuffersSkinned(device: device,
+                                                         vertices: vertices,
+                                                         indices: data.indices,
+                                                         vertexLabel: "Mesh.GLB.Skinned.Vertices",
+                                                         indexLabel: "Mesh.GLB.Skinned.Indices") else {
+                return fallbackMesh
+            }
+            return MeshGPU(vertexBuffer: built.vertexBuffer, indexBuffer: built.indexBuffer, indexCount: built.indexCount)
+        }()
+
+        meshCacheSkinned[resource] = mesh
+        return mesh
+    }
+
+    private func getOrLoadRestPoseJointMatrices(_ resource: RenderMeshResource) -> [simd_float4x4] {
+        guard case .glb(let name) = resource else { return [matrix_identity_float4x4] }
+        if let cached = restPoseJointMatricesCache[name] {
+            return cached
+        }
+
+        let mats: [simd_float4x4] = {
+            if let data = GltfSkinningLoader.loadSkinningDataFromGlb(resourceName: name) {
+                return data.jointMatricesRestPose
+            }
+            // Fallback: provide a full palette of identities so any joint index is safe.
+            return Array(repeating: matrix_identity_float4x4, count: Self.maxSkinJoints)
+        }()
+
+        restPoseJointMatricesCache[name] = mats
+        return mats
+    }
+
     private func getOrLoadSkeletonLines(_ resource: RenderMeshResource) -> GltfSkeletonLoader.SkeletonLines? {
         if let cached = skeletonCache[resource] {
             return cached
@@ -360,6 +526,7 @@ final class Renderer {
         }
         
         beginDynamicLineStreamFrame()
+        beginDynamicSkinPaletteFrame()
 
 #if DEBUG
         if !didLogFirstSuccessfulFrame {
@@ -424,21 +591,30 @@ final class Renderer {
 #if DEBUG
                 if renderDebugLogRemaining > 0 {
                     renderDebugLogRemaining -= 1
-                    print("[Renderer] draw item mesh=\(item.mesh) shading=\(item.shading) axes=\(item.debugDrawAxes) skel=\(item.debugDrawSkeleton)")
+                    print("[Renderer] draw item mesh=\(item.mesh) shading=\(item.shading) skin=\(item.skinningMode) axes=\(item.debugDrawAxes) skel=\(item.debugDrawSkeleton)")
                 }
 #endif
                 let viewModel = camera.viewMatrix * item.modelMatrix
                 let mvp = proj * viewModel
 
-                let mesh = getOrLoadMesh(item.mesh)
+                let isSkinned: Bool = {
+                    guard item.skinningMode != .none else { return false }
+                    if case .glb = item.mesh { return true }
+                    return false
+                }()
+                let mesh = isSkinned ? getOrLoadSkinnedMesh(item.mesh) : getOrLoadMesh(item.mesh)
 
                 // 1.1) Main mesh (triangles)
                 switch item.shading {
                 case .unlitVertexColor:
-                    enc.setRenderPipelineState(pipelineUnlit)
+                    enc.setRenderPipelineState(isSkinned ? pipelineUnlitSkinned : pipelineUnlit)
                     enc.setDepthStencilState(depthStateMesh)
                     var uniforms = Uniforms(mvp: mvp)
                     enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    if isSkinned {
+                        let mats = getOrLoadRestPoseJointMatrices(item.mesh)
+                        bindDynamicJointMatrices(mats, encoder: enc, at: 3)
+                    }
                     enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
                     enc.drawIndexedPrimitives(
                         type: .triangle,
@@ -449,7 +625,7 @@ final class Renderer {
                     )
 
                 case .litLambert:
-                    enc.setRenderPipelineState(pipelineLit)
+                    enc.setRenderPipelineState(isSkinned ? pipelineLitSkinned : pipelineLit)
                     enc.setDepthStencilState(depthStateMesh)
                     // Some Swift/SDK versions don't provide simd_float3x3(simd_float4x4) initializer.
                     // Extract the upper-left 3x3 (MODEL->VIEW rotation/scale) explicitly.
@@ -462,6 +638,10 @@ final class Renderer {
                     var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
                     enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
                     enc.setFragmentBuffer(lightingUniformsBuffer, offset: 0, index: 2)
+                    if isSkinned {
+                        let mats = getOrLoadRestPoseJointMatrices(item.mesh)
+                        bindDynamicJointMatrices(mats, encoder: enc, at: 3)
+                    }
                     enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
                     enc.drawIndexedPrimitives(
                         type: .triangle,
@@ -554,21 +734,7 @@ final class Renderer {
 
     // MARK: - Builders
 
-    private static func makePipeline(
-        device: MTLDevice,
-        view: MTKView,
-        vertexFnName: String,
-        fragmentFnName: String,
-        label: String
-    ) -> MTLRenderPipelineState {
-        guard let library = device.makeDefaultLibrary() else {
-            fatalError("Failed to create default Metal library (missing .metal sources?)")
-        }
-        guard let vertexFn = library.makeFunction(name: vertexFnName),
-              let fragFn = library.makeFunction(name: fragmentFnName) else {
-            fatalError("Failed to find Metal shader functions (\(vertexFnName) / \(fragmentFnName))")
-        }
-
+    private static func makeVertexDescriptorPCN() -> MTLVertexDescriptor {
         let vd = MTLVertexDescriptor()
         vd.attributes[0].format = .float3
         vd.attributes[0].offset = 0
@@ -581,12 +747,57 @@ final class Renderer {
         vd.attributes[2].bufferIndex = 0
         vd.layouts[0].stride = MemoryLayout<VertexPCN>.stride
         vd.layouts[0].stepFunction = .perVertex
+        return vd
+    }
+
+    private static func makeVertexDescriptorSkinned() -> MTLVertexDescriptor {
+        let vd = MTLVertexDescriptor()
+        vd.attributes[0].format = .float3
+        vd.attributes[0].offset = MemoryLayout<VertexSkinned>.offset(of: \.position) ?? 0
+        vd.attributes[0].bufferIndex = 0
+
+        vd.attributes[1].format = .float3
+        vd.attributes[1].offset = MemoryLayout<VertexSkinned>.offset(of: \.color) ?? (MemoryLayout<SIMD3<Float>>.stride)
+        vd.attributes[1].bufferIndex = 0
+
+        vd.attributes[2].format = .float3
+        vd.attributes[2].offset = MemoryLayout<VertexSkinned>.offset(of: \.normal) ?? (MemoryLayout<SIMD3<Float>>.stride * 2)
+        vd.attributes[2].bufferIndex = 0
+
+        vd.attributes[3].format = .uchar4
+        vd.attributes[3].offset = MemoryLayout<VertexSkinned>.offset(of: \.joints0) ?? 0
+        vd.attributes[3].bufferIndex = 0
+
+        vd.attributes[4].format = .float4
+        vd.attributes[4].offset = MemoryLayout<VertexSkinned>.offset(of: \.weights0) ?? 0
+        vd.attributes[4].bufferIndex = 0
+
+        vd.layouts[0].stride = MemoryLayout<VertexSkinned>.stride
+        vd.layouts[0].stepFunction = .perVertex
+        return vd
+    }
+
+    private static func makePipeline(
+        device: MTLDevice,
+        view: MTKView,
+        vertexFnName: String,
+        fragmentFnName: String,
+        vertexDescriptor: MTLVertexDescriptor,
+        label: String
+    ) -> MTLRenderPipelineState {
+        guard let library = device.makeDefaultLibrary() else {
+            fatalError("Failed to create default Metal library (missing .metal sources?)")
+        }
+        guard let vertexFn = library.makeFunction(name: vertexFnName),
+              let fragFn = library.makeFunction(name: fragmentFnName) else {
+            fatalError("Failed to find Metal shader functions (\(vertexFnName) / \(fragmentFnName))")
+        }
 
         let desc = MTLRenderPipelineDescriptor()
         desc.label = label
         desc.vertexFunction = vertexFn
         desc.fragmentFunction = fragFn
-        desc.vertexDescriptor = vd
+        desc.vertexDescriptor = vertexDescriptor
         desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
         desc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         desc.sampleCount = view.sampleCount
@@ -876,6 +1087,30 @@ final class Renderer {
                                          length: MemoryLayout<UInt32>.stride * indices.count,
                                          options: []) else {
             fatalError("Failed to create mesh index buffer")
+        }
+        ib.label = indexLabel
+
+        return (vb, ib, indices.count)
+    }
+
+    private static func makeMeshBuffersSkinned(
+        device: MTLDevice,
+        vertices: [VertexSkinned],
+        indices: [UInt32],
+        vertexLabel: String,
+        indexLabel: String
+    ) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int)? {
+        guard let vb = device.makeBuffer(bytes: vertices,
+                                         length: MemoryLayout<VertexSkinned>.stride * vertices.count,
+                                         options: []) else {
+            return nil
+        }
+        vb.label = vertexLabel
+
+        guard let ib = device.makeBuffer(bytes: indices,
+                                         length: MemoryLayout<UInt32>.stride * indices.count,
+                                         options: []) else {
+            return nil
         }
         ib.label = indexLabel
 

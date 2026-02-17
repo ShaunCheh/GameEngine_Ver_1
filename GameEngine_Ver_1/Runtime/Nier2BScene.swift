@@ -219,6 +219,7 @@ final class Nier2BScene {
             w.renderables[character] = RenderableComponent(
                 mesh: objectMesh,
                 shading: objectShading,
+                skinningMode: .restPose,
                 debugDrawAxes: true,
                 debugDrawSkeleton: true
             )
