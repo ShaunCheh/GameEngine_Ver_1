@@ -4,10 +4,10 @@ overview: 把当前仅存在于 `Nier2BScene` 的第三人称物理（groundZ0 +
 todos:
   - id: phase1-physics-store
     content: Add `PhysicsStore` to `World` and define minimal collider/body components (reuse existing Physics types).
-    status: pending
+    status: completed
   - id: phase2-static-colliders-visible
     content: Migrate ground/obstacles to collider entities; add visual/debug draw (wireframe first, optional solid cubes).
-    status: pending
+    status: completed
   - id: phase3-dynamic-body-system
     content: Move character `PhysicsSphereBody` into World; implement fixed-step `WorldPhysicsSystem` and write back to `world.transforms`.
     status: pending

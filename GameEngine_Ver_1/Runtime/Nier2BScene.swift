@@ -338,6 +338,7 @@ final class Nier2BScene {
 
         WorldLightingSystem.step(world: &world)
         DebugDrawSystem.step(world: &world)
+        PhysicsDebugDrawSystem.step(world: &world)
         updateViewMatrix()
 
 #if DEBUG
