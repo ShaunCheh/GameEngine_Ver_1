@@ -226,6 +226,17 @@ final class Nier2BScene {
             w.physics.thirdPersonControllers[character] = ThirdPersonControllerComponent()
         }
 
+        // Phase 1 (XPBD rigid bodies prototype): spawn a capsule body so we can see it fall/collide via debug draw.
+        do {
+            let capsule = w.createEntity()
+            w.physics.capsuleBodies[capsule] = CapsuleBodyComponent(.init(
+                position: SIMD3<Float>(0.0, 0.0, 2.2),
+                radius: 0.22,
+                halfHeight: 0.35
+            ))
+            w.transforms[capsule] = Transform(position: SIMD3<Float>(0.0, 0.0, 2.2))
+        }
+
         self.world = w
         self.cameraEntity = cam
         self.characterEntity = character
@@ -391,6 +402,9 @@ final class Nier2BScene {
 #if os(macOS)
         prevPressedKeys = input.pressedKeys
 #endif
+
+        // Phase 1 (XPBD rigid bodies): step capsule bodies regardless of camera mode.
+        WorldXPBDPhysicsSystem.step(world: &world, dt: dt)
 
         WorldLightingSystem.step(world: &world)
         DebugDrawSystem.step(world: &world)

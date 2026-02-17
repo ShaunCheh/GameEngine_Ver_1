@@ -73,6 +73,17 @@ final class CubeDemoScene {
         let gridEntity = w.createEntity()
         w.debugDraw.grids[gridEntity] = GridComponent()
 
+        // Phase 1 (XPBD rigid bodies prototype): spawn a capsule so we can see XPBD contacts without the character controller.
+        do {
+            let capsule = w.createEntity()
+            w.physics.capsuleBodies[capsule] = CapsuleBodyComponent(.init(
+                position: SIMD3<Float>(0.0, 0.0, 2.0),
+                radius: 0.22,
+                halfHeight: 0.35
+            ))
+            w.transforms[capsule] = Transform(position: SIMD3<Float>(0.0, 0.0, 2.0))
+        }
+
         self.world = w
         self.cubeEntity = cube
         self.cameraEntity = camera
@@ -92,6 +103,7 @@ final class CubeDemoScene {
         )
 
         WorldLightingSystem.step(world: &world)
+        WorldXPBDPhysicsSystem.step(world: &world, dt: 1.0 / 60.0)
         DebugDrawSystem.step(world: &world)
         PhysicsDebugDrawSystem.step(world: &world)
         updateViewMatrix()

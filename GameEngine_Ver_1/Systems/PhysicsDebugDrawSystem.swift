@@ -9,6 +9,9 @@ enum PhysicsDebugDrawSystem {
         var enabled: Bool = true
         var aabbColor: SIMD3<Float> = SIMD3<Float>(0.85, 0.25, 0.25)
         var dynamicSphereEnabled: Bool = true
+        var dynamicCapsuleEnabled: Bool = true
+        var capsuleColorGrounded: SIMD3<Float> = SIMD3<Float>(0.25, 0.85, 0.85)
+        var capsuleColorAir: SIMD3<Float> = SIMD3<Float>(0.85, 0.35, 0.85)
         var sphereColorGrounded: SIMD3<Float> = SIMD3<Float>(0.2, 0.85, 0.2)
         var sphereColorAir: SIMD3<Float> = SIMD3<Float>(0.9, 0.75, 0.2)
         var velocityEnabled: Bool = true
@@ -28,7 +31,8 @@ enum PhysicsDebugDrawSystem {
         // - AABB: 12 edges * 2 verts
         // - Sphere: 3 circles * segments * 2 verts
         verts.reserveCapacity(world.physics.staticColliders.count * 24
-                              + world.physics.sphereBodies.count * max(0, config.sphereSegments) * 6)
+                              + world.physics.sphereBodies.count * max(0, config.sphereSegments) * 6
+                              + world.physics.capsuleBodies.count * max(0, config.sphereSegments) * 10)
 
         for id in world.entities {
             guard let sc = world.physics.staticColliders[id]?.collider else { continue }
@@ -55,6 +59,26 @@ enum PhysicsDebugDrawSystem {
                     let v = sb.velocity
                     let end = sb.position + v * config.velocityScale
                     verts.append(RenderLineVertex(positionWorld: sb.position, color: config.velocityColor))
+                    verts.append(RenderLineVertex(positionWorld: end, color: config.velocityColor))
+                }
+            }
+        }
+
+        if config.dynamicCapsuleEnabled {
+            for id in world.entities {
+                guard let cb = world.physics.capsuleBodies[id]?.body else { continue }
+                let c = cb.isGrounded ? config.capsuleColorGrounded : config.capsuleColorAir
+                appendCapsuleWireframeZUp(center: cb.position,
+                                          radius: cb.radius,
+                                          halfHeight: cb.halfHeight,
+                                          color: c,
+                                          segments: config.sphereSegments,
+                                          out: &verts)
+
+                if config.velocityEnabled {
+                    let v = cb.velocity
+                    let end = cb.position + v * config.velocityScale
+                    verts.append(RenderLineVertex(positionWorld: cb.position, color: config.velocityColor))
                     verts.append(RenderLineVertex(positionWorld: end, color: config.velocityColor))
                 }
             }
@@ -134,6 +158,46 @@ enum PhysicsDebugDrawSystem {
         addCircle(axisA: SIMD3<Float>(1, 0, 0), axisB: SIMD3<Float>(0, 1, 0))
         addCircle(axisA: SIMD3<Float>(1, 0, 0), axisB: SIMD3<Float>(0, 0, 1))
         addCircle(axisA: SIMD3<Float>(0, 1, 0), axisB: SIMD3<Float>(0, 0, 1))
+    }
+
+    private static func appendCapsuleWireframeZUp(
+        center: SIMD3<Float>,
+        radius: Float,
+        halfHeight: Float,
+        color: SIMD3<Float>,
+        segments: Int,
+        out: inout [RenderLineVertex]
+    ) {
+        let r = max(0, radius)
+        let hh = max(0, halfHeight)
+        if r <= 0 { return }
+
+        // End-sphere centers (Z-up capsule).
+        let bot = SIMD3<Float>(center.x, center.y, center.z - hh)
+        let top = SIMD3<Float>(center.x, center.y, center.z + hh)
+
+        // Draw end spheres as wireframes (3 circles each).
+        appendSphereWireframe(center: bot, radius: r, color: color, segments: segments, out: &out)
+        appendSphereWireframe(center: top, radius: r, color: color, segments: segments, out: &out)
+
+        // Connect with 4 vertical lines around the hull (approx).
+        let p1 = bot + SIMD3<Float>( r, 0, 0)
+        let p2 = top + SIMD3<Float>( r, 0, 0)
+        let p3 = bot + SIMD3<Float>(-r, 0, 0)
+        let p4 = top + SIMD3<Float>(-r, 0, 0)
+        let p5 = bot + SIMD3<Float>(0,  r, 0)
+        let p6 = top + SIMD3<Float>(0,  r, 0)
+        let p7 = bot + SIMD3<Float>(0, -r, 0)
+        let p8 = top + SIMD3<Float>(0, -r, 0)
+
+        out.append(RenderLineVertex(positionWorld: p1, color: color))
+        out.append(RenderLineVertex(positionWorld: p2, color: color))
+        out.append(RenderLineVertex(positionWorld: p3, color: color))
+        out.append(RenderLineVertex(positionWorld: p4, color: color))
+        out.append(RenderLineVertex(positionWorld: p5, color: color))
+        out.append(RenderLineVertex(positionWorld: p6, color: color))
+        out.append(RenderLineVertex(positionWorld: p7, color: color))
+        out.append(RenderLineVertex(positionWorld: p8, color: color))
     }
 }
 

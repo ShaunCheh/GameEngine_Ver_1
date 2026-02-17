@@ -24,6 +24,15 @@ struct SphereBodyComponent: Equatable {
     }
 }
 
+/// Dynamic capsule body component (Phase 1: XPBD rigid bodies).
+struct CapsuleBodyComponent: Equatable {
+    var body: PhysicsCapsuleBody
+
+    init(_ body: PhysicsCapsuleBody) {
+        self.body = body
+    }
+}
+
 /// Minimal physics events (Phase 5).
 struct PhysicsGroundedEvent: Equatable {
     var entity: EntityId
@@ -35,6 +44,7 @@ struct PhysicsStore {
     // Components
     var staticColliders: [EntityId: StaticColliderComponent] = [:]
     var sphereBodies: [EntityId: SphereBodyComponent] = [:]
+    var capsuleBodies: [EntityId: CapsuleBodyComponent] = [:]
     var thirdPersonControllers: [EntityId: ThirdPersonControllerComponent] = [:]
 
     // System output: stable ordered list of static colliders (world.entities order).
@@ -49,5 +59,11 @@ struct PhysicsStore {
     // Phase 5: events
     var groundedPrev: [EntityId: Bool] = [:]
     var groundedEvents: [PhysicsGroundedEvent] = []
+
+    // Phase 1 (XPBD rigid bodies): runtime config/state.
+    var xpbdGravity: SIMD3<Float> = SIMD3<Float>(0, 0, -9.8)
+    var xpbdAccumulator: Float = 0
+    var xpbdFixedDt: Float = 1.0 / 120.0
+    var xpbdMaxSteps: Int = 32
 }
 

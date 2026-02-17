@@ -35,3 +35,42 @@ struct PhysicsSphereBody: Equatable {
     }
 }
 
+/// A minimal dynamic body represented as a vertical capsule (Z-up).
+///
+/// Phase 1 (XPBD ragdoll plan) scope:
+/// - Linear-only (no angular velocity / inertia yet).
+/// - Capsule axis is aligned with worldUp (+Z). (Rotation comes in later phases.)
+/// - `position` is the capsule center (midpoint of the segment between hemispheres).
+struct PhysicsCapsuleBody: Equatable {
+    var position: SIMD3<Float>
+    var velocity: SIMD3<Float>
+    var radius: Float
+    /// Half height of the cylindrical section (excluding hemispheres).
+    var halfHeight: Float
+    /// Derived each step by collision solver.
+    var isGrounded: Bool
+
+    init(
+        position: SIMD3<Float>,
+        velocity: SIMD3<Float> = .zero,
+        radius: Float = 0.25,
+        halfHeight: Float = 0.35
+    ) {
+        self.position = position
+        self.velocity = velocity
+        self.radius = radius
+        self.halfHeight = halfHeight
+        self.isGrounded = false
+    }
+
+    /// Bottom-most point along +Z axis (center minus halfHeight).
+    var bottomCenter: SIMD3<Float> {
+        SIMD3<Float>(position.x, position.y, position.z - halfHeight)
+    }
+
+    /// Top-most point along +Z axis (center plus halfHeight).
+    var topCenter: SIMD3<Float> {
+        SIMD3<Float>(position.x, position.y, position.z + halfHeight)
+    }
+}
+
