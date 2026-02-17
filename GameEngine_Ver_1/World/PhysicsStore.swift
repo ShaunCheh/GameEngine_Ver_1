@@ -65,5 +65,9 @@ struct PhysicsStore {
     var xpbdAccumulator: Float = 0
     var xpbdFixedDt: Float = 1.0 / 120.0
     var xpbdMaxSteps: Int = 32
+
+    // Phase 2 (XPBD joints): solver parameters + constraints.
+    var xpbdJointIterations: Int = 12
+    var xpbdBallSocketJoints: [EntityId: XPBDBallSocketJointComponent] = [:]
 }
 

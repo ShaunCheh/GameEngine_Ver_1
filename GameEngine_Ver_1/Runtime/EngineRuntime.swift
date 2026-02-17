@@ -23,7 +23,7 @@ final class EngineRuntime {
 
     let renderSurface: RenderSurface
     let renderer: Renderer
-    private let demoScene = Nier2BScene()
+    private let demoScene = CubeDemoScene()
 
     init(
         mtkView: MTKView,

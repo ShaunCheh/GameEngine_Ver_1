@@ -43,6 +43,10 @@ final class CubeDemoScene {
 
     private var lastConsumedInputSerial: UInt64 = 0
 
+    /// EngineRuntime uses this to decide whether to lock pointer to center (FPS-style).
+    /// Cube demo doesn't need pointer lock.
+    var wantsPointerLockedToCenter: Bool { false }
+
     init() {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
                                 modelMatrix: matrix_identity_float4x4)
@@ -73,15 +77,61 @@ final class CubeDemoScene {
         let gridEntity = w.createEntity()
         w.debugDraw.grids[gridEntity] = GridComponent()
 
-        // Phase 1 (XPBD rigid bodies prototype): spawn a capsule so we can see XPBD contacts without the character controller.
+        // Phase 2 (XPBD joints): spawn a small capsule chain with ball-socket joints.
         do {
-            let capsule = w.createEntity()
-            w.physics.capsuleBodies[capsule] = CapsuleBodyComponent(.init(
-                position: SIMD3<Float>(0.0, 0.0, 2.0),
-                radius: 0.22,
-                halfHeight: 0.35
+            let a = w.createEntity()
+            let b = w.createEntity()
+            let c = w.createEntity()
+
+            // Make A heavy/near-kinematic so it acts like a root.
+            w.physics.capsuleBodies[a] = CapsuleBodyComponent(.init(
+                position: SIMD3<Float>(0.0, 0.0, 2.2),
+                radius: 0.18,
+                halfHeight: 0.28,
+                invMass: 0.0,
+                invInertia: 0.0
             ))
-            w.transforms[capsule] = Transform(position: SIMD3<Float>(0.0, 0.0, 2.0))
+            w.transforms[a] = Transform(position: SIMD3<Float>(0.0, 0.0, 2.2))
+
+            w.physics.capsuleBodies[b] = CapsuleBodyComponent(.init(
+                position: SIMD3<Float>(0.0, 0.0, 1.55),
+                radius: 0.16,
+                halfHeight: 0.28,
+                invMass: 1.0,
+                invInertia: 1.0
+            ))
+            w.transforms[b] = Transform(position: SIMD3<Float>(0.0, 0.0, 1.55))
+
+            // Give the tail a small initial push so the chain visibly swings.
+            let cBody = PhysicsCapsuleBody(
+                position: SIMD3<Float>(0.2, 0.0, 0.95),
+                velocity: SIMD3<Float>(1.2, 0.0, 0.0),
+                radius: 0.14,
+                halfHeight: 0.28,
+                invMass: 1.0,
+                invInertia: 1.0
+            )
+            w.physics.capsuleBodies[c] = CapsuleBodyComponent(cBody)
+            w.transforms[c] = Transform(position: cBody.position)
+
+            // Joint entities (constraints live as components in PhysicsStore).
+            let j0 = w.createEntity()
+            w.physics.xpbdBallSocketJoints[j0] = XPBDBallSocketJointComponent(
+                bodyA: a,
+                bodyB: b,
+                anchorALocal: SIMD3<Float>(0, 0, -0.28),
+                anchorBLocal: SIMD3<Float>(0, 0,  0.28),
+                compliance: 0
+            )
+
+            let j1 = w.createEntity()
+            w.physics.xpbdBallSocketJoints[j1] = XPBDBallSocketJointComponent(
+                bodyA: b,
+                bodyB: c,
+                anchorALocal: SIMD3<Float>(0, 0, -0.28),
+                anchorBLocal: SIMD3<Float>(0, 0,  0.28),
+                compliance: 0
+            )
         }
 
         self.world = w

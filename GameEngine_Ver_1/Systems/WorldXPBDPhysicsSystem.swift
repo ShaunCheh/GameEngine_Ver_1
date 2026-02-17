@@ -8,8 +8,7 @@ import simd
 /// - Writes back `world.transforms[entity].position`
 ///
 /// Notes:
-/// - This is an XPBD-shaped stepping loop (fixed-step + projection), but does not yet implement
-///   angular dynamics, inertia, or joint constraints (Phase 2+).
+/// - Phase 2 adds: angular integration + ball-socket joint constraints (XPBD).
 enum WorldXPBDPhysicsSystem {
     static func step(world: inout World, dt: Float) {
         if dt <= 0 { return }
@@ -38,10 +37,15 @@ enum WorldXPBDPhysicsSystem {
             var b = comp.body
 
             b.isGrounded = false
-            b.velocity += world.physics.xpbdGravity * dt
+            if b.invMass > 0 {
+                b.velocity += world.physics.xpbdGravity * dt
+            }
 
             let prevPos = b.position
             b.position += b.velocity * dt
+
+            let prevRot = b.rotation
+            b.rotation = integrateOrientation(b.rotation, omega: b.angularVelocity, dt: dt)
 
             // Solve contacts by positional projection.
             solveStaticContacts(body: &b, colliders: world.physics.staticCollidersOrdered.isEmpty
@@ -50,15 +54,20 @@ enum WorldXPBDPhysicsSystem {
 
             // Update velocity from position delta (post-projection).
             b.velocity = (b.position - prevPos) / dt
+            b.angularVelocity = angularVelocity(from: prevRot, to: b.rotation, dt: dt)
 
             comp.body = b
             world.physics.capsuleBodies[id] = comp
 
-            // Write back to transform (position only for now).
+            // Write back to transform.
             var t = world.transforms[id] ?? .identity
             t.position = b.position
+            t.rotation = b.rotation
             world.transforms[id] = t
         }
+
+        // Phase 2: solve joints (XPBD ball-socket) with a few iterations.
+        solveBallSocketJoints(world: &world, dt: dt, iterations: world.physics.xpbdJointIterations)
     }
 
     // MARK: - Contacts
@@ -113,6 +122,118 @@ enum WorldXPBDPhysicsSystem {
             if vn < 0 { body.velocity -= bestN * vn }
             if bestN.z > 0.7 { body.isGrounded = true }
         }
+    }
+
+    // MARK: - Joints (Phase 2)
+
+    private static func solveBallSocketJoints(world: inout World, dt: Float, iterations: Int) {
+        let iters = max(0, iterations)
+        if iters == 0 || world.physics.xpbdBallSocketJoints.isEmpty { return }
+
+        // Reset lambdas each substep (no warm-start yet).
+        for (jid, var j) in world.physics.xpbdBallSocketJoints {
+            j.lambda = .zero
+            world.physics.xpbdBallSocketJoints[jid] = j
+        }
+
+        for _ in 0..<iters {
+            // Stable order: sort joint entity ids by raw.
+            let keys = world.physics.xpbdBallSocketJoints.keys.sorted { $0.raw < $1.raw }
+            for jid in keys {
+                guard var joint = world.physics.xpbdBallSocketJoints[jid] else { continue }
+                applyBallSocket(joint: &joint, world: &world, dt: dt)
+                world.physics.xpbdBallSocketJoints[jid] = joint
+            }
+        }
+    }
+
+    private static func applyBallSocket(joint: inout XPBDBallSocketJointComponent, world: inout World, dt: Float) {
+        let eps: Float = 1e-10
+        guard var a = world.physics.capsuleBodies[joint.bodyA]?.body else { return }
+        guard var b = world.physics.capsuleBodies[joint.bodyB]?.body else { return }
+
+        // World anchors.
+        let rA = a.rotation.act(joint.anchorALocal)
+        let rB = b.rotation.act(joint.anchorBLocal)
+        let pA = a.position + rA
+        let pB = b.position + rB
+        let C = pB - pA // want zero
+
+        // XPBD alpha.
+        let alpha = max(0, joint.compliance) / (dt * dt)
+
+        // Solve 3 scalar constraints sequentially (x,y,z).
+        let axes = [SIMD3<Float>(1,0,0), SIMD3<Float>(0,1,0), SIMD3<Float>(0,0,1)]
+        var lambda = joint.lambda
+        for k in 0..<3 {
+            let n = axes[k]
+            let c = simd_dot(C, n)
+            if abs(c) <= eps { continue }
+
+            let rAxn = simd_cross(rA, n)
+            let rBxn = simd_cross(rB, n)
+
+            let w = a.invMass + b.invMass
+                + a.invInertia * simd_length_squared(rAxn)
+                + b.invInertia * simd_length_squared(rBxn)
+
+            if w <= eps { continue }
+
+            let dl = (-c - alpha * lambda[k]) / (w + alpha)
+            lambda[k] += dl
+
+            // Position corrections.
+            a.position += (-a.invMass) * dl * n
+            b.position += ( b.invMass) * dl * n
+
+            // Angular corrections (isotropic inertia approximation).
+            let dThetaA = (-a.invInertia) * dl * rAxn
+            let dThetaB = ( b.invInertia) * dl * rBxn
+            a.rotation = applyDeltaTheta(a.rotation, dThetaA)
+            b.rotation = applyDeltaTheta(b.rotation, dThetaB)
+        }
+
+        joint.lambda = lambda
+
+        // Write back bodies + transforms (positions/rotations were adjusted).
+        world.physics.capsuleBodies[joint.bodyA]?.body = a
+        world.physics.capsuleBodies[joint.bodyB]?.body = b
+
+        var ta = world.transforms[joint.bodyA] ?? .identity
+        ta.position = a.position
+        ta.rotation = a.rotation
+        world.transforms[joint.bodyA] = ta
+
+        var tb = world.transforms[joint.bodyB] ?? .identity
+        tb.position = b.position
+        tb.rotation = b.rotation
+        world.transforms[joint.bodyB] = tb
+    }
+
+    private static func applyDeltaTheta(_ q: simd_quatf, _ dTheta: SIMD3<Float>) -> simd_quatf {
+        // Small-angle quaternion: dq ≈ [0.5*dTheta, 1]
+        let dq = simd_quatf(ix: 0.5 * dTheta.x, iy: 0.5 * dTheta.y, iz: 0.5 * dTheta.z, r: 1.0)
+        return simd_normalize(dq * q)
+    }
+
+    private static func integrateOrientation(_ q: simd_quatf, omega: SIMD3<Float>, dt: Float) -> simd_quatf {
+        let w2 = simd_length_squared(omega)
+        if w2 < 1e-12 { return q }
+        let w = sqrt(w2)
+        let axis = omega / w
+        let dq = simd_quatf(angle: w * dt, axis: axis)
+        return simd_normalize(dq * q)
+    }
+
+    private static func angularVelocity(from q0: simd_quatf, to q1: simd_quatf, dt: Float) -> SIMD3<Float> {
+        if dt <= 0 { return .zero }
+        let dq = simd_normalize(q1 * simd_inverse(q0))
+        let v = SIMD3<Float>(dq.imag.x, dq.imag.y, dq.imag.z)
+        let sinHalf = simd_length(v)
+        if sinHalf < 1e-8 { return .zero }
+        let axis = v / sinHalf
+        let angle = 2.0 * atan2(sinHalf, dq.real)
+        return axis * (angle / dt)
     }
 
     private struct PenHit {

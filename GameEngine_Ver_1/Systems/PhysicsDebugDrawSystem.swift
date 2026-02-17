@@ -68,12 +68,13 @@ enum PhysicsDebugDrawSystem {
             for id in world.entities {
                 guard let cb = world.physics.capsuleBodies[id]?.body else { continue }
                 let c = cb.isGrounded ? config.capsuleColorGrounded : config.capsuleColorAir
-                appendCapsuleWireframeZUp(center: cb.position,
-                                          radius: cb.radius,
-                                          halfHeight: cb.halfHeight,
-                                          color: c,
-                                          segments: config.sphereSegments,
-                                          out: &verts)
+                appendCapsuleWireframe(center: cb.position,
+                                       rotation: cb.rotation,
+                                       radius: cb.radius,
+                                       halfHeight: cb.halfHeight,
+                                       color: c,
+                                       segments: config.sphereSegments,
+                                       out: &verts)
 
                 if config.velocityEnabled {
                     let v = cb.velocity
@@ -160,8 +161,9 @@ enum PhysicsDebugDrawSystem {
         addCircle(axisA: SIMD3<Float>(0, 1, 0), axisB: SIMD3<Float>(0, 0, 1))
     }
 
-    private static func appendCapsuleWireframeZUp(
+    private static func appendCapsuleWireframe(
         center: SIMD3<Float>,
+        rotation: simd_quatf,
         radius: Float,
         halfHeight: Float,
         color: SIMD3<Float>,
@@ -172,23 +174,28 @@ enum PhysicsDebugDrawSystem {
         let hh = max(0, halfHeight)
         if r <= 0 { return }
 
-        // End-sphere centers (Z-up capsule).
-        let bot = SIMD3<Float>(center.x, center.y, center.z - hh)
-        let top = SIMD3<Float>(center.x, center.y, center.z + hh)
+        // End-sphere centers (oriented capsule; local +Z is capsule axis).
+        let axis = simd_normalize(rotation.act(SIMD3<Float>(0, 0, 1)))
+        let bot = center - axis * hh
+        let top = center + axis * hh
 
         // Draw end spheres as wireframes (3 circles each).
         appendSphereWireframe(center: bot, radius: r, color: color, segments: segments, out: &out)
         appendSphereWireframe(center: top, radius: r, color: color, segments: segments, out: &out)
 
-        // Connect with 4 vertical lines around the hull (approx).
-        let p1 = bot + SIMD3<Float>( r, 0, 0)
-        let p2 = top + SIMD3<Float>( r, 0, 0)
-        let p3 = bot + SIMD3<Float>(-r, 0, 0)
-        let p4 = top + SIMD3<Float>(-r, 0, 0)
-        let p5 = bot + SIMD3<Float>(0,  r, 0)
-        let p6 = top + SIMD3<Float>(0,  r, 0)
-        let p7 = bot + SIMD3<Float>(0, -r, 0)
-        let p8 = top + SIMD3<Float>(0, -r, 0)
+        // Connect with 4 lines around the hull (choose an orthonormal basis around axis).
+        let fallback = abs(axis.z) < 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(1, 0, 0)
+        let u = simd_normalize(simd_cross(fallback, axis))
+        let v = simd_normalize(simd_cross(axis, u))
+
+        let p1 = bot + u * r
+        let p2 = top + u * r
+        let p3 = bot - u * r
+        let p4 = top - u * r
+        let p5 = bot + v * r
+        let p6 = top + v * r
+        let p7 = bot - v * r
+        let p8 = top - v * r
 
         out.append(RenderLineVertex(positionWorld: p1, color: color))
         out.append(RenderLineVertex(positionWorld: p2, color: color))
