@@ -50,6 +50,13 @@ struct RenderItem: Equatable {
 final class Renderer {
     // MARK: - Types
 
+    /// Maximum number of joints supported by the skinning palette (planned).
+    ///
+    /// Note:
+    /// - Current active `.glb` asset (`fbx-nier`) uses 198 joints and `JOINTS_0` is U8 (componentType=5121),
+    ///   so 256 is a safe upper bound for the initial GPU skinning implementation.
+    private static let maxSkinJoints: Int = 256
+
     private struct VertexPCN {
         var position: SIMD3<Float>
         /// Base color / albedo (used by both unlit + lit).

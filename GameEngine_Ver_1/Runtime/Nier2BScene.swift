@@ -158,6 +158,12 @@ final class Nier2BScene {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
                                 modelMatrix: matrix_identity_float4x4)
 
+#if DEBUG
+        // Debug-only GLB validation: verify the current character mesh contains skinning data (skins/joints/IBMs + JOINTS_0/WEIGHTS_0).
+        // This helps confirm whether the XPBD ragdoll + skinned-mesh binding plan is feasible with the current asset export.
+        GltfAssetValidator.logGlbSummaryOnce(resourceName: "fbx-nier", maxJointsSupported: 256)
+#endif
+
         var w = World()
         let cam = w.createEntity()
         w.cameras.active = cam

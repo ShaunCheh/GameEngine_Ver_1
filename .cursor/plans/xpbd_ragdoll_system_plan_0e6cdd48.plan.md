@@ -70,7 +70,7 @@ flowchart TD
 - **0.3 Renderer：增加 skinned mesh 渲染路径（最小）**
   - 修改 [GameEngine_Ver_1/Rendering/Renderer.swift](/Users/shaun/Library/Mobile%20Documents/com~apple~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/Rendering/Renderer.swift)：
     - 为 `.glb` 增加“skinned variant”缓存与顶点布局（新增 `VertexSkinned`）。
-    - 新增 uniform：`jointMatrices[]`（上限比如 128），每帧从 CPU 上传。
+    - 新增 uniform：`jointMatrices[]`（上限建议 **256**），每帧从 CPU 上传（当前 `fbx-nier` joints=198，需 ≥198；且 `JOINTS_0` 是 U8）。
     - 新增/改 `.metal` shader：对 pos/normal 做 4-bone skinning（线性混合）。
   - 修改 `RenderItem`（在 [GameEngine_Ver_1/Rendering/Renderer.swift](/Users/shaun/Library/Mobile%20Documents/com~apple~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/Rendering/Renderer.swift) 里定义）：增加可选 `skinning` payload（meshName + jointMatrices 指针/数组）。
   - **验收**：不引入布娃娃之前，先用“静态 rest pose jointMatrices”渲染，确认 skinning 通路正确。
