@@ -154,6 +154,11 @@ final class Nier2BScene {
         simd_float4x4.translation(objectPosition) * simd_float4x4.rotation(objectOrientation)
     }
 
+#if DEBUG
+    // Debug-only: collision proxy boxes (nodes named `COL_*`) loaded from the character GLB.
+    private var collisionProxyBoxesModel: [GltfCollisionProxyLoader.BoxProxy] = []
+#endif
+
     init() {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
                                 modelMatrix: matrix_identity_float4x4)
@@ -162,6 +167,9 @@ final class Nier2BScene {
         // Debug-only GLB validation: verify the current character mesh contains skinning data (skins/joints/IBMs + JOINTS_0/WEIGHTS_0).
         // This helps confirm whether the XPBD ragdoll + skinned-mesh binding plan is feasible with the current asset export.
         GltfAssetValidator.logGlbSummaryOnce(resourceName: "fbx-nier", maxJointsSupported: 256)
+
+        // Debug-only: load collision proxy boxes authored in Blender (e.g. `COL_foot`).
+        collisionProxyBoxesModel = GltfCollisionProxyLoader.loadBoxProxiesFromGlb(resourceName: "fbx-nier", namePrefix: "COL_")
 #endif
 
         var w = World()
@@ -438,6 +446,11 @@ final class Nier2BScene {
 
         WorldLightingSystem.step(world: &world)
         DebugDrawSystem.step(world: &world)
+
+#if DEBUG
+        appendCollisionProxyDebugDraw()
+#endif
+
         PhysicsDebugDrawSystem.step(world: &world)
         updateViewMatrix()
 
@@ -445,6 +458,44 @@ final class Nier2BScene {
         debugLogCameraIfNeeded(now: now)
 #endif
     }
+
+#if DEBUG
+    private func appendCollisionProxyDebugDraw() {
+        guard !collisionProxyBoxesModel.isEmpty else { return }
+        let color = SIMD3<Float>(0.95, 0.45, 0.05) // orange
+        var verts: [RenderLineVertex] = []
+        verts.reserveCapacity(collisionProxyBoxesModel.count * 24)
+
+        for b in collisionProxyBoxesModel {
+            let c = b.cornersModel
+            if c.count != 8 { continue }
+
+            // Transform corners from MODEL -> WORLD using the character's model matrix.
+            var w: [SIMD3<Float>] = []
+            w.reserveCapacity(8)
+            for p in c {
+                let v = objectModelMatrix * SIMD4<Float>(p.x, p.y, p.z, 1)
+                w.append(SIMD3<Float>(v.x, v.y, v.z))
+            }
+
+            // Indices: 0..3 bottom loop, 4..7 top loop (same ordering as loader).
+            func addEdge(_ i0: Int, _ i1: Int) {
+                verts.append(RenderLineVertex(positionWorld: w[i0], color: color))
+                verts.append(RenderLineVertex(positionWorld: w[i1], color: color))
+            }
+            // bottom
+            addEdge(0, 1); addEdge(1, 2); addEdge(2, 3); addEdge(3, 0)
+            // top
+            addEdge(4, 5); addEdge(5, 6); addEdge(6, 7); addEdge(7, 4)
+            // verticals
+            addEdge(0, 4); addEdge(1, 5); addEdge(2, 6); addEdge(3, 7)
+        }
+
+        if !verts.isEmpty {
+            world.debugDraw.lineBatches.append(RenderLineBatch(vertices: verts, depthMode: .depthTest))
+        }
+    }
+#endif
 
     // MARK: - Phase 5: controller ↔ ragdoll switching
 
