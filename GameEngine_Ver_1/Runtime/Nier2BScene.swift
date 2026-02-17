@@ -151,6 +151,10 @@ final class Nier2BScene {
         let lightingEntity = w.createEntity()
         w.lighting.ambients[lightingEntity] = AmbientComponent(intensity: 0.12)
 
+        // Stage D: world XY grid is a debug-draw component (Renderer no longer owns grid generation).
+        let gridEntity = w.createEntity()
+        w.debugDraw.grids[gridEntity] = GridComponent()
+
         self.world = w
         self.cameraEntity = cam
 
@@ -317,6 +321,7 @@ final class Nier2BScene {
 #endif
 
         WorldLightingSystem.step(world: &world)
+        DebugDrawSystem.step(world: &world)
         updateViewMatrix()
 
 #if DEBUG
@@ -882,6 +887,10 @@ final class Nier2BScene {
                        // For STL/OBJ this will do nothing.
                        debugDrawSkeleton: true)
         ]
+    }
+
+    var renderDebugLineBatches: [RenderLineBatch] {
+        world.debugDraw.lineBatches
     }
 }
 

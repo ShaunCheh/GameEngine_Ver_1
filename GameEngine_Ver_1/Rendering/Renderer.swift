@@ -82,9 +82,11 @@ final class Renderer {
     private let pipelineLit: MTLRenderPipelineState
     private let depthStateMesh: MTLDepthStencilState
     private let depthStateLines: MTLDepthStencilState
-    /// World grid depth state: depth test enabled, no depth writes.
-    /// This ensures the grid is occluded by the mesh where appropriate.
+    /// Debug line depth state: depth test enabled, no depth writes.
+    /// This ensures debug lines are occluded by the mesh where appropriate.
     private let depthStateGrid: MTLDepthStencilState
+    /// Debug overlay depth state: always draw on top, no depth writes.
+    private let depthStateOverlayLines: MTLDepthStencilState
 
     private struct MeshGPU {
         let vertexBuffer: MTLBuffer
@@ -137,8 +139,10 @@ final class Renderer {
         self.depthStateMesh = Self.makeDepthState(device: device)
         // Lines should not write depth; otherwise they can block other lines at the same depth.
         self.depthStateLines = Self.makeDepthState(device: device, compare: .lessEqual, writeEnabled: false)
-        // Grid: keep depth testing, but do not write depth.
+        // Debug lines: keep depth testing, but do not write depth.
         self.depthStateGrid = Self.makeDepthState(device: device, compare: .lessEqual, writeEnabled: false)
+        // Debug overlay: always pass depth test, no depth writes.
+        self.depthStateOverlayLines = Self.makeDepthState(device: device, compare: .always, writeEnabled: false)
         self.pipelineUnlit = Self.makePipeline(
             device: device,
             view: mtkView,
@@ -289,7 +293,19 @@ final class Renderer {
         return skel
     }
 
-    func drawFrame(camera: RenderCamera, lighting: RenderLightingRig, items: [RenderItem]) {
+    func drawFrame(frame: RenderFrame) {
+        drawFrame(camera: frame.camera,
+                  lighting: frame.lighting,
+                  items: frame.items,
+                  debugLineBatches: frame.debugLineBatches)
+    }
+
+    func drawFrame(
+        camera: RenderCamera,
+        lighting: RenderLightingRig,
+        items: [RenderItem],
+        debugLineBatches: [RenderLineBatch] = []
+    ) {
         guard let v = view else {
 #if DEBUG
             if renderDebugLogRemaining > 0 {
@@ -354,8 +370,6 @@ final class Renderer {
 
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
-
-        let gridLineVertices = Self.makeWorldXYGridLineVertices()
 
         // Lighting: Scene rig -> VIEW-space GPU buffer. (Only needed for lit items.)
         let needsLighting = items.contains(where: { $0.shading == .litLambert })
@@ -452,34 +466,35 @@ final class Renderer {
                 }
             }
 
-            // 2) World XY grid (unlit lines, world-space)
+            // 2) Debug line batches (unlit lines, world-space)
             //
-            // Draw AFTER triangles with depth testing enabled so the mesh occludes the grid.
-            do {
+            // Draw AFTER triangles with depth testing enabled so the mesh occludes the lines where appropriate.
+            if !debugLineBatches.isEmpty {
                 enc.setRenderPipelineState(pipelineUnlit)
-                enc.setDepthStencilState(depthStateGrid)
                 var u = Uniforms(mvp: mvpWorld)
                 enc.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-                let vc = bindDynamicLineVertices(gridLineVertices, encoder: enc, at: 0)
-                if vc > 0 {
-                    enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
-#if DEBUG
-                    if renderDebugLogRemaining > 0 {
-                        renderDebugLogRemaining -= 1
-                        // Also log the projected origin to confirm it is on-screen.
-                        let clip = simd_mul(mvpWorld, SIMD4<Float>(0, 0, 0, 1))
-                        let invW = (abs(clip.w) > 1e-12) ? (1.0 / clip.w) : 0
-                        let ndc = SIMD3<Float>(clip.x * invW, clip.y * invW, clip.z * invW)
-                        print("[Renderer] grid depthTest: vertexCount=\(vc) originNDC=\(ndc)")
+
+                let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
+
+                for batch in debugLineBatches {
+                    switch batch.depthMode {
+                    case .depthTest:
+                        enc.setDepthStencilState(depthStateGrid)
+                    case .overlay:
+                        enc.setDepthStencilState(depthStateOverlayLines)
                     }
-#endif
-                } else {
-#if DEBUG
-                    if renderDebugLogRemaining > 0 {
-                        renderDebugLogRemaining -= 1
-                        print("[Renderer] grid skipped: vertexCount=0")
+
+                    // Convert renderer-facing vertices into the engine's streamed line vertex format.
+                    var lineVerts: [VertexPCN] = []
+                    lineVerts.reserveCapacity(batch.vertices.count)
+                    for vtx in batch.vertices {
+                        lineVerts.append(VertexPCN(position: vtx.positionWorld, color: vtx.color, normal: n))
                     }
-#endif
+
+                    let vc = bindDynamicLineVertices(lineVerts, encoder: enc, at: 0)
+                    if vc > 0 {
+                        enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
+                    }
                 }
             }
 
@@ -809,44 +824,6 @@ final class Renderer {
         addLetterX(at: SIMD3<Float>(axisLen + labelOffset, 0, 0), color: xColor)
         addLetterY(at: SIMD3<Float>(0, axisLen + labelOffset, 0), color: yColor)
         addLetterZ(at: SIMD3<Float>(0, 0, axisLen + labelOffset), color: zColor)
-
-        return out
-    }
-
-    private static func makeWorldXYGridLineVertices(
-        halfExtent: Float = 10,
-        spacing: Float = 1,
-        majorEvery: Int = 5
-    ) -> [VertexPCN] {
-        guard halfExtent > 0, spacing > 0 else { return [] }
-
-        let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
-        // Debug grid colors (unlit). User requested pure black.
-        let minor = SIMD3<Float>(0, 0, 0)
-        let major = SIMD3<Float>(0, 0, 0)
-
-        let steps = Int((halfExtent / spacing).rounded(.down))
-        let lineCount = (steps * 2 + 1) * 2
-
-        var out: [VertexPCN] = []
-        out.reserveCapacity(lineCount * 2)
-
-        @inline(__always)
-        func addLine(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>) {
-            out.append(VertexPCN(position: a, color: c, normal: n))
-            out.append(VertexPCN(position: b, color: c, normal: n))
-        }
-
-        for i in (-steps)...steps {
-            let v = Float(i) * spacing
-            let isMajor = (majorEvery > 0) && (i % majorEvery == 0)
-            let c = isMajor ? major : minor
-
-            // Lines parallel to X axis (vary Y).
-            addLine(SIMD3<Float>(-halfExtent, v, 0), SIMD3<Float>(halfExtent, v, 0), c)
-            // Lines parallel to Y axis (vary X).
-            addLine(SIMD3<Float>(v, -halfExtent, 0), SIMD3<Float>(v, halfExtent, 0), c)
-        }
 
         return out
     }

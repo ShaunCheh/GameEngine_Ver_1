@@ -101,9 +101,11 @@ final class EngineRuntime {
         presentation.enqueuePointerCapture(captureMode)
         presentation.flushControlCommands() // apply immediately in the same frame
 
-        renderer.drawFrame(camera: demoScene.renderCamera,
-                           lighting: demoScene.renderLighting,
-                           items: demoScene.renderItems)
+        let frame = RenderFrame(camera: demoScene.renderCamera,
+                                lighting: demoScene.renderLighting,
+                                items: demoScene.renderItems,
+                                debugLineBatches: demoScene.renderDebugLineBatches)
+        renderer.drawFrame(frame: frame)
     }
 
     func onFocusLost() {

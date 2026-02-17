@@ -69,6 +69,10 @@ final class CubeDemoScene {
         let lightingEntity = w.createEntity()
         w.lighting.ambients[lightingEntity] = AmbientComponent(intensity: 0.12)
 
+        // Stage D: world XY grid is a debug-draw component (Renderer no longer owns grid generation).
+        let gridEntity = w.createEntity()
+        w.debugDraw.grids[gridEntity] = GridComponent()
+
         self.world = w
         self.cubeEntity = cube
         self.cameraEntity = camera
@@ -88,6 +92,7 @@ final class CubeDemoScene {
         )
 
         WorldLightingSystem.step(world: &world)
+        DebugDrawSystem.step(world: &world)
         updateViewMatrix()
     }
 
@@ -108,5 +113,9 @@ final class CubeDemoScene {
 
     var renderItems: [RenderItem] {
         RenderGatherSystem.gatherRenderItems(from: world)
+    }
+
+    var renderDebugLineBatches: [RenderLineBatch] {
+        world.debugDraw.lineBatches
     }
 }

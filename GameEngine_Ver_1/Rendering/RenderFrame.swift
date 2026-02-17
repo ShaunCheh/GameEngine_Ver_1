@@ -8,11 +8,19 @@ struct RenderFrame: Equatable {
     var camera: RenderCamera
     var lighting: RenderLightingRig
     var items: [RenderItem]
+    /// Optional debug-draw line batches (WORLD space).
+    var debugLineBatches: [RenderLineBatch]
 
-    init(camera: RenderCamera, lighting: RenderLightingRig, items: [RenderItem]) {
+    init(
+        camera: RenderCamera,
+        lighting: RenderLightingRig,
+        items: [RenderItem],
+        debugLineBatches: [RenderLineBatch] = []
+    ) {
         self.camera = camera
         self.lighting = lighting
         self.items = items
+        self.debugLineBatches = debugLineBatches
     }
 }
 
