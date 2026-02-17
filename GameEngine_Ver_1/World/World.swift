@@ -1,0 +1,99 @@
+import simd
+
+/// Stable entity identifier for ECS-lite.
+struct EntityId: Hashable, Equatable, Codable, CustomStringConvertible {
+    let raw: Int
+
+    var description: String { "EntityId(\(raw))" }
+}
+
+/// World transform (TRS) stored as components.
+///
+/// Convention:
+/// - `matrix` is column-major and intended for `RenderItem.modelMatrix`.
+/// - Composition order is \(T * R * S\) so vertices are scaled, then rotated, then translated.
+struct Transform: Equatable {
+    var position: SIMD3<Float>
+    var rotation: simd_quatf
+    var scale: SIMD3<Float>
+
+    init(
+        position: SIMD3<Float> = .zero,
+        rotation: simd_quatf = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1)),
+        scale: SIMD3<Float> = SIMD3<Float>(1, 1, 1)
+    ) {
+        self.position = position
+        self.rotation = simd_normalize(rotation)
+        self.scale = scale
+    }
+
+    static let identity = Transform()
+
+    var matrix: simd_float4x4 {
+        simd_float4x4.translation(position)
+        * simd_float4x4.rotation(rotation)
+        * simd_float4x4.scale(scale)
+    }
+}
+
+extension simd_float4x4 {
+    /// Scale matrix (column-major).
+    static func scale(_ s: SIMD3<Float>) -> simd_float4x4 {
+        var m = matrix_identity_float4x4
+        m.columns.0.x = s.x
+        m.columns.1.y = s.y
+        m.columns.2.z = s.z
+        return m
+    }
+}
+
+/// Render component for ECS-lite.
+///
+/// Mirrors the current `RenderItem` fields so `RenderGatherSystem` can bridge World -> Renderer.
+struct RenderableComponent: Equatable {
+    var mesh: RenderMeshResource
+    var shading: MeshShadingMode
+    var debugDrawAxes: Bool
+    var debugDrawSkeleton: Bool
+
+    init(
+        mesh: RenderMeshResource,
+        shading: MeshShadingMode,
+        debugDrawAxes: Bool = false,
+        debugDrawSkeleton: Bool = false
+    ) {
+        self.mesh = mesh
+        self.shading = shading
+        self.debugDrawAxes = debugDrawAxes
+        self.debugDrawSkeleton = debugDrawSkeleton
+    }
+}
+
+/// Minimal ECS-lite world.
+///
+/// Design goals:
+/// - Keep it tiny and explicit (no archetype/sparse-set complexity yet).
+/// - Stable entity ordering (creation order) for deterministic rendering.
+struct World {
+    private var nextEntityRaw: Int = 1
+    private(set) var entities: [EntityId] = []
+
+    var transforms: [EntityId: Transform] = [:]
+    var renderables: [EntityId: RenderableComponent] = [:]
+
+    mutating func createEntity() -> EntityId {
+        let id = EntityId(raw: nextEntityRaw)
+        nextEntityRaw += 1
+        entities.append(id)
+        return id
+    }
+
+    mutating func destroyEntity(_ id: EntityId) {
+        transforms[id] = nil
+        renderables[id] = nil
+        if let idx = entities.firstIndex(of: id) {
+            entities.remove(at: idx)
+        }
+    }
+}
+

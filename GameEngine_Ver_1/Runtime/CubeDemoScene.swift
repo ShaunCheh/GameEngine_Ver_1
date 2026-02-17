@@ -14,6 +14,11 @@ final class CubeDemoScene {
 
     private(set) var frameState: FrameState
 
+    // MARK: - World (Stage A: ECS-lite)
+
+    private var world: World
+    private let cubeEntity: EntityId
+
     // MARK: - Orbit camera state
 
     private let camera = OrbitCamera(target: SIMD3<Float>(0, 0, 0), distance: 3.0)
@@ -43,6 +48,17 @@ final class CubeDemoScene {
     init() {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
                                 modelMatrix: matrix_identity_float4x4)
+        var w = World()
+        let cube = w.createEntity()
+        w.transforms[cube] = .identity
+        w.renderables[cube] = RenderableComponent(
+            mesh: .obj(name: "cube"),
+            shading: .unlitVertexColor,
+            debugDrawAxes: true,
+            debugDrawSkeleton: false
+        )
+        self.world = w
+        self.cubeEntity = cube
         updateViewMatrix()
     }
 
@@ -262,6 +278,8 @@ final class CubeDemoScene {
     private func updateViewMatrix() {
         frameState.viewMatrix = camera.viewMatrix
         frameState.modelMatrix = matrix_identity_float4x4
+        // Keep the demo cube transform explicit in the world (static for now).
+        world.transforms[cubeEntity] = .identity
     }
 
     var renderCamera: RenderCamera {
@@ -273,13 +291,6 @@ final class CubeDemoScene {
     }
 
     var renderItems: [RenderItem] {
-        [
-            RenderItem(
-                mesh: .obj(name: "cube"),
-                shading: .unlitVertexColor,
-                modelMatrix: frameState.modelMatrix,
-                debugDrawAxes: true
-            )
-        ]
+        RenderGatherSystem.gatherRenderItems(from: world)
     }
 }
