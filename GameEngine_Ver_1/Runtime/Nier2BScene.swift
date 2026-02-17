@@ -155,6 +155,30 @@ final class Nier2BScene {
         let gridEntity = w.createEntity()
         w.debugDraw.grids[gridEntity] = GridComponent()
 
+        // Phase 1 (physics systemization): declare static colliders as World data.
+        // - Keep the existing solver (`PhysicsWorld`) unchanged for now.
+        // - We will rebuild `PhysicsWorld.staticColliders` from these entities deterministically.
+        do {
+            let ground = w.createEntity()
+            w.physics.staticColliders[ground] = StaticColliderComponent(.groundZ0)
+
+            // Small box obstacle near origin (block strafing/forward movement).
+            let box1 = w.createEntity()
+            w.physics.staticColliders[box1] = StaticColliderComponent(.aabb(.init(
+                min: SIMD3<Float>(0.8, -0.2, 0.0),
+                max: SIMD3<Float>(1.4, 0.6, 1.0)
+            )))
+
+            // Another box to the left.
+            let box2 = w.createEntity()
+            w.physics.staticColliders[box2] = StaticColliderComponent(.aabb(.init(
+                min: SIMD3<Float>(-1.8, 1.0, 0.0),
+                max: SIMD3<Float>(-1.0, 1.8, 1.0)
+            )))
+
+            WorldPhysicsSystem.step(world: &w)
+        }
+
         self.world = w
         self.cameraEntity = cam
 
@@ -179,16 +203,8 @@ final class Nier2BScene {
         thirdCharacterBody.position.z = max(thirdCharacterBody.radius, thirdCharacterBody.position.z)
         thirdCharacterBody.velocity = .zero
 
-        // Static colliders for validation: ground + a couple of AABBs.
-        thirdPhysicsWorld.staticColliders = [
-            .groundZ0,
-            // Small box obstacle near origin (block strafing/forward movement).
-            .aabb(.init(min: SIMD3<Float>(0.8, -0.2, 0.0),
-                        max: SIMD3<Float>(1.4, 0.6, 1.0))),
-            // Another box to the left.
-            .aabb(.init(min: SIMD3<Float>(-1.8, 1.0, 0.0),
-                        max: SIMD3<Float>(-1.0, 1.8, 1.0))),
-        ]
+        // Static colliders for validation: derive from World data (Phase 1).
+        thirdPhysicsWorld.staticColliders = world.physics.staticCollidersOrdered
         updateViewMatrix()
     }
 

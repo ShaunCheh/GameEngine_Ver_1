@@ -83,6 +83,7 @@ struct World {
     var cameras: CameraStore = .init()
     var lighting: LightingStore = .init()
     var debugDraw: DebugDrawStore = .init()
+    var physics: PhysicsStore = .init()
 
     mutating func createEntity() -> EntityId {
         let id = EntityId(raw: nextEntityRaw)
