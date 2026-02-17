@@ -24,6 +24,12 @@ struct SphereBodyComponent: Equatable {
     }
 }
 
+/// Minimal physics events (Phase 5).
+struct PhysicsGroundedEvent: Equatable {
+    var entity: EntityId
+    var isGrounded: Bool
+}
+
 /// Physics component storage + system outputs.
 struct PhysicsStore {
     // Components
@@ -39,5 +45,9 @@ struct PhysicsStore {
     var simAccumulator: Float = 0
     var simFixedDt: Float = 1.0 / 120.0
     var simMaxSteps: Int = 32
+
+    // Phase 5: events
+    var groundedPrev: [EntityId: Bool] = [:]
+    var groundedEvents: [PhysicsGroundedEvent] = []
 }
 

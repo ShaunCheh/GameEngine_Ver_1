@@ -28,6 +28,9 @@ enum WorldPhysicsSystem {
     static func stepDynamicSphereBodies(world: inout World, dt: Float) {
         if dt <= 0 { return }
 
+        // Phase 5: clear per-step events.
+        world.physics.groundedEvents.removeAll(keepingCapacity: true)
+
         // Use the World's solver as the single source of truth to avoid overlapping `inout` accesses.
         // (Passing both `&world` and `&world.physics.solver` into the same call violates Swift's exclusivity rules.)
         var physicsWorld = world.physics.solver
@@ -43,6 +46,8 @@ enum WorldPhysicsSystem {
         for id in world.entities {
             guard var comp = world.physics.sphereBodies[id] else { continue }
 
+            let prevGrounded = world.physics.groundedPrev[id] ?? comp.body.isGrounded
+
             physicsWorld.step(body: &comp.body, dt: dt)
 
             // Write back component.
@@ -52,6 +57,12 @@ enum WorldPhysicsSystem {
             var t = world.transforms[id] ?? .identity
             t.position = comp.body.position
             world.transforms[id] = t
+
+            // Phase 5: emit grounded state transitions.
+            if comp.body.isGrounded != prevGrounded {
+                world.physics.groundedEvents.append(.init(entity: id, isGrounded: comp.body.isGrounded))
+            }
+            world.physics.groundedPrev[id] = comp.body.isGrounded
         }
 
         // Write back solver state.

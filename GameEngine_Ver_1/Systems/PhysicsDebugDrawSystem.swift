@@ -8,6 +8,15 @@ enum PhysicsDebugDrawSystem {
     struct Config: Equatable {
         var enabled: Bool = true
         var aabbColor: SIMD3<Float> = SIMD3<Float>(0.85, 0.25, 0.25)
+        var dynamicSphereEnabled: Bool = true
+        var sphereColorGrounded: SIMD3<Float> = SIMD3<Float>(0.2, 0.85, 0.2)
+        var sphereColorAir: SIMD3<Float> = SIMD3<Float>(0.9, 0.75, 0.2)
+        var velocityEnabled: Bool = true
+        var velocityColor: SIMD3<Float> = SIMD3<Float>(0.2, 0.6, 1.0)
+        /// World units per (unit velocity) for drawing vectors.
+        var velocityScale: Float = 0.15
+        /// Segments per great-circle when drawing sphere wireframes.
+        var sphereSegments: Int = 24
         var depthMode: RenderLineDepthMode = .depthTest
     }
 
@@ -15,8 +24,11 @@ enum PhysicsDebugDrawSystem {
         guard config.enabled else { return }
 
         var verts: [RenderLineVertex] = []
-        // 12 edges * 2 vertices per edge per AABB (upper bound).
-        verts.reserveCapacity(world.physics.staticColliders.count * 24)
+        // Reserve roughly:
+        // - AABB: 12 edges * 2 verts
+        // - Sphere: 3 circles * segments * 2 verts
+        verts.reserveCapacity(world.physics.staticColliders.count * 24
+                              + world.physics.sphereBodies.count * max(0, config.sphereSegments) * 6)
 
         for id in world.entities {
             guard let sc = world.physics.staticColliders[id]?.collider else { continue }
@@ -26,6 +38,25 @@ enum PhysicsDebugDrawSystem {
                 continue
             case .aabb(let aabb):
                 appendAABBWireframe(aabb: aabb, color: config.aabbColor, out: &verts)
+            }
+        }
+
+        if config.dynamicSphereEnabled {
+            for id in world.entities {
+                guard let sb = world.physics.sphereBodies[id]?.body else { continue }
+                let c = sb.isGrounded ? config.sphereColorGrounded : config.sphereColorAir
+                appendSphereWireframe(center: sb.position,
+                                      radius: sb.radius,
+                                      color: c,
+                                      segments: config.sphereSegments,
+                                      out: &verts)
+
+                if config.velocityEnabled {
+                    let v = sb.velocity
+                    let end = sb.position + v * config.velocityScale
+                    verts.append(RenderLineVertex(positionWorld: sb.position, color: config.velocityColor))
+                    verts.append(RenderLineVertex(positionWorld: end, color: config.velocityColor))
+                }
             }
         }
 
@@ -75,6 +106,34 @@ enum PhysicsDebugDrawSystem {
         addLine(p100, p101)
         addLine(p110, p111)
         addLine(p010, p011)
+    }
+
+    private static func appendSphereWireframe(
+        center: SIMD3<Float>,
+        radius: Float,
+        color: SIMD3<Float>,
+        segments: Int,
+        out: inout [RenderLineVertex]
+    ) {
+        let n = max(6, segments)
+        let r = max(0, radius)
+        if r <= 0 { return }
+
+        func addCircle(axisA: SIMD3<Float>, axisB: SIMD3<Float>) {
+            var prev = center + axisA * r
+            for i in 1...n {
+                let t = Float(i) / Float(n) * (2 * .pi)
+                let p = center + (cos(t) * axisA + sin(t) * axisB) * r
+                out.append(RenderLineVertex(positionWorld: prev, color: color))
+                out.append(RenderLineVertex(positionWorld: p, color: color))
+                prev = p
+            }
+        }
+
+        // 3 great circles: XY, XZ, YZ
+        addCircle(axisA: SIMD3<Float>(1, 0, 0), axisB: SIMD3<Float>(0, 1, 0))
+        addCircle(axisA: SIMD3<Float>(1, 0, 0), axisB: SIMD3<Float>(0, 0, 1))
+        addCircle(axisA: SIMD3<Float>(0, 1, 0), axisB: SIMD3<Float>(0, 0, 1))
     }
 }
 

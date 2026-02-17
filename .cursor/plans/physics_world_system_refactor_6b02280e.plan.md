@@ -16,7 +16,7 @@ todos:
     status: completed
   - id: phase5-queries-events
     content: Add optional physics queries/events and richer debug draw for gameplay (limbs contacts etc.).
-    status: pending
+    status: completed
 isProject: false
 ---
 
