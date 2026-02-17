@@ -237,40 +237,7 @@ final class Nier2BScene {
             w.transforms[capsule] = Transform(position: SIMD3<Float>(0.0, 0.0, 2.2))
         }
 
-        // Phase 4: build a separate ragdoll-driven skinned mesh for validation (side-by-side with the controller character).
-        do {
-            // More constraints -> more iterations for stability.
-            w.physics.xpbdJointIterations = 24
-
-            let origin = SIMD3<Float>(0.0, 2.2, 1.1)
-            let ragdollOwner = w.createEntity()
-            w.transforms[ragdollOwner] = Transform(position: origin)
-            w.renderables[ragdollOwner] = RenderableComponent(
-                mesh: .glb(name: "fbx-nier"),
-                shading: objectShading,
-                skinningMode: .restPose, // will be overridden by `RagdollPoseSystem` jointMatrices when available
-                debugDrawAxes: false,
-                debugDrawSkeleton: true
-            )
-
-            _ = RagdollBuildSystem.buildFromGlbSkeleton(
-                world: &w,
-                owner: ragdollOwner,
-                glbResourceName: "fbx-nier",
-                originWorld: origin,
-                modelScale: 1.0,
-                config: .init(
-                    maxBodies: 198,
-                    minBoneLength: 0.02,
-                    radiusScale: 0.18,
-                    minRadius: 0.03,
-                    maxRadius: 0.10,
-                    pinRoots: true,
-                    freezeBodies: true,
-                    jointCompliance: 0
-                )
-            )
-        }
+        // Phase 5 will toggle ragdoll on the character entity (no always-on side rig here).
 
         self.world = w
         self.cameraEntity = cam
@@ -414,6 +381,32 @@ final class Nier2BScene {
             }
             print("[CameraMode] \(cameraMode)")
         }
+
+        // Toggle ragdoll on the CHARACTER entity: press 'R' (keyCode=15).
+        // - When enabled: disable controller + build ragdoll bodies aligned to current character pose.
+        // - When disabled: destroy ragdoll bodies + return to controller-driven rest pose skinning.
+        let toggleRagdollKeyCode = 15
+        if input.pressedKeys.contains(toggleRagdollKeyCode), !prevKeys.contains(toggleRagdollKeyCode) {
+            if isCharacterRagdollEnabled {
+                exitCharacterRagdoll()
+                print("[Ragdoll] state=animated")
+            } else {
+                enterCharacterRagdoll()
+                print("[Ragdoll] state=ragdoll")
+            }
+        }
+
+        // Toggle ragdoll gravity: press 'G' (keyCode=5 on typical macOS hardware key codes).
+        // Only meaningful when ragdoll is enabled.
+        let toggleRagdollGravityKeyCode = 5
+        if input.pressedKeys.contains(toggleRagdollGravityKeyCode), !prevKeys.contains(toggleRagdollGravityKeyCode) {
+            if isCharacterRagdollEnabled {
+                let g = world.physics.xpbdGravity
+                let isZero = simd_length_squared(g) < 1e-8
+                world.physics.xpbdGravity = isZero ? SIMD3<Float>(0, 0, -9.8) : .zero
+                print("[Ragdoll] gravity=\(world.physics.xpbdGravity)")
+            }
+        }
 #endif
 
         CameraControllerSystem.step(
@@ -451,6 +444,84 @@ final class Nier2BScene {
 #if DEBUG
         debugLogCameraIfNeeded(now: now)
 #endif
+    }
+
+    // MARK: - Phase 5: controller ↔ ragdoll switching
+
+    private var isCharacterRagdollEnabled: Bool {
+        world.ragdolls.ragdolls[characterEntity]?.state == .ragdoll
+    }
+
+    private func destroyRagdoll(owner: EntityId) {
+        guard let rag = world.ragdolls.ragdolls[owner] else { return }
+        // Remove constraints first, then bodies.
+        for e in rag.constraintEntities { world.destroyEntity(e) }
+        for e in rag.bodyEntities { world.destroyEntity(e) }
+        world.ragdolls.ragdolls[owner] = nil
+        world.ragdolls.jointMatricesModel[owner] = nil
+    }
+
+    private func enterCharacterRagdoll() {
+        // Disable third-person controller.
+        if var c = world.physics.thirdPersonControllers[characterEntity] {
+            c.enabled = false
+            world.physics.thirdPersonControllers[characterEntity] = c
+        }
+        // Freeze character sphere motion.
+        if var sb = world.physics.sphereBodies[characterEntity] {
+            sb.body.velocity = .zero
+            world.physics.sphereBodies[characterEntity] = sb
+        }
+
+        // Ensure no stale ragdoll exists.
+        destroyRagdoll(owner: characterEntity)
+
+        // Keep the rig in its initial pose by default (no gravity), but keep bodies dynamic so we can later enable physics.
+        world.physics.xpbdGravity = .zero
+        world.physics.xpbdJointIterations = 24
+
+        let origin = objectPosition
+        let basis = objectOrientation
+
+        _ = RagdollBuildSystem.buildFromGlbSkeleton(
+            world: &world,
+            owner: characterEntity,
+            glbResourceName: "fbx-nier",
+            originWorld: origin,
+            basisRotationWorld: basis,
+            modelScale: 1.0,
+            config: .init(
+                maxBodies: 198,
+                minBoneLength: 0.02,
+                radiusScale: 0.18,
+                minRadius: 0.03,
+                maxRadius: 0.10,
+                pinRoots: true,
+                freezeBodies: false,
+                jointCompliance: 0
+            )
+        )
+        // Mark state as ragdoll (builder defaults to ragdoll, but be explicit).
+        if var rc = world.ragdolls.ragdolls[characterEntity] {
+            rc.state = .ragdoll
+            world.ragdolls.ragdolls[characterEntity] = rc
+        }
+    }
+
+    private func exitCharacterRagdoll() {
+        // Destroy ragdoll bodies/constraints and stop driving joint matrices.
+        destroyRagdoll(owner: characterEntity)
+
+        // Restore default XPBD gravity for other prototypes/usages.
+        world.physics.xpbdGravity = SIMD3<Float>(0, 0, -9.8)
+
+        // Re-enable controller.
+        if var c = world.physics.thirdPersonControllers[characterEntity] {
+            c.enabled = true
+            world.physics.thirdPersonControllers[characterEntity] = c
+        }
+        // Ensure mesh returns to rest pose skinning (RenderGather uses jointMatrices presence to override).
+        // (No extra work needed here besides removing jointMatricesModel.)
     }
 
 #if DEBUG
@@ -581,6 +652,13 @@ final class Nier2BScene {
         let dy = Float(input.pointerDeltaPx.y) // y down-positive
         if dx != 0 || dy != 0 {
             thirdRig.applyMouseLook(dxPx: dx, dyPx: dy)
+        }
+
+        // Phase 5: when ragdoll is active, freeze gameplay movement and only keep the camera rig updated.
+        if isCharacterRagdollEnabled {
+            let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
+            thirdRig.step(pivot: pivot, dt: dt, worldUp: worldUp)
+            return
         }
 
         // Phase 4: gameplay input (WASD + jump edge) is computed in a system using World-stored history.

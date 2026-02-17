@@ -32,6 +32,7 @@ enum RagdollBuildSystem {
         owner: EntityId,
         glbResourceName: String,
         originWorld: SIMD3<Float>,
+        basisRotationWorld: simd_quatf = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1)),
         modelScale: Float = 1.0,
         config: BuildConfig = .init()
     ) -> RagdollComponent? {
@@ -46,7 +47,7 @@ enum RagdollBuildSystem {
         var jointPosW: [SIMD3<Float>] = []
         jointPosW.reserveCapacity(jointCount)
         for p in skel.jointPositionsModel {
-            jointPosW.append(originWorld + p * modelScale)
+            jointPosW.append(originWorld + basisRotationWorld.act(p * modelScale))
         }
 
         // Build children adjacency in joint space.
@@ -114,7 +115,7 @@ enum RagdollBuildSystem {
             let rootBody = PhysicsCapsuleBody(
                 position: p,
                 velocity: .zero,
-                rotation: simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1)),
+                rotation: basisRotationWorld,
                 angularVelocity: .zero,
                 radius: config.maxRadius,
                 halfHeight: 0.05,

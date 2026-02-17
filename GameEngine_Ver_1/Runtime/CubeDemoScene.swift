@@ -94,6 +94,7 @@ final class CubeDemoScene {
                 owner: owner,
                 glbResourceName: "fbx-nier",
                 originWorld: origin,
+                basisRotationWorld: simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1)),
                 modelScale: 1.0,
                 config: .init(
                     // A: raise maxBodies close to the asset's joint count (fbx-nier joints=198).
