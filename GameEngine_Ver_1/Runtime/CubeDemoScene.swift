@@ -74,22 +74,36 @@ final class CubeDemoScene {
             w.physics.staticColliders[ground] = StaticColliderComponent(.groundZ0)
         }
 
-        // Phase 3 (ragdoll builder): build a capsule+joint rig from the GLB skeleton.
+        // More constraints -> more iterations for stability.
+        w.physics.xpbdJointIterations = 24
+
+        // Phase 4 (ragdoll drives skin): render the GLB skinned mesh and drive its joint palette from the ragdoll.
         do {
+            let origin = SIMD3<Float>(0.0, 0.0, 1.1)
             let owner = w.createEntity()
+            w.transforms[owner] = Transform(position: origin)
+            w.renderables[owner] = RenderableComponent(
+                mesh: .glb(name: "fbx-nier"),
+                shading: .litLambert,
+                skinningMode: .restPose, // will be overridden by `RagdollPoseSystem` jointMatrices when available
+                debugDrawAxes: false,
+                debugDrawSkeleton: true
+            )
             _ = RagdollBuildSystem.buildFromGlbSkeleton(
                 world: &w,
                 owner: owner,
                 glbResourceName: "fbx-nier",
-                originWorld: SIMD3<Float>(0.0, 0.0, 1.1),
+                originWorld: origin,
                 modelScale: 1.0,
                 config: .init(
-                    maxBodies: 64,
-                    minBoneLength: 0.05,
+                    // A: raise maxBodies close to the asset's joint count (fbx-nier joints=198).
+                    maxBodies: 198,
+                    minBoneLength: 0.02,
                     radiusScale: 0.18,
                     minRadius: 0.03,
                     maxRadius: 0.10,
                     pinRoots: true,
+                    freezeBodies: true,
                     jointCompliance: 0
                 )
             )
@@ -114,6 +128,7 @@ final class CubeDemoScene {
 
         WorldLightingSystem.step(world: &world)
         WorldXPBDPhysicsSystem.step(world: &world, dt: 1.0 / 60.0)
+        RagdollPoseSystem.step(world: &world)
         DebugDrawSystem.step(world: &world)
         var cfg = PhysicsDebugDrawSystem.Config()
         cfg.sphereSegments = 12 // reduce line count for dense ragdolls

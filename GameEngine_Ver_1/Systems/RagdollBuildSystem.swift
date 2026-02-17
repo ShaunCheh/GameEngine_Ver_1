@@ -18,6 +18,9 @@ enum RagdollBuildSystem {
         var maxRadius: Float = 0.10
         /// If true, root joints are pinned (invMass=0) for stable debug viewing.
         var pinRoots: Bool = true
+        /// If true, all ragdoll bodies are built as kinematic (no gravity / no physics motion).
+        /// This keeps the rig in its initial pose for debugging and skinning validation.
+        var freezeBodies: Bool = false
         /// Compliance for joints (0 = rigid).
         var jointCompliance: Float = 0
     }
@@ -105,8 +108,9 @@ enum RagdollBuildSystem {
         // Root bodies: small capsules at the root joint position.
         for r in roots {
             let p = jointPosW[r]
-            let invMass: Float = config.pinRoots ? 0.0 : 1.0
-            let invInertia: Float = config.pinRoots ? 0.0 : 1.0
+            let rootPinned = config.pinRoots || config.freezeBodies
+            let invMass: Float = rootPinned ? 0.0 : 1.0
+            let invInertia: Float = rootPinned ? 0.0 : 1.0
             let rootBody = PhysicsCapsuleBody(
                 position: p,
                 velocity: .zero,
@@ -144,6 +148,8 @@ enum RagdollBuildSystem {
                 let hh = max(0.01, (len * 0.5) - r)
 
                 let rot = quatFromTo(from: SIMD3<Float>(0, 0, 1), to: dir)
+                let invMass: Float = config.freezeBodies ? 0.0 : 1.0
+                let invInertia: Float = config.freezeBodies ? 0.0 : 1.0
                 let body = PhysicsCapsuleBody(
                     position: center,
                     velocity: .zero,
@@ -151,8 +157,8 @@ enum RagdollBuildSystem {
                     angularVelocity: .zero,
                     radius: r,
                     halfHeight: hh,
-                    invMass: 1.0,
-                    invInertia: 1.0
+                    invMass: invMass,
+                    invInertia: invInertia
                 )
                 let childBodyEntity = makeBodyEntity(body: body)
                 jointToBody[childJoint] = childBodyEntity

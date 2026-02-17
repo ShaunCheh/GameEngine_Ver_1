@@ -48,9 +48,11 @@ enum WorldXPBDPhysicsSystem {
             b.rotation = integrateOrientation(b.rotation, omega: b.angularVelocity, dt: dt)
 
             // Solve contacts by positional projection.
-            solveStaticContacts(body: &b, colliders: world.physics.staticCollidersOrdered.isEmpty
-                                ? buildStaticCollidersOrdered(world: world)
-                                : world.physics.staticCollidersOrdered)
+            if b.invMass > 0 {
+                solveStaticContacts(body: &b, colliders: world.physics.staticCollidersOrdered.isEmpty
+                                    ? buildStaticCollidersOrdered(world: world)
+                                    : world.physics.staticCollidersOrdered)
+            }
 
             // Update velocity from position delta (post-projection).
             b.velocity = (b.position - prevPos) / dt

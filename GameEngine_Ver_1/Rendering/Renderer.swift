@@ -32,11 +32,15 @@ enum RenderSkinningMode: Equatable {
 /// Notes:
 /// - Scene owns the draw list (what to render + per-item transforms).
 /// - Renderer owns the mesh cache (how to load GPU buffers for a given `RenderMeshResource`).
-struct RenderItem: Equatable {
+struct RenderItem {
     var mesh: RenderMeshResource
     var shading: MeshShadingMode
     var modelMatrix: simd_float4x4
     var skinningMode: RenderSkinningMode
+    /// Optional explicit skinning palette (MODEL space): `jointMatrix[j] = jointGlobalModel[j] * inverseBind[j]`.
+    ///
+    /// Phase 4: used when ragdoll drives the skinned mesh.
+    var jointMatricesModel: [simd_float4x4]?
     /// Draw debug XYZ axes + billboard labels at the item's local origin.
     var debugDrawAxes: Bool
     /// Draw debug skeleton lines (parent joint -> child joint), if available for this mesh.
@@ -47,6 +51,7 @@ struct RenderItem: Equatable {
         shading: MeshShadingMode,
         modelMatrix: simd_float4x4,
         skinningMode: RenderSkinningMode = .none,
+        jointMatricesModel: [simd_float4x4]? = nil,
         debugDrawAxes: Bool = false,
         debugDrawSkeleton: Bool = false
     ) {
@@ -54,6 +59,7 @@ struct RenderItem: Equatable {
         self.shading = shading
         self.modelMatrix = modelMatrix
         self.skinningMode = skinningMode
+        self.jointMatricesModel = jointMatricesModel
         self.debugDrawAxes = debugDrawAxes
         self.debugDrawSkeleton = debugDrawSkeleton
     }
@@ -597,11 +603,18 @@ final class Renderer {
                 let viewModel = camera.viewMatrix * item.modelMatrix
                 let mvp = proj * viewModel
 
+                let skinMats: [simd_float4x4]? = {
+                    if let explicit = item.jointMatricesModel { return explicit }
+                    if item.skinningMode == .restPose { return getOrLoadRestPoseJointMatrices(item.mesh) }
+                    return nil
+                }()
+
                 let isSkinned: Bool = {
-                    guard item.skinningMode != .none else { return false }
+                    guard skinMats != nil else { return false }
                     if case .glb = item.mesh { return true }
                     return false
                 }()
+
                 let mesh = isSkinned ? getOrLoadSkinnedMesh(item.mesh) : getOrLoadMesh(item.mesh)
 
                 // 1.1) Main mesh (triangles)
@@ -612,8 +625,7 @@ final class Renderer {
                     var uniforms = Uniforms(mvp: mvp)
                     enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
                     if isSkinned {
-                        let mats = getOrLoadRestPoseJointMatrices(item.mesh)
-                        bindDynamicJointMatrices(mats, encoder: enc, at: 3)
+                        bindDynamicJointMatrices(skinMats ?? [matrix_identity_float4x4], encoder: enc, at: 3)
                     }
                     enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
                     enc.drawIndexedPrimitives(
@@ -639,8 +651,7 @@ final class Renderer {
                     enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
                     enc.setFragmentBuffer(lightingUniformsBuffer, offset: 0, index: 2)
                     if isSkinned {
-                        let mats = getOrLoadRestPoseJointMatrices(item.mesh)
-                        bindDynamicJointMatrices(mats, encoder: enc, at: 3)
+                        bindDynamicJointMatrices(skinMats ?? [matrix_identity_float4x4], encoder: enc, at: 3)
                     }
                     enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
                     enc.drawIndexedPrimitives(

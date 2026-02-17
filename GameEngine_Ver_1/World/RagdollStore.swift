@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 /// Ragdoll state for an entity (typically a character).
 enum RagdollState: Equatable {
@@ -46,5 +47,14 @@ struct RagdollComponent: Equatable {
 /// Storage for ragdoll components in the World.
 struct RagdollStore {
     var ragdolls: [EntityId: RagdollComponent] = [:]
+
+    // Phase 4 (ragdoll drives skin): per-owner computed joint matrices (MODEL space).
+    //
+    // Renderer consumes `jointMatrix[j] = jointGlobalModel[j] * inverseBind[j]`.
+    var jointMatricesModel: [EntityId: [simd_float4x4]] = [:]
+
+    // Caches to avoid re-parsing GLB each frame.
+    var cachedSkeletonLines: [String: GltfSkeletonLoader.SkeletonLines] = [:]
+    var cachedSkinningData: [String: GltfSkinningLoader.SkinningData] = [:]
 }
 

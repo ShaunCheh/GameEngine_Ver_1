@@ -237,6 +237,41 @@ final class Nier2BScene {
             w.transforms[capsule] = Transform(position: SIMD3<Float>(0.0, 0.0, 2.2))
         }
 
+        // Phase 4: build a separate ragdoll-driven skinned mesh for validation (side-by-side with the controller character).
+        do {
+            // More constraints -> more iterations for stability.
+            w.physics.xpbdJointIterations = 24
+
+            let origin = SIMD3<Float>(0.0, 2.2, 1.1)
+            let ragdollOwner = w.createEntity()
+            w.transforms[ragdollOwner] = Transform(position: origin)
+            w.renderables[ragdollOwner] = RenderableComponent(
+                mesh: .glb(name: "fbx-nier"),
+                shading: objectShading,
+                skinningMode: .restPose, // will be overridden by `RagdollPoseSystem` jointMatrices when available
+                debugDrawAxes: false,
+                debugDrawSkeleton: true
+            )
+
+            _ = RagdollBuildSystem.buildFromGlbSkeleton(
+                world: &w,
+                owner: ragdollOwner,
+                glbResourceName: "fbx-nier",
+                originWorld: origin,
+                modelScale: 1.0,
+                config: .init(
+                    maxBodies: 198,
+                    minBoneLength: 0.02,
+                    radiusScale: 0.18,
+                    minRadius: 0.03,
+                    maxRadius: 0.10,
+                    pinRoots: true,
+                    freezeBodies: true,
+                    jointCompliance: 0
+                )
+            )
+        }
+
         self.world = w
         self.cameraEntity = cam
         self.characterEntity = character
@@ -405,6 +440,8 @@ final class Nier2BScene {
 
         // Phase 1 (XPBD rigid bodies): step capsule bodies regardless of camera mode.
         WorldXPBDPhysicsSystem.step(world: &world, dt: dt)
+        // Phase 4: compute ragdoll-driven joint palettes for skinned meshes.
+        RagdollPoseSystem.step(world: &world)
 
         WorldLightingSystem.step(world: &world)
         DebugDrawSystem.step(world: &world)

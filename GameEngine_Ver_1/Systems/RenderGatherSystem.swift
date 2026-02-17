@@ -12,12 +12,14 @@ enum RenderGatherSystem {
         for id in world.entities {
             guard let r = world.renderables[id] else { continue }
             let t = world.transforms[id] ?? .identity
+            let jointMats = world.ragdolls.jointMatricesModel[id]
 
             out.append(RenderItem(
                 mesh: r.mesh,
                 shading: r.shading,
                 modelMatrix: t.matrix,
                 skinningMode: r.skinningMode,
+                jointMatricesModel: jointMats,
                 debugDrawAxes: r.debugDrawAxes,
                 debugDrawSkeleton: r.debugDrawSkeleton
             ))
