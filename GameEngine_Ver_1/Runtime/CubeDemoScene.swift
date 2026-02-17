@@ -39,8 +39,6 @@ final class CubeDemoScene {
         set { world.cameras.lenses[cameraEntity] = newValue }
     }
 
-    private let lighting = RenderLightingRig.headlightPoint()
-
     // MARK: - Consume-once guard
 
     private var lastConsumedInputSerial: UInt64 = 0
@@ -65,6 +63,11 @@ final class CubeDemoScene {
         w.cameras.lenses[camera] = PerspectiveLens()
         w.cameras.orbitRigs[camera] = OrbitCameraRig(target: SIMD3<Float>(0, 0, 0), distance: 3.0)
         w.cameras.orbitInput[camera] = OrbitCameraInputState()
+        w.cameras.headlights[camera] = HeadlightComponent.point()
+
+        // Stage C: lighting components live in World (ambient + optional light entities).
+        let lightingEntity = w.createEntity()
+        w.lighting.ambients[lightingEntity] = AmbientComponent(intensity: 0.12)
 
         self.world = w
         self.cubeEntity = cube
@@ -84,6 +87,7 @@ final class CubeDemoScene {
             orbitConfig: orbitConfig
         )
 
+        WorldLightingSystem.step(world: &world)
         updateViewMatrix()
     }
 
@@ -99,7 +103,7 @@ final class CubeDemoScene {
     }
 
     var renderLighting: RenderLightingRig {
-        lighting
+        world.lighting.renderRig
     }
 
     var renderItems: [RenderItem] {

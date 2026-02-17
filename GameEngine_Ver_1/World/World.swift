@@ -81,6 +81,7 @@ struct World {
     var transforms: [EntityId: Transform] = [:]
     var renderables: [EntityId: RenderableComponent] = [:]
     var cameras: CameraStore = .init()
+    var lighting: LightingStore = .init()
 
     mutating func createEntity() -> EntityId {
         let id = EntityId(raw: nextEntityRaw)

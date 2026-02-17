@@ -16,8 +16,6 @@ final class Nier2BScene {
     private var world: World
     private let cameraEntity: EntityId
 
-    private let lighting = RenderLightingRig.headlightPoint()
-
     private let orbitConfig = OrbitCameraControllerConfig()
 
     private var cameraMode: CameraMode {
@@ -147,6 +145,11 @@ final class Nier2BScene {
         w.cameras.orbitInput[cam] = OrbitCameraInputState()
         w.cameras.flyCameras[cam] = FlyCamera()
         w.cameras.thirdPersonRigs[cam] = ThirdPersonCameraRig()
+        w.cameras.headlights[cam] = HeadlightComponent.point()
+
+        // Stage C: world lighting components (ambient + optional light entities).
+        let lightingEntity = w.createEntity()
+        w.lighting.ambients[lightingEntity] = AmbientComponent(intensity: 0.12)
 
         self.world = w
         self.cameraEntity = cam
@@ -313,6 +316,7 @@ final class Nier2BScene {
         prevPressedKeys = input.pressedKeys
 #endif
 
+        WorldLightingSystem.step(world: &world)
         updateViewMatrix()
 
 #if DEBUG
@@ -859,7 +863,7 @@ final class Nier2BScene {
     }
 
     var renderLighting: RenderLightingRig {
-        lighting
+        world.lighting.renderRig
     }
 
     /// Engine hint: whether we want FPS-style pointer capture (lock cursor to center).
