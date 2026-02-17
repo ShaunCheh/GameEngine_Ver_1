@@ -13,7 +13,7 @@ todos:
     status: completed
   - id: phase4-controller-system
     content: Implement `ThirdPersonControllerSystem` + input edge handling store; remove scene-local physics fields from `Nier2BScene`.
-    status: pending
+    status: completed
   - id: phase5-queries-events
     content: Add optional physics queries/events and richer debug draw for gameplay (limbs contacts etc.).
     status: pending

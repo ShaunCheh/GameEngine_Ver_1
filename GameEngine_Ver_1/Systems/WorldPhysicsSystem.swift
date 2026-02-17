@@ -25,8 +25,12 @@ enum WorldPhysicsSystem {
     /// Notes:
     /// - This keeps the existing solver (`PhysicsWorld.step`) unchanged.
     /// - Callers typically run this in a fixed-step loop (e.g. 120 Hz) for stable feel.
-    static func stepDynamicSphereBodies(world: inout World, physicsWorld: inout PhysicsWorld, dt: Float) {
+    static func stepDynamicSphereBodies(world: inout World, dt: Float) {
         if dt <= 0 { return }
+
+        // Use the World's solver as the single source of truth to avoid overlapping `inout` accesses.
+        // (Passing both `&world` and `&world.physics.solver` into the same call violates Swift's exclusivity rules.)
+        var physicsWorld = world.physics.solver
 
         // Ensure the solver has the latest static colliders.
         if world.physics.staticCollidersOrdered.isEmpty, !world.physics.staticColliders.isEmpty {
@@ -49,6 +53,9 @@ enum WorldPhysicsSystem {
             t.position = comp.body.position
             world.transforms[id] = t
         }
+
+        // Write back solver state.
+        world.physics.solver = physicsWorld
     }
 }
 

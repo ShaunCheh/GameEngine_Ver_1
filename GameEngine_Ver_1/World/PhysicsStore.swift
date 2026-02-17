@@ -29,8 +29,15 @@ struct PhysicsStore {
     // Components
     var staticColliders: [EntityId: StaticColliderComponent] = [:]
     var sphereBodies: [EntityId: SphereBodyComponent] = [:]
+    var thirdPersonControllers: [EntityId: ThirdPersonControllerComponent] = [:]
 
     // System output: stable ordered list of static colliders (world.entities order).
     var staticCollidersOrdered: [PhysicsStaticCollider] = []
+
+    // Phase 4: simulation runtime state (moved out of `Nier2BScene`).
+    var solver: PhysicsWorld = .init()
+    var simAccumulator: Float = 0
+    var simFixedDt: Float = 1.0 / 120.0
+    var simMaxSteps: Int = 32
 }
 

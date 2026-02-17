@@ -59,11 +59,9 @@ final class Nier2BScene {
     // Legacy: CharacterMotor (kept for reference / future removal).
     private var motor = CharacterMotor()
 
-    // Scheme 3 (physics): dynamic character body + physics world + controller.
-    private var thirdPhysicsWorld = PhysicsWorld()
-    private var thirdController = ThirdPersonCharacterController()
-    private var thirdSimAccumulator: Float = 0
-    private let thirdSimFixedDt: Float = 1.0 / 120.0
+    // Scheme 3 (physics): dynamic character body + controller live in World (Phase 4).
+    // - Fixed-step accumulator + solver live in `world.physics`.
+    // - Controller component lives in `world.physics.thirdPersonControllers[characterEntity]`.
 
     private enum ThirdFacingMode: String, Equatable {
         /// Scheme A: model faces the move direction (input first, else velocity).
@@ -218,6 +216,7 @@ final class Nier2BScene {
                 debugDrawAxes: true,
                 debugDrawSkeleton: true
             )
+            w.physics.thirdPersonControllers[character] = ThirdPersonControllerComponent()
         }
 
         self.world = w
@@ -240,7 +239,7 @@ final class Nier2BScene {
         thirdRig.eyeVelocity = .zero
 
         // Static colliders for validation: derive from World data (Phase 1).
-        thirdPhysicsWorld.staticColliders = world.physics.staticCollidersOrdered
+        world.physics.solver.staticColliders = world.physics.staticCollidersOrdered
         updateViewMatrix()
     }
 
@@ -324,7 +323,8 @@ final class Nier2BScene {
                 // Orbit -> ThirdPerson (sync rig from current orbit eye)
                 cameraMode = .thirdPerson
                 motor.reset(to: objectPosition, zeroVelocity: true)
-                thirdSimAccumulator = 0
+                world.physics.simAccumulator = 0
+                ThirdPersonControllerSystem.syncPrevPressedKeys(world: &world, entity: characterEntity, pressedKeys: input.pressedKeys)
                 let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
                 thirdRig.syncFromCurrentView(eye: camera.eye, pivot: pivot, worldUp: worldUp)
 
@@ -343,7 +343,8 @@ final class Nier2BScene {
                 // Fly -> ThirdPerson (sync rig from current fly eye)
                 cameraMode = .thirdPerson
                 motor.reset(to: objectPosition, zeroVelocity: true)
-                thirdSimAccumulator = 0
+                world.physics.simAccumulator = 0
+                ThirdPersonControllerSystem.syncPrevPressedKeys(world: &world, entity: characterEntity, pressedKeys: input.pressedKeys)
                 let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
                 thirdRig.syncFromCurrentView(eye: flyCamera.position, pivot: pivot, worldUp: worldUp)
 
@@ -524,25 +525,10 @@ final class Nier2BScene {
             thirdRig.applyMouseLook(dxPx: dx, dyPx: dy)
         }
 
-        // WASD: entity movement (on world XY plane) relative to the camera look direction.
-        var moveInput = SIMD2<Float>(0, 0)
-#if os(macOS)
-        // macOS hardware key codes (typical): A=0, S=1, D=2, W=13
-        let kA = 0, kS = 1, kD = 2, kW = 13
-        if input.pressedKeys.contains(kD) { moveInput.x += 1 }
-        if input.pressedKeys.contains(kA) { moveInput.x -= 1 }
-        if input.pressedKeys.contains(kW) { moveInput.y += 1 }
-        if input.pressedKeys.contains(kS) { moveInput.y -= 1 }
-#endif
-
-#if os(macOS)
-        // Space (jump): keyCode=49 on typical macOS hardware key codes.
-        let kSpace = 49
-        // Edge-trigger: jump only once per key press.
-        let jumpPressedEdge = input.pressedKeys.contains(kSpace) && !prevPressedKeys.contains(kSpace)
-#else
-        let jumpPressedEdge = false
-#endif
+        // Phase 4: gameplay input (WASD + jump edge) is computed in a system using World-stored history.
+        let intent = ThirdPersonControllerSystem.computeIntent(world: &world, input: input, entity: characterEntity)
+        let moveInput = intent.moveInput
+        let jumpPressedEdge = intent.jumpPressedEdge
 
 #if DEBUG
         // Diagnose: strafing changes facing (A/D only).
@@ -551,11 +537,12 @@ final class Nier2BScene {
 #endif
 
         // Fixed-step simulation (stable feel).
-        thirdSimAccumulator += dt
-        let maxSteps = 32
+        world.physics.simAccumulator += dt
+        let fixedDt = world.physics.simFixedDt
+        let maxSteps = world.physics.simMaxSteps
         var steps = 0
         var jumpPending = jumpPressedEdge
-        while thirdSimAccumulator >= thirdSimFixedDt, steps < maxSteps {
+        while world.physics.simAccumulator >= fixedDt, steps < maxSteps {
             // Movement basis (Do #1 fix):
             // Use the camera yaw angle to derive a stable heading on world XY, instead of using (pivot-eye)
             // which is affected by spring/lag and can drift during strafing.
@@ -579,19 +566,19 @@ final class Nier2BScene {
             }
 
             // Controller -> body velocity (horizontal) + jump impulse.
-            if var sb = world.physics.sphereBodies[characterEntity] {
-                thirdController.step(body: &sb.body,
-                                     moveInput: moveInput,
-                                     basisRightXY: headingRightXY,
-                                     basisForwardXY: headingForwardXY,
-                                     jumpPressedEdge: jumpPending,
-                                     dt: thirdSimFixedDt)
-                world.physics.sphereBodies[characterEntity] = sb
-            }
+            ThirdPersonControllerSystem.step(
+                world: &world,
+                entity: characterEntity,
+                moveInput: moveInput,
+                basisRightXY: headingRightXY,
+                basisForwardXY: headingForwardXY,
+                jumpPressedEdge: jumpPending,
+                dt: fixedDt
+            )
             jumpPending = false
 
             // Physics integration + collisions (Phase 3): World sphere bodies -> solver -> write back transforms.
-            WorldPhysicsSystem.stepDynamicSphereBodies(world: &world, physicsWorld: &thirdPhysicsWorld, dt: thirdSimFixedDt)
+            WorldPhysicsSystem.stepDynamicSphereBodies(world: &world, dt: fixedDt)
             let bodyAfter = world.physics.sphereBodies[characterEntity]?.body
 
             // Facing (Scheme A): when moving, rotate the MODEL around worldUp so that its forward
@@ -639,7 +626,7 @@ final class Nier2BScene {
                     var deltaYaw = atan2(sinTerm, cosTerm)
 
                     // Clamp turn rate (smooth, framerate-independent because we are in fixed dt).
-                    let maxDelta = thirdFacingTurnRateRadPerSec * thirdSimFixedDt
+                    let maxDelta = thirdFacingTurnRateRadPerSec * fixedDt
                     if deltaYaw > maxDelta { deltaYaw = maxDelta }
                     if deltaYaw < -maxDelta { deltaYaw = -maxDelta }
 
@@ -688,15 +675,15 @@ final class Nier2BScene {
 
             // Update camera follow after moving the entity.
             let pivotAfterMove = thirdRig.pivot(for: bodyAfter?.position ?? objectPosition, worldUp: worldUp)
-            thirdRig.step(pivot: pivotAfterMove, dt: thirdSimFixedDt, worldUp: worldUp)
+            thirdRig.step(pivot: pivotAfterMove, dt: fixedDt, worldUp: worldUp)
 
-            thirdSimAccumulator -= thirdSimFixedDt
+            world.physics.simAccumulator -= fixedDt
             steps += 1
         }
 
         if steps == maxSteps {
             // Avoid spiral-of-death if dt is too large; drop remainder.
-            thirdSimAccumulator = 0
+            world.physics.simAccumulator = 0
         }
 
         // WorldPhysicsSystem already wrote position back to `world.transforms` (render reads `objectPosition` from World).
