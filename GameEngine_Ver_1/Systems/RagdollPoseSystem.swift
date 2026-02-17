@@ -51,15 +51,39 @@ enum RagdollPoseSystem {
             for j in 0..<jointCount {
                 guard let bodyEntity = rag.jointToBody[j] else { continue }
 
-                guard let jointWorld = jointWorldPose(world: world, jointIndex: j, jointParents: skel.jointParents, bodyEntity: bodyEntity) else {
-                    continue
+                guard let jointWorld = jointWorldPose(world: world, jointIndex: j, jointParents: skel.jointParents, bodyEntity: bodyEntity) else { continue }
+
+                // Convert ragdoll joint position into MODEL space.
+                let jointPosModel4 = invOwnerM * SIMD4<Float>(jointWorld.position.x, jointWorld.position.y, jointWorld.position.z, 1)
+                let jointPosModel = SIMD3<Float>(jointPosModel4.x, jointPosModel4.y, jointPosModel4.z)
+
+                // Reconstruct rest joint global rotation from restPose joint matrices:
+                // jointMatricesRestPose[j] = jointGlobalRest[j] * invBind[j]
+                // => jointGlobalRest[j] = jointMatricesRestPose[j] * inverse(invBind[j])
+                let restGlobal = skin.jointMatricesRestPose[j] * simd_inverse(invBind[j])
+                let restRot = rotationFromMatrix(restGlobal)
+
+                // Phase 4 fix (important):
+                // Using capsule rotation directly is usually in a different basis than the glTF joint's local axes,
+                // which can produce "random" twisting and severe mesh deformation.
+                //
+                // More stable mapping:
+                // - Use ragdoll for joint POSITION (model space).
+                // - For joint ROTATION, start from rest-pose rotation, then optionally align the bone direction.
+                var rot = restRot
+                if let aligned = alignedRotationModel(
+                    jointIndex: j,
+                    jointParents: skel.jointParents,
+                    jointPositionsRestModel: skel.jointPositionsModel,
+                    world: world,
+                    rag: rag,
+                    invOwnerM: invOwnerM,
+                    restRotGlobal: restRot
+                ) {
+                    rot = aligned
                 }
 
-                // jointGlobalModel = inv(ownerM) * jointGlobalWorld
-                let jointGlobalWorld = simd_float4x4.translation(jointWorld.position) * simd_float4x4.rotation(jointWorld.rotation)
-                let jointGlobalModel = invOwnerM * jointGlobalWorld
-
-                // jointMatrix = jointGlobalModel * inverseBind
+                let jointGlobalModel = simd_float4x4.translation(jointPosModel) * simd_float4x4.rotation(rot)
                 jointMatrices[j] = jointGlobalModel * invBind[j]
             }
 
@@ -96,5 +120,98 @@ enum RagdollPoseSystem {
         let jointPos = b.position + axis * halfLen
         return JointPose(position: jointPos, rotation: b.rotation)
     }
+}
+
+// MARK: - Helpers (Phase 4)
+
+private func rotationFromMatrix(_ m: simd_float4x4) -> simd_quatf {
+    // Extract upper-left 3x3. (Assumes no extreme shear; glTF joints typically use TRS.)
+    let r3 = simd_float3x3(columns: (
+        SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z),
+        SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z),
+        SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+    ))
+    return simd_normalize(simd_quatf(r3))
+}
+
+/// Align rest bone direction to ragdoll bone direction, applied on top of rest global rotation.
+///
+/// - Returns: aligned global rotation in MODEL space, or nil to keep rest rotation.
+private func alignedRotationModel(
+    jointIndex j: Int,
+    jointParents: [Int],
+    jointPositionsRestModel restPos: [SIMD3<Float>],
+    world: World,
+    rag: RagdollComponent,
+    invOwnerM: simd_float4x4,
+    restRotGlobal: simd_quatf
+) -> simd_quatf? {
+    let p = jointParents[j]
+    guard p >= 0, p < jointParents.count else { return nil }
+    guard j < restPos.count, p < restPos.count else { return nil }
+
+    // Rest bone direction (MODEL space): parent -> joint.
+    let dRest = restPos[j] - restPos[p]
+    let lenRest2 = simd_length_squared(dRest)
+    if lenRest2 < 1e-10 { return nil }
+    let dirRest = dRest / sqrt(lenRest2)
+
+    // Ragdoll bone direction (MODEL space): parent -> joint (use computed ragdoll joint positions).
+    guard let parentBody = rag.jointToBody[p],
+          let jointBody = rag.jointToBody[j]
+    else { return nil }
+
+    // Compute joint positions in WORLD, then convert to MODEL.
+    guard let parentWorld = jointWorldPosOnly(world: world, jointIndex: p, jointParents: jointParents, bodyEntity: parentBody),
+          let jointWorld = jointWorldPosOnly(world: world, jointIndex: j, jointParents: jointParents, bodyEntity: jointBody)
+    else { return nil }
+
+    let parentModel4 = invOwnerM * SIMD4<Float>(parentWorld.x, parentWorld.y, parentWorld.z, 1)
+    let jointModel4 = invOwnerM * SIMD4<Float>(jointWorld.x, jointWorld.y, jointWorld.z, 1)
+    let parentModel = SIMD3<Float>(parentModel4.x, parentModel4.y, parentModel4.z)
+    let jointModel = SIMD3<Float>(jointModel4.x, jointModel4.y, jointModel4.z)
+
+    let dRag = jointModel - parentModel
+    let lenRag2 = simd_length_squared(dRag)
+    if lenRag2 < 1e-10 { return nil }
+    let dirRag = dRag / sqrt(lenRag2)
+
+    // Rotation that maps rest bone direction onto ragdoll bone direction (MODEL space).
+    let delta = quatFromTo(from: dirRest, to: dirRag)
+    return simd_normalize(delta * restRotGlobal)
+}
+
+private func jointWorldPosOnly(
+    world: World,
+    jointIndex: Int,
+    jointParents: [Int],
+    bodyEntity: EntityId
+) -> SIMD3<Float>? {
+    if jointIndex < 0 || jointIndex >= jointParents.count { return nil }
+    if jointParents[jointIndex] < 0 {
+        return (world.transforms[bodyEntity] ?? .identity).position
+    }
+    guard let b = world.physics.capsuleBodies[bodyEntity]?.body else { return nil }
+    let axis = b.axisWorld
+    let halfLen = b.halfHeight + b.radius
+    return b.position + axis * halfLen
+}
+
+/// Quaternion that rotates `from` onto `to` (both expected normalized).
+private func quatFromTo(from: SIMD3<Float>, to: SIMD3<Float>) -> simd_quatf {
+    let f = simd_normalize(from)
+    let t = simd_normalize(to)
+    let d = simd_dot(f, t)
+    if d > 0.9999 {
+        return simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
+    }
+    if d < -0.9999 {
+        // 180 degrees: pick any perpendicular axis.
+        let axis = simd_normalize(simd_cross(abs(f.z) < 0.9 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0), f))
+        return simd_quatf(angle: .pi, axis: axis)
+    }
+    let axis = simd_normalize(simd_cross(f, t))
+    let angle = acos(max(-1, min(1, d)))
+    return simd_normalize(simd_quatf(angle: angle, axis: axis))
 }
 
