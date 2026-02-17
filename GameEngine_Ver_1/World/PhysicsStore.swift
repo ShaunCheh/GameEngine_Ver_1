@@ -33,6 +33,35 @@ struct CapsuleBodyComponent: Equatable {
     }
 }
 
+/// Dynamic character body represented as a compound of author-provided OBB boxes (`COL_*` proxies).
+///
+/// Intended use:
+/// - Collision proxies are defined in the character's GLB as nodes/meshes with a name prefix (e.g. `COL_foot`).
+/// - The character root entity owns the motion state (position/rotation) in `world.transforms[entity]`.
+/// - This component stores velocity + grounded state + the proxy geometry (in MODEL space).
+struct CollisionProxyCharacterComponent: Equatable {
+    /// Proxies in MODEL space (before applying the character's `Transform.matrix`).
+    var proxiesModel: [GltfCollisionProxyLoader.BoxProxy]
+    /// Character linear velocity in WORLD space.
+    var velocity: SIMD3<Float>
+    /// Derived each step by collision solver.
+    var isGrounded: Bool
+    /// Number of solver iterations for collision projection.
+    var solverIterations: Int
+
+    init(
+        proxiesModel: [GltfCollisionProxyLoader.BoxProxy],
+        velocity: SIMD3<Float> = .zero,
+        isGrounded: Bool = false,
+        solverIterations: Int = 6
+    ) {
+        self.proxiesModel = proxiesModel
+        self.velocity = velocity
+        self.isGrounded = isGrounded
+        self.solverIterations = solverIterations
+    }
+}
+
 /// Minimal physics events (Phase 5).
 struct PhysicsGroundedEvent: Equatable {
     var entity: EntityId
@@ -45,6 +74,7 @@ struct PhysicsStore {
     var staticColliders: [EntityId: StaticColliderComponent] = [:]
     var sphereBodies: [EntityId: SphereBodyComponent] = [:]
     var capsuleBodies: [EntityId: CapsuleBodyComponent] = [:]
+    var collisionProxyCharacters: [EntityId: CollisionProxyCharacterComponent] = [:]
     var thirdPersonControllers: [EntityId: ThirdPersonControllerComponent] = [:]
 
     // System output: stable ordered list of static colliders (world.entities order).

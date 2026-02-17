@@ -105,6 +105,7 @@ struct World {
         physics.staticColliders[id] = nil
         physics.sphereBodies[id] = nil
         physics.capsuleBodies[id] = nil
+        physics.collisionProxyCharacters[id] = nil
         physics.thirdPersonControllers[id] = nil
         physics.groundedPrev[id] = nil
 

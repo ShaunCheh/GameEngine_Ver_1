@@ -82,6 +82,13 @@ final class Nier2BScene {
 
     // MARK: - Scene objects (minimal, Scheme 3)
 
+    private enum CharacterCollisionMode: Equatable {
+        case sphere
+        case colProxyCompoundOBB
+    }
+    /// Current character collision mode. For now default to COL proxy mode when proxies exist.
+    private var characterCollisionMode: CharacterCollisionMode = .sphere
+
     /// Authoritative object position is stored in World (`world.transforms[characterEntity]`).
     ///
     /// Keeping this as a computed property avoids duplication between render state and physics state.
@@ -93,10 +100,18 @@ final class Nier2BScene {
             world.transforms[characterEntity] = t
 
             // Keep the character body in sync when the object is "teleported" in orbit mode.
-            if var sb = world.physics.sphereBodies[characterEntity] {
-                sb.body.position = newValue
-                sb.body.velocity = .zero
-                world.physics.sphereBodies[characterEntity] = sb
+            switch characterCollisionMode {
+            case .sphere:
+                if var sb = world.physics.sphereBodies[characterEntity] {
+                    sb.body.position = newValue
+                    sb.body.velocity = .zero
+                    world.physics.sphereBodies[characterEntity] = sb
+                }
+            case .colProxyCompoundOBB:
+                if var cb = world.physics.collisionProxyCharacters[characterEntity] {
+                    cb.velocity = .zero
+                    world.physics.collisionProxyCharacters[characterEntity] = cb
+                }
             }
         }
     }
@@ -216,14 +231,32 @@ final class Nier2BScene {
             WorldPhysicsSystem.step(world: &w)
         }
 
-        // Phase 3: dynamic character body is World data (`SphereBodyComponent` + `Transform`).
+        // Character dynamic collision body:
+        // - Default: use `COL_*` proxies from GLB if present (compound OBB).
+        // - Fallback: legacy sphere body.
         let character = w.createEntity()
         do {
-            var body = PhysicsSphereBody(position: SIMD3<Float>(0, 0, 0), radius: 0.25)
-            body.position.z = max(body.radius, body.position.z) // keep above ground
-            body.velocity = .zero
-            w.physics.sphereBodies[character] = SphereBodyComponent(body)
-            w.transforms[character] = Transform(position: body.position)
+            let proxies = GltfCollisionProxyLoader.loadBoxProxiesFromGlb(resourceName: "fbx-nier", namePrefix: "COL_")
+            if !proxies.isEmpty {
+                // COL mode: root transform is the body pose; proxies are model-space boxes.
+                characterCollisionMode = .colProxyCompoundOBB
+                let startPos = SIMD3<Float>(0, 0, 0.5)
+                w.transforms[character] = Transform(position: startPos)
+                w.physics.collisionProxyCharacters[character] = CollisionProxyCharacterComponent(
+                    proxiesModel: proxies,
+                    velocity: .zero,
+                    isGrounded: false,
+                    solverIterations: 6
+                )
+            } else {
+                // Fallback: sphere.
+                characterCollisionMode = .sphere
+                var body = PhysicsSphereBody(position: SIMD3<Float>(0, 0, 0), radius: 0.25)
+                body.position.z = max(body.radius, body.position.z) // keep above ground
+                body.velocity = .zero
+                w.physics.sphereBodies[character] = SphereBodyComponent(body)
+                w.transforms[character] = Transform(position: body.position)
+            }
             w.renderables[character] = RenderableComponent(
                 mesh: objectMesh,
                 shading: objectShading,
@@ -357,14 +390,22 @@ final class Nier2BScene {
                 thirdRig.syncFromCurrentView(eye: camera.eye, pivot: pivot, worldUp: worldUp)
 
                 // Sync physics body from object.
-                if var sb = world.physics.sphereBodies[characterEntity] {
-                    sb.body.position = objectPosition
-                    sb.body.position.z = max(sb.body.radius, sb.body.position.z)
-                    sb.body.velocity = .zero
-                    world.physics.sphereBodies[characterEntity] = sb
-                    var t = world.transforms[characterEntity] ?? .identity
-                    t.position = sb.body.position
-                    world.transforms[characterEntity] = t
+                switch characterCollisionMode {
+                case .sphere:
+                    if var sb = world.physics.sphereBodies[characterEntity] {
+                        sb.body.position = objectPosition
+                        sb.body.position.z = max(sb.body.radius, sb.body.position.z)
+                        sb.body.velocity = .zero
+                        world.physics.sphereBodies[characterEntity] = sb
+                        var t = world.transforms[characterEntity] ?? .identity
+                        t.position = sb.body.position
+                        world.transforms[characterEntity] = t
+                    }
+                case .colProxyCompoundOBB:
+                    if var cb = world.physics.collisionProxyCharacters[characterEntity] {
+                        cb.velocity = .zero
+                        world.physics.collisionProxyCharacters[characterEntity] = cb
+                    }
                 }
 
             case .fly:
@@ -377,14 +418,22 @@ final class Nier2BScene {
                 thirdRig.syncFromCurrentView(eye: flyCamera.position, pivot: pivot, worldUp: worldUp)
 
                 // Sync physics body from object.
-                if var sb = world.physics.sphereBodies[characterEntity] {
-                    sb.body.position = objectPosition
-                    sb.body.position.z = max(sb.body.radius, sb.body.position.z)
-                    sb.body.velocity = .zero
-                    world.physics.sphereBodies[characterEntity] = sb
-                    var t = world.transforms[characterEntity] ?? .identity
-                    t.position = sb.body.position
-                    world.transforms[characterEntity] = t
+                switch characterCollisionMode {
+                case .sphere:
+                    if var sb = world.physics.sphereBodies[characterEntity] {
+                        sb.body.position = objectPosition
+                        sb.body.position.z = max(sb.body.radius, sb.body.position.z)
+                        sb.body.velocity = .zero
+                        world.physics.sphereBodies[characterEntity] = sb
+                        var t = world.transforms[characterEntity] ?? .identity
+                        t.position = sb.body.position
+                        world.transforms[characterEntity] = t
+                    }
+                case .colProxyCompoundOBB:
+                    if var cb = world.physics.collisionProxyCharacters[characterEntity] {
+                        cb.velocity = .zero
+                        world.physics.collisionProxyCharacters[characterEntity] = cb
+                    }
                 }
             }
             print("[CameraMode] \(cameraMode)")
@@ -461,12 +510,21 @@ final class Nier2BScene {
 
 #if DEBUG
     private func appendCollisionProxyDebugDraw() {
-        guard !collisionProxyBoxesModel.isEmpty else { return }
-        let color = SIMD3<Float>(0.95, 0.45, 0.05) // orange
-        var verts: [RenderLineVertex] = []
-        verts.reserveCapacity(collisionProxyBoxesModel.count * 24)
+        // Prefer the proxies currently used by the character collider mode (if any).
+        let proxies: [GltfCollisionProxyLoader.BoxProxy] = {
+            if let c = world.physics.collisionProxyCharacters[characterEntity] {
+                return c.proxiesModel
+            }
+            return collisionProxyBoxesModel
+        }()
+        guard !proxies.isEmpty else { return }
 
-        for b in collisionProxyBoxesModel {
+        // Orange = authored COL proxies (and also the active collision volume, since we use the same data).
+        let color = SIMD3<Float>(0.95, 0.45, 0.05)
+        var verts: [RenderLineVertex] = []
+        verts.reserveCapacity(proxies.count * 24)
+
+        for b in proxies {
             let c = b.cornersModel
             if c.count != 8 { continue }
 
@@ -752,21 +810,41 @@ final class Nier2BScene {
                 headingRightXY = SIMD3<Float>(1, 0, 0)
             }
 
-            // Controller -> body velocity (horizontal) + jump impulse.
-            ThirdPersonControllerSystem.step(
-                world: &world,
-                entity: characterEntity,
-                moveInput: moveInput,
-                basisRightXY: headingRightXY,
-                basisForwardXY: headingForwardXY,
-                jumpPressedEdge: jumpPending,
-                dt: fixedDt
-            )
-            jumpPending = false
+            // Controller + collision integration (character collider mode).
+            var velocityAfter = SIMD3<Float>(0, 0, 0)
+            switch characterCollisionMode {
+            case .sphere:
+                // Controller -> body velocity (horizontal) + jump impulse.
+                ThirdPersonControllerSystem.step(
+                    world: &world,
+                    entity: characterEntity,
+                    moveInput: moveInput,
+                    basisRightXY: headingRightXY,
+                    basisForwardXY: headingForwardXY,
+                    jumpPressedEdge: jumpPending,
+                    dt: fixedDt
+                )
+                jumpPending = false
 
-            // Physics integration + collisions (Phase 3): World sphere bodies -> solver -> write back transforms.
-            WorldPhysicsSystem.stepDynamicSphereBodies(world: &world, dt: fixedDt)
-            let bodyAfter = world.physics.sphereBodies[characterEntity]?.body
+                // Physics integration + collisions: World sphere bodies -> solver -> write back transforms.
+                WorldPhysicsSystem.stepDynamicSphereBodies(world: &world, dt: fixedDt)
+                velocityAfter = world.physics.sphereBodies[characterEntity]?.body.velocity ?? .zero
+
+            case .colProxyCompoundOBB:
+                ProxyCharacterControllerSystem.step(
+                    world: &world,
+                    entity: characterEntity,
+                    moveInput: moveInput,
+                    basisRightXY: headingRightXY,
+                    basisForwardXY: headingForwardXY,
+                    jumpPressedEdge: jumpPending,
+                    dt: fixedDt
+                )
+                jumpPending = false
+
+                CollisionProxyCharacterSystem.step(world: &world, entity: characterEntity, dt: fixedDt)
+                velocityAfter = world.physics.collisionProxyCharacters[characterEntity]?.velocity ?? .zero
+            }
 
             // Facing (Scheme A): when moving, rotate the MODEL around worldUp so that its forward
             // aligns with the move direction on the world XY plane (natural third-person look).
@@ -786,7 +864,7 @@ final class Nier2BScene {
                     if moveInput.x != 0 || moveInput.y != 0 {
                         desired = headingRightXY * moveInput.x + headingForwardXY * moveInput.y
                     } else {
-                        desired = bodyAfter?.velocity ?? .zero
+                        desired = velocityAfter
                     }
                 case .cameraProjected:
                     desired = headingForwardXY
@@ -861,7 +939,9 @@ final class Nier2BScene {
             }
 
             // Update camera follow after moving the entity.
-            let pivotAfterMove = thirdRig.pivot(for: bodyAfter?.position ?? objectPosition, worldUp: worldUp)
+            // Note: both collider modes write the authoritative position back to `world.transforms[characterEntity]`,
+            // so `objectPosition` is the correct pivot source.
+            let pivotAfterMove = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
             thirdRig.step(pivot: pivotAfterMove, dt: fixedDt, worldUp: worldUp)
 
             world.physics.simAccumulator -= fixedDt
