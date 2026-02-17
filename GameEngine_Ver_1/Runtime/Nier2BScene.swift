@@ -15,6 +15,7 @@ final class Nier2BScene {
 
     private var world: World
     private let cameraEntity: EntityId
+    private let characterEntity: EntityId
 
     private let orbitConfig = OrbitCameraControllerConfig()
 
@@ -60,7 +61,6 @@ final class Nier2BScene {
 
     // Scheme 3 (physics): dynamic character body + physics world + controller.
     private var thirdPhysicsWorld = PhysicsWorld()
-    private var thirdCharacterBody = PhysicsSphereBody(position: SIMD3<Float>(0, 0, 0), radius: 0.25)
     private var thirdController = ThirdPersonCharacterController()
     private var thirdSimAccumulator: Float = 0
     private let thirdSimFixedDt: Float = 1.0 / 120.0
@@ -84,8 +84,33 @@ final class Nier2BScene {
 
     // MARK: - Scene objects (minimal, Scheme 3)
 
-    private var objectPosition = SIMD3<Float>(0, 0, 0)
-    private var objectOrientation = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 1, 0))
+    /// Authoritative object position is stored in World (`world.transforms[characterEntity]`).
+    ///
+    /// Keeping this as a computed property avoids duplication between render state and physics state.
+    private var objectPosition: SIMD3<Float> {
+        get { world.transforms[characterEntity]?.position ?? .zero }
+        set {
+            var t = world.transforms[characterEntity] ?? .identity
+            t.position = newValue
+            world.transforms[characterEntity] = t
+
+            // Keep the character body in sync when the object is "teleported" in orbit mode.
+            if var sb = world.physics.sphereBodies[characterEntity] {
+                sb.body.position = newValue
+                sb.body.velocity = .zero
+                world.physics.sphereBodies[characterEntity] = sb
+            }
+        }
+    }
+    /// Authoritative object orientation is stored in World (`world.transforms[characterEntity]`).
+    private var objectOrientation: simd_quatf {
+        get { world.transforms[characterEntity]?.rotation ?? .init(angle: 0, axis: SIMD3<Float>(0, 0, 1)) }
+        set {
+            var t = world.transforms[characterEntity] ?? .identity
+            t.rotation = simd_normalize(newValue)
+            world.transforms[characterEntity] = t
+        }
+    }
     // private let objectMesh: RenderMeshResource = .stl(name: "nier_2b") // disabled (STL)
     private let objectMesh: RenderMeshResource = .glb(name: "fbx-nier")
     private let objectShading: MeshShadingMode = .litLambert
@@ -179,8 +204,25 @@ final class Nier2BScene {
             WorldPhysicsSystem.step(world: &w)
         }
 
+        // Phase 3: dynamic character body is World data (`SphereBodyComponent` + `Transform`).
+        let character = w.createEntity()
+        do {
+            var body = PhysicsSphereBody(position: SIMD3<Float>(0, 0, 0), radius: 0.25)
+            body.position.z = max(body.radius, body.position.z) // keep above ground
+            body.velocity = .zero
+            w.physics.sphereBodies[character] = SphereBodyComponent(body)
+            w.transforms[character] = Transform(position: body.position)
+            w.renderables[character] = RenderableComponent(
+                mesh: objectMesh,
+                shading: objectShading,
+                debugDrawAxes: true,
+                debugDrawSkeleton: true
+            )
+        }
+
         self.world = w
         self.cameraEntity = cam
+        self.characterEntity = character
 
         // Make the world XY grid visible by default.
         //
@@ -196,12 +238,6 @@ final class Nier2BScene {
         motor.reset(to: objectPosition, zeroVelocity: true)
         thirdRig.eye = camera.eye
         thirdRig.eyeVelocity = .zero
-
-        // Initialize physics (third-person only).
-        // - Keep the character sphere above ground.
-        thirdCharacterBody.position = objectPosition
-        thirdCharacterBody.position.z = max(thirdCharacterBody.radius, thirdCharacterBody.position.z)
-        thirdCharacterBody.velocity = .zero
 
         // Static colliders for validation: derive from World data (Phase 1).
         thirdPhysicsWorld.staticColliders = world.physics.staticCollidersOrdered
@@ -293,9 +329,15 @@ final class Nier2BScene {
                 thirdRig.syncFromCurrentView(eye: camera.eye, pivot: pivot, worldUp: worldUp)
 
                 // Sync physics body from object.
-                thirdCharacterBody.position = objectPosition
-                thirdCharacterBody.position.z = max(thirdCharacterBody.radius, thirdCharacterBody.position.z)
-                thirdCharacterBody.velocity = .zero
+                if var sb = world.physics.sphereBodies[characterEntity] {
+                    sb.body.position = objectPosition
+                    sb.body.position.z = max(sb.body.radius, sb.body.position.z)
+                    sb.body.velocity = .zero
+                    world.physics.sphereBodies[characterEntity] = sb
+                    var t = world.transforms[characterEntity] ?? .identity
+                    t.position = sb.body.position
+                    world.transforms[characterEntity] = t
+                }
 
             case .fly:
                 // Fly -> ThirdPerson (sync rig from current fly eye)
@@ -306,9 +348,15 @@ final class Nier2BScene {
                 thirdRig.syncFromCurrentView(eye: flyCamera.position, pivot: pivot, worldUp: worldUp)
 
                 // Sync physics body from object.
-                thirdCharacterBody.position = objectPosition
-                thirdCharacterBody.position.z = max(thirdCharacterBody.radius, thirdCharacterBody.position.z)
-                thirdCharacterBody.velocity = .zero
+                if var sb = world.physics.sphereBodies[characterEntity] {
+                    sb.body.position = objectPosition
+                    sb.body.position.z = max(sb.body.radius, sb.body.position.z)
+                    sb.body.velocity = .zero
+                    world.physics.sphereBodies[characterEntity] = sb
+                    var t = world.transforms[characterEntity] ?? .identity
+                    t.position = sb.body.position
+                    world.transforms[characterEntity] = t
+                }
             }
             print("[CameraMode] \(cameraMode)")
         }
@@ -531,16 +579,20 @@ final class Nier2BScene {
             }
 
             // Controller -> body velocity (horizontal) + jump impulse.
-            thirdController.step(body: &thirdCharacterBody,
-                                 moveInput: moveInput,
-                                 basisRightXY: headingRightXY,
-                                 basisForwardXY: headingForwardXY,
-                                 jumpPressedEdge: jumpPending,
-                                 dt: thirdSimFixedDt)
+            if var sb = world.physics.sphereBodies[characterEntity] {
+                thirdController.step(body: &sb.body,
+                                     moveInput: moveInput,
+                                     basisRightXY: headingRightXY,
+                                     basisForwardXY: headingForwardXY,
+                                     jumpPressedEdge: jumpPending,
+                                     dt: thirdSimFixedDt)
+                world.physics.sphereBodies[characterEntity] = sb
+            }
             jumpPending = false
 
-            // Physics integration + collisions.
-            thirdPhysicsWorld.step(body: &thirdCharacterBody, dt: thirdSimFixedDt)
+            // Physics integration + collisions (Phase 3): World sphere bodies -> solver -> write back transforms.
+            WorldPhysicsSystem.stepDynamicSphereBodies(world: &world, physicsWorld: &thirdPhysicsWorld, dt: thirdSimFixedDt)
+            let bodyAfter = world.physics.sphereBodies[characterEntity]?.body
 
             // Facing (Scheme A): when moving, rotate the MODEL around worldUp so that its forward
             // aligns with the move direction on the world XY plane (natural third-person look).
@@ -560,7 +612,7 @@ final class Nier2BScene {
                     if moveInput.x != 0 || moveInput.y != 0 {
                         desired = headingRightXY * moveInput.x + headingForwardXY * moveInput.y
                     } else {
-                        desired = thirdCharacterBody.velocity
+                        desired = bodyAfter?.velocity ?? .zero
                     }
                 case .cameraProjected:
                     desired = headingForwardXY
@@ -635,7 +687,7 @@ final class Nier2BScene {
             }
 
             // Update camera follow after moving the entity.
-            let pivotAfterMove = thirdRig.pivot(for: thirdCharacterBody.position, worldUp: worldUp)
+            let pivotAfterMove = thirdRig.pivot(for: bodyAfter?.position ?? objectPosition, worldUp: worldUp)
             thirdRig.step(pivot: pivotAfterMove, dt: thirdSimFixedDt, worldUp: worldUp)
 
             thirdSimAccumulator -= thirdSimFixedDt
@@ -647,8 +699,7 @@ final class Nier2BScene {
             thirdSimAccumulator = 0
         }
 
-        // Write back to render transform.
-        objectPosition = thirdCharacterBody.position
+        // WorldPhysicsSystem already wrote position back to `world.transforms` (render reads `objectPosition` from World).
     }
 
     /// Build a no-roll camera orientation that looks from `eye` to `center` with up aligned to `worldUp`.
@@ -895,15 +946,7 @@ final class Nier2BScene {
     }
 
     var renderItems: [RenderItem] {
-        [
-            RenderItem(mesh: objectMesh,
-                       shading: objectShading,
-                       modelMatrix: objectModelMatrix,
-                       debugDrawAxes: true,
-                       // Enable when using a `.glb` mesh resource with skin/joints.
-                       // For STL/OBJ this will do nothing.
-                       debugDrawSkeleton: true)
-        ]
+        RenderGatherSystem.gatherRenderItems(from: world)
     }
 
     var renderDebugLineBatches: [RenderLineBatch] {

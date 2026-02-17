@@ -19,5 +19,36 @@ enum WorldPhysicsSystem {
 
         world.physics.staticCollidersOrdered = out
     }
+
+    /// Step all dynamic sphere bodies in `world.physics.sphereBodies` and write back positions to `world.transforms`.
+    ///
+    /// Notes:
+    /// - This keeps the existing solver (`PhysicsWorld.step`) unchanged.
+    /// - Callers typically run this in a fixed-step loop (e.g. 120 Hz) for stable feel.
+    static func stepDynamicSphereBodies(world: inout World, physicsWorld: inout PhysicsWorld, dt: Float) {
+        if dt <= 0 { return }
+
+        // Ensure the solver has the latest static colliders.
+        if world.physics.staticCollidersOrdered.isEmpty, !world.physics.staticColliders.isEmpty {
+            step(world: &world)
+        }
+        if !world.physics.staticCollidersOrdered.isEmpty {
+            physicsWorld.staticColliders = world.physics.staticCollidersOrdered
+        }
+
+        for id in world.entities {
+            guard var comp = world.physics.sphereBodies[id] else { continue }
+
+            physicsWorld.step(body: &comp.body, dt: dt)
+
+            // Write back component.
+            world.physics.sphereBodies[id] = comp
+
+            // Write back transform position (single source of truth for rendering).
+            var t = world.transforms[id] ?? .identity
+            t.position = comp.body.position
+            world.transforms[id] = t
+        }
+    }
 }
 

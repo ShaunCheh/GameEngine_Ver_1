@@ -10,7 +10,7 @@ todos:
     status: completed
   - id: phase3-dynamic-body-system
     content: Move character `PhysicsSphereBody` into World; implement fixed-step `WorldPhysicsSystem` and write back to `world.transforms`.
-    status: pending
+    status: completed
   - id: phase4-controller-system
     content: Implement `ThirdPersonControllerSystem` + input edge handling store; remove scene-local physics fields from `Nier2BScene`.
     status: pending
