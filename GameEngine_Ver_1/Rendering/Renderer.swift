@@ -82,9 +82,9 @@ final class Renderer {
     private let pipelineLit: MTLRenderPipelineState
     private let depthStateMesh: MTLDepthStencilState
     private let depthStateLines: MTLDepthStencilState
-    /// Debug overlay depth state: always pass, no depth writes.
-    /// Used to test whether the world grid is being overwritten/occluded.
-    private let depthStateGridOverlay: MTLDepthStencilState
+    /// World grid depth state: depth test enabled, no depth writes.
+    /// This ensures the grid is occluded by the mesh where appropriate.
+    private let depthStateGrid: MTLDepthStencilState
 
     private struct MeshGPU {
         let vertexBuffer: MTLBuffer
@@ -137,8 +137,8 @@ final class Renderer {
         self.depthStateMesh = Self.makeDepthState(device: device)
         // Lines should not write depth; otherwise they can block other lines at the same depth.
         self.depthStateLines = Self.makeDepthState(device: device, compare: .lessEqual, writeEnabled: false)
-        // Grid overlay: disable depth testing so it can't be occluded by later draws.
-        self.depthStateGridOverlay = Self.makeDepthState(device: device, compare: .always, writeEnabled: false)
+        // Grid: keep depth testing, but do not write depth.
+        self.depthStateGrid = Self.makeDepthState(device: device, compare: .lessEqual, writeEnabled: false)
         self.pipelineUnlit = Self.makePipeline(
             device: device,
             view: mtkView,
@@ -452,13 +452,12 @@ final class Renderer {
                 }
             }
 
-            // 2) World XY grid overlay (unlit lines, world-space)
+            // 2) World XY grid (unlit lines, world-space)
             //
-            // Draw AFTER triangles with depth compare = ALWAYS.
-            // This answers the question: is the grid being overwritten/occluded by mesh draws?
+            // Draw AFTER triangles with depth testing enabled so the mesh occludes the grid.
             do {
                 enc.setRenderPipelineState(pipelineUnlit)
-                enc.setDepthStencilState(depthStateGridOverlay)
+                enc.setDepthStencilState(depthStateGrid)
                 var u = Uniforms(mvp: mvpWorld)
                 enc.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
                 let vc = bindDynamicLineVertices(gridLineVertices, encoder: enc, at: 0)
@@ -471,14 +470,14 @@ final class Renderer {
                         let clip = simd_mul(mvpWorld, SIMD4<Float>(0, 0, 0, 1))
                         let invW = (abs(clip.w) > 1e-12) ? (1.0 / clip.w) : 0
                         let ndc = SIMD3<Float>(clip.x * invW, clip.y * invW, clip.z * invW)
-                        print("[Renderer] grid overlay: vertexCount=\(vc) originNDC=\(ndc)")
+                        print("[Renderer] grid depthTest: vertexCount=\(vc) originNDC=\(ndc)")
                     }
 #endif
                 } else {
 #if DEBUG
                     if renderDebugLogRemaining > 0 {
                         renderDebugLogRemaining -= 1
-                        print("[Renderer] grid overlay skipped: vertexCount=0")
+                        print("[Renderer] grid skipped: vertexCount=0")
                     }
 #endif
                 }
