@@ -10,6 +10,11 @@ enum PhysicsDebugDrawSystem {
         var aabbColor: SIMD3<Float> = SIMD3<Float>(0.85, 0.25, 0.25)
         var dynamicSphereEnabled: Bool = true
         var dynamicCapsuleEnabled: Bool = true
+        var jointsEnabled: Bool = true
+        /// Color for joint anchor debug.
+        var jointColor: SIMD3<Float> = SIMD3<Float>(0.95, 0.35, 0.15)
+        /// World-space size for joint markers.
+        var jointMarkerSize: Float = 0.05
         var capsuleColorGrounded: SIMD3<Float> = SIMD3<Float>(0.25, 0.85, 0.85)
         var capsuleColorAir: SIMD3<Float> = SIMD3<Float>(0.85, 0.35, 0.85)
         var sphereColorGrounded: SIMD3<Float> = SIMD3<Float>(0.2, 0.85, 0.2)
@@ -82,6 +87,23 @@ enum PhysicsDebugDrawSystem {
                     verts.append(RenderLineVertex(positionWorld: cb.position, color: config.velocityColor))
                     verts.append(RenderLineVertex(positionWorld: end, color: config.velocityColor))
                 }
+            }
+        }
+
+        if config.jointsEnabled, !world.physics.xpbdBallSocketJoints.isEmpty {
+            for (_, j) in world.physics.xpbdBallSocketJoints {
+                guard let a = world.physics.capsuleBodies[j.bodyA]?.body else { continue }
+                guard let b = world.physics.capsuleBodies[j.bodyB]?.body else { continue }
+                let pA = a.position + a.rotation.act(j.anchorALocal)
+                let pB = b.position + b.rotation.act(j.anchorBLocal)
+
+                // Line between anchors (should be ~0 length when satisfied).
+                verts.append(RenderLineVertex(positionWorld: pA, color: config.jointColor))
+                verts.append(RenderLineVertex(positionWorld: pB, color: config.jointColor))
+
+                // Small cross at the midpoint for visibility.
+                let mid = (pA + pB) * 0.5
+                appendCross(center: mid, size: config.jointMarkerSize, color: config.jointColor, out: &verts)
             }
         }
 
@@ -205,6 +227,26 @@ enum PhysicsDebugDrawSystem {
         out.append(RenderLineVertex(positionWorld: p6, color: color))
         out.append(RenderLineVertex(positionWorld: p7, color: color))
         out.append(RenderLineVertex(positionWorld: p8, color: color))
+    }
+
+    private static func appendCross(
+        center: SIMD3<Float>,
+        size: Float,
+        color: SIMD3<Float>,
+        out: inout [RenderLineVertex]
+    ) {
+        let s = max(0, size)
+        if s <= 0 { return }
+        let ax = SIMD3<Float>(s, 0, 0)
+        let ay = SIMD3<Float>(0, s, 0)
+        let az = SIMD3<Float>(0, 0, s)
+
+        out.append(RenderLineVertex(positionWorld: center - ax, color: color))
+        out.append(RenderLineVertex(positionWorld: center + ax, color: color))
+        out.append(RenderLineVertex(positionWorld: center - ay, color: color))
+        out.append(RenderLineVertex(positionWorld: center + ay, color: color))
+        out.append(RenderLineVertex(positionWorld: center - az, color: color))
+        out.append(RenderLineVertex(positionWorld: center + az, color: color))
     }
 }
 

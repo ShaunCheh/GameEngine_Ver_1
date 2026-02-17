@@ -87,6 +87,7 @@ struct World {
     var lighting: LightingStore = .init()
     var debugDraw: DebugDrawStore = .init()
     var physics: PhysicsStore = .init()
+    var ragdolls: RagdollStore = .init()
 
     mutating func createEntity() -> EntityId {
         let id = EntityId(raw: nextEntityRaw)
@@ -98,6 +99,18 @@ struct World {
     mutating func destroyEntity(_ id: EntityId) {
         transforms[id] = nil
         renderables[id] = nil
+        ragdolls.ragdolls[id] = nil
+
+        // Physics components (best-effort cleanup).
+        physics.staticColliders[id] = nil
+        physics.sphereBodies[id] = nil
+        physics.capsuleBodies[id] = nil
+        physics.thirdPersonControllers[id] = nil
+        physics.groundedPrev[id] = nil
+
+        // Constraints are keyed by their own entity ids, so remove if this entity *is* a constraint.
+        physics.xpbdBallSocketJoints[id] = nil
+
         if let idx = entities.firstIndex(of: id) {
             entities.remove(at: idx)
         }

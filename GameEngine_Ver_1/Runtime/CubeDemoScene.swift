@@ -17,7 +17,6 @@ final class CubeDemoScene {
     // MARK: - World (Stage A: ECS-lite)
 
     private var world: World
-    private let cubeEntity: EntityId
 
     // MARK: - Camera (Stage B: camera components)
 
@@ -51,14 +50,6 @@ final class CubeDemoScene {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
                                 modelMatrix: matrix_identity_float4x4)
         var w = World()
-        let cube = w.createEntity()
-        w.transforms[cube] = .identity
-        w.renderables[cube] = RenderableComponent(
-            mesh: .obj(name: "cube"),
-            shading: .unlitVertexColor,
-            debugDrawAxes: true,
-            debugDrawSkeleton: false
-        )
 
         let camera = w.createEntity()
         w.cameras.active = camera
@@ -77,65 +68,34 @@ final class CubeDemoScene {
         let gridEntity = w.createEntity()
         w.debugDraw.grids[gridEntity] = GridComponent()
 
-        // Phase 2 (XPBD joints): spawn a small capsule chain with ball-socket joints.
+        // Add a ground collider for XPBD contacts (so the ragdoll can collide).
         do {
-            let a = w.createEntity()
-            let b = w.createEntity()
-            let c = w.createEntity()
+            let ground = w.createEntity()
+            w.physics.staticColliders[ground] = StaticColliderComponent(.groundZ0)
+        }
 
-            // Make A heavy/near-kinematic so it acts like a root.
-            w.physics.capsuleBodies[a] = CapsuleBodyComponent(.init(
-                position: SIMD3<Float>(0.0, 0.0, 2.2),
-                radius: 0.18,
-                halfHeight: 0.28,
-                invMass: 0.0,
-                invInertia: 0.0
-            ))
-            w.transforms[a] = Transform(position: SIMD3<Float>(0.0, 0.0, 2.2))
-
-            w.physics.capsuleBodies[b] = CapsuleBodyComponent(.init(
-                position: SIMD3<Float>(0.0, 0.0, 1.55),
-                radius: 0.16,
-                halfHeight: 0.28,
-                invMass: 1.0,
-                invInertia: 1.0
-            ))
-            w.transforms[b] = Transform(position: SIMD3<Float>(0.0, 0.0, 1.55))
-
-            // Give the tail a small initial push so the chain visibly swings.
-            let cBody = PhysicsCapsuleBody(
-                position: SIMD3<Float>(0.2, 0.0, 0.95),
-                velocity: SIMD3<Float>(1.2, 0.0, 0.0),
-                radius: 0.14,
-                halfHeight: 0.28,
-                invMass: 1.0,
-                invInertia: 1.0
-            )
-            w.physics.capsuleBodies[c] = CapsuleBodyComponent(cBody)
-            w.transforms[c] = Transform(position: cBody.position)
-
-            // Joint entities (constraints live as components in PhysicsStore).
-            let j0 = w.createEntity()
-            w.physics.xpbdBallSocketJoints[j0] = XPBDBallSocketJointComponent(
-                bodyA: a,
-                bodyB: b,
-                anchorALocal: SIMD3<Float>(0, 0, -0.28),
-                anchorBLocal: SIMD3<Float>(0, 0,  0.28),
-                compliance: 0
-            )
-
-            let j1 = w.createEntity()
-            w.physics.xpbdBallSocketJoints[j1] = XPBDBallSocketJointComponent(
-                bodyA: b,
-                bodyB: c,
-                anchorALocal: SIMD3<Float>(0, 0, -0.28),
-                anchorBLocal: SIMD3<Float>(0, 0,  0.28),
-                compliance: 0
+        // Phase 3 (ragdoll builder): build a capsule+joint rig from the GLB skeleton.
+        do {
+            let owner = w.createEntity()
+            _ = RagdollBuildSystem.buildFromGlbSkeleton(
+                world: &w,
+                owner: owner,
+                glbResourceName: "fbx-nier",
+                originWorld: SIMD3<Float>(0.0, 0.0, 1.1),
+                modelScale: 1.0,
+                config: .init(
+                    maxBodies: 64,
+                    minBoneLength: 0.05,
+                    radiusScale: 0.18,
+                    minRadius: 0.03,
+                    maxRadius: 0.10,
+                    pinRoots: true,
+                    jointCompliance: 0
+                )
             )
         }
 
         self.world = w
-        self.cubeEntity = cube
         self.cameraEntity = camera
         updateViewMatrix()
     }
@@ -155,15 +115,18 @@ final class CubeDemoScene {
         WorldLightingSystem.step(world: &world)
         WorldXPBDPhysicsSystem.step(world: &world, dt: 1.0 / 60.0)
         DebugDrawSystem.step(world: &world)
-        PhysicsDebugDrawSystem.step(world: &world)
+        var cfg = PhysicsDebugDrawSystem.Config()
+        cfg.sphereSegments = 12 // reduce line count for dense ragdolls
+        cfg.dynamicSphereEnabled = false
+        cfg.velocityEnabled = false
+        cfg.jointsEnabled = false
+        PhysicsDebugDrawSystem.step(world: &world, config: cfg)
         updateViewMatrix()
     }
 
     private func updateViewMatrix() {
         frameState.viewMatrix = orbitRig.viewMatrix
         frameState.modelMatrix = matrix_identity_float4x4
-        // Keep the demo cube transform explicit in the world (static for now).
-        world.transforms[cubeEntity] = .identity
     }
 
     var renderCamera: RenderCamera {
