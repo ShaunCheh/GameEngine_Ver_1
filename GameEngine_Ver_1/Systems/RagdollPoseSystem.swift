@@ -39,15 +39,37 @@ enum RagdollPoseSystem {
                 continue
             }
 
-            // Start from rest pose; overwrite joints we can drive from ragdoll bodies.
-            var jointMatrices = skin.jointMatricesRestPose
             let invBind = skin.inverseBindMatrices
+            let jointCount = skel.jointParents.count
+
+            // Reconstruct rest joint global transforms in MODEL space:
+            // jointMatricesRestPose[j] = jointGlobalRest[j] * invBind[j]
+            // => jointGlobalRest[j] = jointMatricesRestPose[j] * inverse(invBind[j])
+            var restGlobal: [simd_float4x4] = []
+            restGlobal.reserveCapacity(jointCount)
+            for j in 0..<jointCount {
+                restGlobal.append(skin.jointMatricesRestPose[j] * simd_inverse(invBind[j]))
+            }
+
+            // Rest local transforms (MODEL space): parent^-1 * child.
+            // These are used to propagate motion to non-driven joints so they follow parent ragdoll motion
+            // without introducing tearing (common when we skip tiny bones like clothing/facial rigs).
+            var restLocal: [simd_float4x4] = Array(repeating: matrix_identity_float4x4, count: jointCount)
+            for j in 0..<jointCount {
+                let p = skel.jointParents[j]
+                if p >= 0 && p < jointCount {
+                    restLocal[j] = simd_inverse(restGlobal[p]) * restGlobal[j]
+                } else {
+                    restLocal[j] = restGlobal[j]
+                }
+            }
 
             // Owner model transform (MODEL->WORLD). We convert ragdoll body WORLD pose into MODEL space.
             let ownerM = (world.transforms[owner] ?? .identity).matrix
             let invOwnerM = simd_inverse(ownerM)
 
-            let jointCount = skel.jointParents.count
+            // Compute driven joint globals in MODEL space for joints that have ragdoll bodies.
+            var drivenGlobal: [simd_float4x4?] = Array(repeating: nil, count: jointCount)
             for j in 0..<jointCount {
                 guard let bodyEntity = rag.jointToBody[j] else { continue }
 
@@ -57,11 +79,8 @@ enum RagdollPoseSystem {
                 let jointPosModel4 = invOwnerM * SIMD4<Float>(jointWorld.position.x, jointWorld.position.y, jointWorld.position.z, 1)
                 let jointPosModel = SIMD3<Float>(jointPosModel4.x, jointPosModel4.y, jointPosModel4.z)
 
-                // Reconstruct rest joint global rotation from restPose joint matrices:
-                // jointMatricesRestPose[j] = jointGlobalRest[j] * invBind[j]
-                // => jointGlobalRest[j] = jointMatricesRestPose[j] * inverse(invBind[j])
-                let restGlobal = skin.jointMatricesRestPose[j] * simd_inverse(invBind[j])
-                let restRot = rotationFromMatrix(restGlobal)
+                // Rest global rotation baseline (MODEL space).
+                let restRot = rotationFromMatrix(restGlobal[j])
 
                 // Phase 4 fix (important):
                 // Using capsule rotation directly is usually in a different basis than the glTF joint's local axes,
@@ -83,8 +102,65 @@ enum RagdollPoseSystem {
                     rot = aligned
                 }
 
-                let jointGlobalModel = simd_float4x4.translation(jointPosModel) * simd_float4x4.rotation(rot)
-                jointMatrices[j] = jointGlobalModel * invBind[j]
+                drivenGlobal[j] = simd_float4x4.translation(jointPosModel) * simd_float4x4.rotation(rot)
+            }
+
+            // Build adjacency (joint space) for propagation.
+            var children: [[Int]] = Array(repeating: [], count: jointCount)
+            var roots: [Int] = []
+            roots.reserveCapacity(4)
+            for j in 0..<jointCount {
+                let p = skel.jointParents[j]
+                if p >= 0 && p < jointCount {
+                    children[p].append(j)
+                } else {
+                    roots.append(j)
+                }
+            }
+
+            // Propagate final joint globals:
+            // - driven joints use their ragdoll-derived global matrix
+            // - non-driven joints inherit from parent using restLocal
+            var finalGlobal: [simd_float4x4] = Array(repeating: matrix_identity_float4x4, count: jointCount)
+            var didFinal: [Bool] = Array(repeating: false, count: jointCount)
+
+            for r in roots {
+                if r < 0 || r >= jointCount { continue }
+                if didFinal[r] { continue }
+                finalGlobal[r] = drivenGlobal[r] ?? restGlobal[r]
+                didFinal[r] = true
+
+                var q: [Int] = [r]
+                var head = 0
+                while head < q.count {
+                    let parent = q[head]
+                    head += 1
+                    for child in children[parent] {
+                        let local: simd_float4x4
+                        if let dg = drivenGlobal[child] {
+                            // Preserve driven joint global exactly, but also obtain a meaningful local
+                            // so descendants can inherit correctly.
+                            local = simd_inverse(finalGlobal[parent]) * dg
+                        } else {
+                            local = restLocal[child]
+                        }
+                        finalGlobal[child] = finalGlobal[parent] * local
+                        didFinal[child] = true
+                        q.append(child)
+                    }
+                }
+            }
+
+            // Safety net (should not happen): assign any unvisited joints.
+            for j in 0..<jointCount where !didFinal[j] {
+                finalGlobal[j] = drivenGlobal[j] ?? restGlobal[j]
+            }
+
+            // Build skinning palette: jointGlobalModel * invBind.
+            var jointMatrices: [simd_float4x4] = []
+            jointMatrices.reserveCapacity(jointCount)
+            for j in 0..<jointCount {
+                jointMatrices.append(finalGlobal[j] * invBind[j])
             }
 
             world.ragdolls.jointMatricesModel[owner] = jointMatrices
