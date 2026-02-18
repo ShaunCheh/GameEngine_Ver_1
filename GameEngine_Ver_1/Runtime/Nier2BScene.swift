@@ -388,6 +388,8 @@ final class Nier2BScene {
                 ThirdPersonControllerSystem.syncPrevPressedKeys(world: &world, entity: characterEntity, pressedKeys: input.pressedKeys)
                 let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
                 thirdRig.syncFromCurrentView(eye: camera.eye, pivot: pivot, worldUp: worldUp)
+                // Prevent spring instability when frame dt is large (e.g. ragdoll heavy frames).
+                thirdRig.eyeVelocity = .zero
 
                 // Sync physics body from object.
                 switch characterCollisionMode {
@@ -416,6 +418,8 @@ final class Nier2BScene {
                 ThirdPersonControllerSystem.syncPrevPressedKeys(world: &world, entity: characterEntity, pressedKeys: input.pressedKeys)
                 let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
                 thirdRig.syncFromCurrentView(eye: flyCamera.position, pivot: pivot, worldUp: worldUp)
+                // Prevent spring instability when frame dt is large (e.g. ragdoll heavy frames).
+                thirdRig.eyeVelocity = .zero
 
                 // Sync physics body from object.
                 switch characterCollisionMode {
@@ -588,6 +592,9 @@ final class Nier2BScene {
         // Keep the rig in its initial pose by default (no gravity), but keep bodies dynamic so we can later enable physics.
         world.physics.xpbdGravity = .zero
         world.physics.xpbdJointIterations = 24
+        // Reduce substep count under low FPS (ragdoll can be heavy).
+        world.physics.xpbdFixedDt = 1.0 / 60.0
+        world.physics.xpbdMaxSteps = 16
 
         let origin = objectPosition
         let basis = objectOrientation
@@ -623,6 +630,8 @@ final class Nier2BScene {
 
         // Restore default XPBD gravity for other prototypes/usages.
         world.physics.xpbdGravity = SIMD3<Float>(0, 0, -9.8)
+        world.physics.xpbdFixedDt = 1.0 / 120.0
+        world.physics.xpbdMaxSteps = 32
 
         // Re-enable controller.
         if var c = world.physics.thirdPersonControllers[characterEntity] {
@@ -766,7 +775,9 @@ final class Nier2BScene {
         // Phase 5: when ragdoll is active, freeze gameplay movement and only keep the camera rig updated.
         if isCharacterRagdollEnabled {
             let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
-            thirdRig.step(pivot: pivot, dt: dt, worldUp: worldUp)
+            // Clamp dt to avoid spring integration blow-up when FPS collapses.
+            let safeDt = min(dt, 1.0 / 60.0)
+            thirdRig.step(pivot: pivot, dt: safeDt, worldUp: worldUp)
             return
         }
 

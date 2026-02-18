@@ -13,6 +13,28 @@ enum WorldXPBDPhysicsSystem {
     static func step(world: inout World, dt: Float) {
         if dt <= 0 { return }
 
+        // Fast-path: if gravity is zero and everything is already at rest, skip expensive joint solving.
+        // This is especially important when ragdoll is enabled but gravity is intentionally disabled for debugging.
+        do {
+            let g2 = simd_length_squared(world.physics.xpbdGravity)
+            if g2 < 1e-10, !world.physics.capsuleBodies.isEmpty {
+                var anyMoving = false
+                for (_, comp) in world.physics.capsuleBodies {
+                    let b = comp.body
+                    if b.invMass <= 0 && b.invInertia <= 0 { continue }
+                    let v2 = simd_length_squared(b.velocity) + simd_length_squared(b.angularVelocity)
+                    if v2 > 1e-10 {
+                        anyMoving = true
+                        break
+                    }
+                }
+                if !anyMoving {
+                    world.physics.xpbdAccumulator = 0
+                    return
+                }
+            }
+        }
+
         world.physics.xpbdAccumulator += dt
         let fixedDt = world.physics.xpbdFixedDt
         let maxSteps = world.physics.xpbdMaxSteps
@@ -138,9 +160,9 @@ enum WorldXPBDPhysicsSystem {
             world.physics.xpbdBallSocketJoints[jid] = j
         }
 
+        // Stable order: sort joint entity ids once per substep.
+        let keys = world.physics.xpbdBallSocketJoints.keys.sorted { $0.raw < $1.raw }
         for _ in 0..<iters {
-            // Stable order: sort joint entity ids by raw.
-            let keys = world.physics.xpbdBallSocketJoints.keys.sorted { $0.raw < $1.raw }
             for jid in keys {
                 guard var joint = world.physics.xpbdBallSocketJoints[jid] else { continue }
                 applyBallSocket(joint: &joint, world: &world, dt: dt)
@@ -153,6 +175,11 @@ enum WorldXPBDPhysicsSystem {
         let eps: Float = 1e-10
         guard var a = world.physics.capsuleBodies[joint.bodyA]?.body else { return }
         guard var b = world.physics.capsuleBodies[joint.bodyB]?.body else { return }
+
+        // If both bodies are effectively kinematic, constraint can't change anything.
+        if a.invMass <= 0, a.invInertia <= 0, b.invMass <= 0, b.invInertia <= 0 {
+            return
+        }
 
         // World anchors.
         let rA = a.rotation.act(joint.anchorALocal)
