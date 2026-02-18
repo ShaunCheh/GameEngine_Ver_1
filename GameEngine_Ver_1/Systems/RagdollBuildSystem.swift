@@ -75,6 +75,8 @@ enum RagdollBuildSystem {
         // Create pinned root bodies and then walk the tree to create bone capsules.
         var jointToBody: [Int: EntityId] = [:]
         jointToBody.reserveCapacity(min(jointCount, config.maxBodies))
+        var jointToBoneHalfLengthWorld: [Int: Float] = [:]
+        jointToBoneHalfLengthWorld.reserveCapacity(min(jointCount, config.maxBodies))
 
         var bodyEntities: [EntityId] = []
         bodyEntities.reserveCapacity(min(jointCount, config.maxBodies))
@@ -147,6 +149,7 @@ enum RagdollBuildSystem {
                 let center = (p0 + p1) * 0.5
                 let r = clamp(len * config.radiusScale, config.minRadius, config.maxRadius)
                 let hh = max(0.01, (len * 0.5) - r)
+                let boneHalfLenWorld = len * 0.5
 
                 let rot = quatFromTo(from: SIMD3<Float>(0, 0, 1), to: dir)
                 let invMass: Float = config.freezeBodies ? 0.0 : 1.0
@@ -163,6 +166,7 @@ enum RagdollBuildSystem {
                 )
                 let childBodyEntity = makeBodyEntity(body: body)
                 jointToBody[childJoint] = childBodyEntity
+                jointToBoneHalfLengthWorld[childJoint] = boneHalfLenWorld
 
                 // Create joint constraint between parent's body and this child bone body at the parent joint position.
                 if let parentBodyEntity = jointToBody[parentJoint] {
@@ -174,6 +178,7 @@ enum RagdollBuildSystem {
         let comp = RagdollComponent(glbResourceName: glbResourceName,
                                    state: .ragdoll,
                                    jointToBody: jointToBody,
+                                   jointToBoneHalfLengthWorld: jointToBoneHalfLengthWorld,
                                    bodyEntities: bodyEntities,
                                    constraintEntities: constraintEntities)
         world.ragdolls.ragdolls[owner] = comp

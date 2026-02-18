@@ -6,6 +6,11 @@ import simd
 /// - `world.ragdolls.jointMatricesModel[owner]` where matrices are in MODEL space:
 ///   `jointMatrix[j] = jointGlobalModel[j] * inverseBind[j]`.
 enum RagdollPoseSystem {
+#if DEBUG
+    /// One-time log guard per owner to help diagnose unexpected skin offsets on ragdoll entry.
+    private static var didLogDiagnosticsOnce: Set<EntityId> = []
+#endif
+
     static func step(world: inout World) {
         if world.ragdolls.ragdolls.isEmpty { return }
 
@@ -73,14 +78,20 @@ enum RagdollPoseSystem {
             for j in 0..<jointCount {
                 guard let bodyEntity = rag.jointToBody[j] else { continue }
 
-                guard let jointWorld = jointWorldPose(world: world, jointIndex: j, jointParents: skel.jointParents, bodyEntity: bodyEntity) else { continue }
+                let boneHalfLenW = rag.jointToBoneHalfLengthWorld[j]
+                guard let jointWorld = jointWorldPose(world: world,
+                                                      jointIndex: j,
+                                                      jointParents: skel.jointParents,
+                                                      bodyEntity: bodyEntity,
+                                                      boneHalfLengthWorld: boneHalfLenW) else { continue }
 
                 // Convert ragdoll joint position into MODEL space.
                 let jointPosModel4 = invOwnerM * SIMD4<Float>(jointWorld.position.x, jointWorld.position.y, jointWorld.position.z, 1)
                 let jointPosModel = SIMD3<Float>(jointPosModel4.x, jointPosModel4.y, jointPosModel4.z)
 
                 // Rest global rotation baseline (MODEL space).
-                let restRot = rotationFromMatrix(restGlobal[j])
+                let restBasis = basisFromMatrix(restGlobal[j])
+                let restRot = restBasis.rotation
 
                 // Phase 4 fix (important):
                 // Using capsule rotation directly is usually in a different basis than the glTF joint's local axes,
@@ -102,7 +113,11 @@ enum RagdollPoseSystem {
                     rot = aligned
                 }
 
-                drivenGlobal[j] = simd_float4x4.translation(jointPosModel) * simd_float4x4.rotation(rot)
+                // Preserve rest-pose scale for this joint, otherwise extracting rotation from a scaled basis
+                // (or dropping scale entirely) can introduce subtle offsets and partial deformations.
+                drivenGlobal[j] = simd_float4x4.translation(jointPosModel)
+                    * simd_float4x4.rotation(rot)
+                    * simd_float4x4.scale(restBasis.scale)
             }
 
             // Build adjacency (joint space) for propagation.
@@ -164,6 +179,41 @@ enum RagdollPoseSystem {
             }
 
             world.ragdolls.jointMatricesModel[owner] = jointMatrices
+
+#if DEBUG
+            // One-time diagnostics for "ragdoll mesh shifts / partial not moving" issues.
+            if !didLogDiagnosticsOnce.contains(owner) {
+                didLogDiagnosticsOnce.insert(owner)
+
+                var drivenCount = 0
+                var maxPosErr: Float = 0
+                var maxScaleDev: Float = 0
+                var rootMaxPosErr: Float = 0
+
+                for j in 0..<jointCount {
+                    if drivenGlobal[j] != nil { drivenCount += 1 }
+
+                    let pFinal = SIMD3<Float>(finalGlobal[j].columns.3.x, finalGlobal[j].columns.3.y, finalGlobal[j].columns.3.z)
+                    let pRest = SIMD3<Float>(restGlobal[j].columns.3.x, restGlobal[j].columns.3.y, restGlobal[j].columns.3.z)
+                    let pe = simd_length(pFinal - pRest)
+                    maxPosErr = max(maxPosErr, pe)
+                    if skel.jointParents[j] < 0 {
+                        rootMaxPosErr = max(rootMaxPosErr, pe)
+                    }
+
+                    let b = basisFromMatrix(restGlobal[j])
+                    let dev = max(abs(b.scale.x - 1), max(abs(b.scale.y - 1), abs(b.scale.z - 1)))
+                    maxScaleDev = max(maxScaleDev, dev)
+                }
+
+                print("[RagdollPoseDiag] owner=\(owner)"
+                      + " joints=\(jointCount)"
+                      + " driven=\(drivenCount)"
+                      + " maxPosErr=\(maxPosErr)"
+                      + " rootMaxPosErr=\(rootMaxPosErr)"
+                      + " maxRestScaleDev=\(maxScaleDev)")
+            }
+#endif
         }
     }
 
@@ -179,7 +229,8 @@ enum RagdollPoseSystem {
         world: World,
         jointIndex: Int,
         jointParents: [Int],
-        bodyEntity: EntityId
+        bodyEntity: EntityId,
+        boneHalfLengthWorld: Float?
     ) -> JointPose? {
         if jointIndex < 0 || jointIndex >= jointParents.count { return nil }
 
@@ -192,7 +243,7 @@ enum RagdollPoseSystem {
         // Non-root: body represents the parent->joint bone segment (capsule centered on bone).
         guard let b = world.physics.capsuleBodies[bodyEntity]?.body else { return nil }
         let axis = b.axisWorld
-        let halfLen = b.halfHeight + b.radius
+        let halfLen = boneHalfLengthWorld ?? (b.halfHeight + b.radius)
         let jointPos = b.position + axis * halfLen
         return JointPose(position: jointPos, rotation: b.rotation)
     }
@@ -200,14 +251,36 @@ enum RagdollPoseSystem {
 
 // MARK: - Helpers (Phase 4)
 
-private func rotationFromMatrix(_ m: simd_float4x4) -> simd_quatf {
-    // Extract upper-left 3x3. (Assumes no extreme shear; glTF joints typically use TRS.)
-    let r3 = simd_float3x3(columns: (
-        SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z),
-        SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z),
-        SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
-    ))
-    return simd_normalize(simd_quatf(r3))
+private struct OrthonormalBasis {
+    var rotation: simd_quatf
+    var scale: SIMD3<Float>
+}
+
+/// Extract a stable rotation + scale from a 4x4 matrix.
+///
+/// glTF joints are typically TRS, but may contain non-uniform scale. For skinning we must:
+/// - avoid treating a scaled 3x3 as a pure rotation (produces incorrect quats)
+/// - preserve scale when reconstructing driven joint globals
+private func basisFromMatrix(_ m: simd_float4x4) -> OrthonormalBasis {
+    var x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+    var y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+    var z = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+
+    let sx = max(1e-12, simd_length(x))
+    let sy = max(1e-12, simd_length(y))
+    let sz = max(1e-12, simd_length(z))
+    let s = SIMD3<Float>(sx, sy, sz)
+
+    x /= sx
+    // Gram-Schmidt: make y orthogonal to x.
+    y = y - x * simd_dot(x, y)
+    let yLen = max(1e-12, simd_length(y))
+    y /= yLen
+    // Rebuild z to guarantee orthonormal, right-handed basis.
+    z = simd_cross(x, y)
+
+    let r3 = simd_float3x3(columns: (x, y, z))
+    return OrthonormalBasis(rotation: simd_normalize(simd_quatf(r3)), scale: s)
 }
 
 /// Align rest bone direction to ragdoll bone direction, applied on top of rest global rotation.
@@ -238,8 +311,16 @@ private func alignedRotationModel(
     else { return nil }
 
     // Compute joint positions in WORLD, then convert to MODEL.
-    guard let parentWorld = jointWorldPosOnly(world: world, jointIndex: p, jointParents: jointParents, bodyEntity: parentBody),
-          let jointWorld = jointWorldPosOnly(world: world, jointIndex: j, jointParents: jointParents, bodyEntity: jointBody)
+    guard let parentWorld = jointWorldPosOnly(world: world,
+                                              jointIndex: p,
+                                              jointParents: jointParents,
+                                              bodyEntity: parentBody,
+                                              boneHalfLengthWorld: rag.jointToBoneHalfLengthWorld[p]),
+          let jointWorld = jointWorldPosOnly(world: world,
+                                             jointIndex: j,
+                                             jointParents: jointParents,
+                                             bodyEntity: jointBody,
+                                             boneHalfLengthWorld: rag.jointToBoneHalfLengthWorld[j])
     else { return nil }
 
     let parentModel4 = invOwnerM * SIMD4<Float>(parentWorld.x, parentWorld.y, parentWorld.z, 1)
@@ -261,7 +342,8 @@ private func jointWorldPosOnly(
     world: World,
     jointIndex: Int,
     jointParents: [Int],
-    bodyEntity: EntityId
+    bodyEntity: EntityId,
+    boneHalfLengthWorld: Float?
 ) -> SIMD3<Float>? {
     if jointIndex < 0 || jointIndex >= jointParents.count { return nil }
     if jointParents[jointIndex] < 0 {
@@ -269,7 +351,7 @@ private func jointWorldPosOnly(
     }
     guard let b = world.physics.capsuleBodies[bodyEntity]?.body else { return nil }
     let axis = b.axisWorld
-    let halfLen = b.halfHeight + b.radius
+    let halfLen = boneHalfLengthWorld ?? (b.halfHeight + b.radius)
     return b.position + axis * halfLen
 }
 
