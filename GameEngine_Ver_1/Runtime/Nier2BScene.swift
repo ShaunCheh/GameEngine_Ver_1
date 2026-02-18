@@ -268,7 +268,7 @@ final class Nier2BScene {
         }
 
         // Phase 1 (XPBD rigid bodies prototype): spawn a capsule body so we can see it fall/collide via debug draw.
-        do {
+        /* do {
             let capsule = w.createEntity()
             w.physics.capsuleBodies[capsule] = CapsuleBodyComponent(.init(
                 position: SIMD3<Float>(0.0, 0.0, 2.2),
@@ -276,7 +276,7 @@ final class Nier2BScene {
                 halfHeight: 0.35
             ))
             w.transforms[capsule] = Transform(position: SIMD3<Float>(0.0, 0.0, 2.2))
-        }
+        } */
 
         // Phase 5 will toggle ragdoll on the character entity (no always-on side rig here).
 
