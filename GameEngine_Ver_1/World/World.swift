@@ -87,6 +87,7 @@ struct World {
     var lighting: LightingStore = .init()
     var debugDraw: DebugDrawStore = .init()
     var physics: PhysicsStore = .init()
+    var animations: AnimationStore = .init()
     var ragdolls: RagdollStore = .init()
 
     mutating func createEntity() -> EntityId {
@@ -99,6 +100,7 @@ struct World {
     mutating func destroyEntity(_ id: EntityId) {
         transforms[id] = nil
         renderables[id] = nil
+        animations.locomotionAnimators[id] = nil
         ragdolls.ragdolls[id] = nil
 
         // Physics components (best-effort cleanup).

@@ -265,6 +265,27 @@ final class Nier2BScene {
                 debugDrawSkeleton: true
             )
             w.physics.thirdPersonControllers[character] = ThirdPersonControllerComponent()
+
+            // Scheme A (walk animation from GLB): attach a locomotion animator.
+            do {
+                var anim = LocomotionAnimatorComponent(glbResourceName: "fbx-nier")
+#if DEBUG
+                let infos = GltfAnimationLoader.listAnimations(resourceName: "fbx-nier")
+                if infos.isEmpty {
+                    print("[GltfAnimation] fbx-nier animations=0")
+                } else {
+                    print("[GltfAnimation] fbx-nier animations=\(infos.count)")
+                    for i in infos {
+                        let nm = i.name.isEmpty ? "(unnamed)" : i.name
+                        print("[GltfAnimation] clip[\(i.index)] name=\(nm) duration=\(i.durationSec) channels=\(i.channelCount)")
+                    }
+                }
+#endif
+                anim.walkClipIndex = GltfAnimationLoader.findFirstClipIndex(resourceName: "fbx-nier", nameContains: "walk") ?? 0
+                anim.idleClipIndex = GltfAnimationLoader.findFirstClipIndex(resourceName: "fbx-nier", nameContains: "idle")
+                    ?? GltfAnimationLoader.findFirstClipIndex(resourceName: "fbx-nier", nameContains: "stand")
+                w.animations.locomotionAnimators[character] = anim
+            }
         }
 
         // Phase 1 (XPBD rigid bodies prototype): spawn a capsule body so we can see it fall/collide via debug draw.
@@ -856,6 +877,10 @@ final class Nier2BScene {
                 CollisionProxyCharacterSystem.step(world: &world, entity: characterEntity, dt: fixedDt)
                 velocityAfter = world.physics.collisionProxyCharacters[characterEntity]?.velocity ?? .zero
             }
+
+            // Walk animation (Scheme A): drive skinning palette from GLB animation when moving.
+            let speedXY = sqrt(velocityAfter.x * velocityAfter.x + velocityAfter.y * velocityAfter.y)
+            LocomotionAnimationSystem.step(world: &world, entity: characterEntity, dt: fixedDt, speedXY: speedXY)
 
             // Facing (Scheme A): when moving, rotate the MODEL around worldUp so that its forward
             // aligns with the move direction on the world XY plane (natural third-person look).
