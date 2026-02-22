@@ -724,10 +724,19 @@ final class Renderer {
 
                 // 1.3) Skeleton lines (optional, debug)
                 if item.debugDrawSkeleton, let skel = getOrLoadSkeletonLines(item.mesh) {
-                    let skelLineVertices = Self.makeSkeletonLineVertices(skeleton: skel,
-                                                                         color: SIMD3<Float>(0, 1, 0))
+                    let skinMats: [simd_float4x4]? = {
+                        if let explicit = item.jointMatricesModel { return explicit }
+                        if item.skinningMode == .restPose { return getOrLoadRestPoseJointMatrices(item.mesh) }
+                        return nil
+                    }()
+                    let skelLineVertices = Self.makeSkeletonLineVertices(
+                        skeleton: skel,
+                        color: SIMD3<Float>(0, 1, 0),
+                        jointMatricesModel: skinMats
+                    )
                     enc.setRenderPipelineState(pipelineUnlit)
-                    enc.setDepthStencilState(depthStateLines)
+                    // Draw skeleton as an overlay so it stays visible through the mesh.
+                    enc.setDepthStencilState(depthStateOverlayLines)
                     var uniformsSkel = Uniforms(mvp: mvp)
                     enc.setVertexBytes(&uniformsSkel, length: MemoryLayout<Uniforms>.stride, index: 1)
                     let vc = bindDynamicLineVertices(skelLineVertices, encoder: enc, at: 0)
@@ -1059,12 +1068,32 @@ final class Renderer {
 
     private static func makeSkeletonLineVertices(
         skeleton: GltfSkeletonLoader.SkeletonLines,
-        color: SIMD3<Float>
+        color: SIMD3<Float>,
+        /// Optional skinning palette in MODEL space.
+        ///
+        /// If provided, we use it to draw the skeleton in the CURRENT pose by transforming the bind-pose
+        /// joint positions: `p_current = jointMatrix[j] * p_bind`.
+        ///
+        /// This is useful when the mesh is driven by an explicit palette (ragdoll / animation), so the
+        /// skeleton debug lines remain aligned with the skinned mesh.
+        jointMatricesModel: [simd_float4x4]?
     ) -> [VertexPCN] {
         let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
         let parents = skeleton.jointParents
-        let pos = skeleton.jointPositionsModel
-        guard parents.count == pos.count, !pos.isEmpty else { return [] }
+        let bindPos = skeleton.jointPositionsModel
+        guard parents.count == bindPos.count, !bindPos.isEmpty else { return [] }
+
+        let pos: [SIMD3<Float>] = {
+            guard let jm = jointMatricesModel, jm.count == bindPos.count else { return bindPos }
+            var out: [SIMD3<Float>] = []
+            out.reserveCapacity(bindPos.count)
+            for i in 0..<bindPos.count {
+                let p = bindPos[i]
+                let hp = simd_mul(jm[i], SIMD4<Float>(p.x, p.y, p.z, 1))
+                out.append(SIMD3<Float>(hp.x, hp.y, hp.z))
+            }
+            return out
+        }()
 
         var out: [VertexPCN] = []
         out.reserveCapacity(pos.count * 2)

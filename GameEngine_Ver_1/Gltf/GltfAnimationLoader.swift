@@ -76,6 +76,54 @@ enum GltfAnimationLoader {
         return out
     }
 
+    struct NodeGraph: Equatable {
+        /// For each node, parent node index or -1.
+        var parent: [Int]
+        /// Rest local matrices per node (node-local TRS or matrix).
+        var localRest: [simd_float4x4]
+        /// Node names (may be empty).
+        var names: [String]
+    }
+
+    static func loadNodeGraph(resourceName: String) -> NodeGraph? {
+        if let cached = nodeGraphCache[resourceName] { return cached }
+
+        let url = Bundle.main.url(forResource: resourceName, withExtension: "glb")
+            ?? Bundle.main.url(forResource: resourceName, withExtension: "glb", subdirectory: "GameEngine_Ver_1")
+        guard let url else { return nil }
+
+        do {
+            let data = try Data(contentsOf: url)
+            let glb = try GlbParser.parse(data)
+            let root = try JSONDecoder().decode(GltfRoot.self, from: glb.json)
+            guard let nodes = root.nodes, !nodes.isEmpty else { return nil }
+
+            var parent = Array(repeating: -1, count: nodes.count)
+            for (i, n) in nodes.enumerated() {
+                if let children = n.children {
+                    for c in children where c >= 0 && c < nodes.count {
+                        parent[c] = i
+                    }
+                }
+            }
+
+            var localRest: [simd_float4x4] = []
+            localRest.reserveCapacity(nodes.count)
+            var names: [String] = []
+            names.reserveCapacity(nodes.count)
+            for n in nodes {
+                localRest.append(n.localMatrix)
+                names.append(n.name ?? "")
+            }
+
+            let g = NodeGraph(parent: parent, localRest: localRest, names: names)
+            nodeGraphCache[resourceName] = g
+            return g
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: - Internal representation + cache
 
     private enum Path {
@@ -117,6 +165,7 @@ enum GltfAnimationLoader {
     }
 
     private static var cache: [String: [Clip]] = [:]
+    private static var nodeGraphCache: [String: NodeGraph] = [:]
 
     private static func loadOrCacheAnimations(resourceName: String) -> [Clip] {
         if let cached = cache[resourceName] { return cached }
@@ -368,6 +417,7 @@ enum GltfAnimationLoader {
 
 private struct GltfRoot: Decodable {
     var animations: [GltfAnimation]?
+    var nodes: [GltfNode]?
     var accessors: [GltfAccessor]?
     var bufferViews: [GltfBufferView]?
 }
@@ -407,5 +457,52 @@ private struct GltfAccessor: Decodable {
     var componentType: Int
     var count: Int
     var type: String
+}
+
+private struct GltfNode: Decodable {
+    var name: String?
+    var children: [Int]?
+    // Either a full matrix or TRS.
+    var matrix: [Float]?
+    var translation: [Float]?
+    var rotation: [Float]?
+    var scale: [Float]?
+
+    var localMatrix: simd_float4x4 {
+        if let m = matrix, m.count == 16 {
+            return simd_float4x4(
+                SIMD4<Float>(m[0], m[1], m[2], m[3]),
+                SIMD4<Float>(m[4], m[5], m[6], m[7]),
+                SIMD4<Float>(m[8], m[9], m[10], m[11]),
+                SIMD4<Float>(m[12], m[13], m[14], m[15])
+            )
+        }
+
+        let tArr = translation ?? [0, 0, 0]
+        let rArr = rotation ?? [0, 0, 0, 1] // x,y,z,w
+        let sArr = scale ?? [1, 1, 1]
+
+        let t = SIMD3<Float>(
+            (tArr.count > 0) ? tArr[0] : 0,
+            (tArr.count > 1) ? tArr[1] : 0,
+            (tArr.count > 2) ? tArr[2] : 0
+        )
+
+        let q = simd_normalize(simd_quatf(
+            ix: (rArr.count > 0) ? rArr[0] : 0,
+            iy: (rArr.count > 1) ? rArr[1] : 0,
+            iz: (rArr.count > 2) ? rArr[2] : 0,
+            r:  (rArr.count > 3) ? rArr[3] : 1
+        ))
+
+        let s = SIMD3<Float>(
+            (sArr.count > 0) ? sArr[0] : 1,
+            (sArr.count > 1) ? sArr[1] : 1,
+            (sArr.count > 2) ? sArr[2] : 1
+        )
+
+        // local = T * R * S.
+        return simd_float4x4.translation(t) * simd_float4x4.rotation(q) * simd_float4x4.scale(s)
+    }
 }
 
