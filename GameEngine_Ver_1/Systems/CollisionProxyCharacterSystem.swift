@@ -98,6 +98,9 @@ enum CollisionProxyCharacterSystem {
         guard !proxiesModel.isEmpty else { return }
         let m = t.matrix
 
+        // Tolerance for stable resting contact (prevents grounded flicker).
+        let snapEps: Float = 0.004
+
         var minZ = Float.greatestFiniteMagnitude
         for b in proxiesModel {
             guard b.cornersModel.count == 8 else { continue }
@@ -107,12 +110,24 @@ enum CollisionProxyCharacterSystem {
             }
         }
 
+        // If slightly above ground but within tolerance, snap down and keep grounded.
+        if minZ >= 0, minZ < snapEps {
+            t.position.z -= minZ
+            grounded = true
+#if DEBUG
+            if debug {
+                print("[ColProxyJumpDbg] groundZ0 snap minZ=\(minZ) posZ->\(t.position.z)")
+            }
+#endif
+            return
+        }
+
         if minZ < 0 {
             t.position.z += (-minZ)
             grounded = true
 #if DEBUG
             if debug {
-                print("[ColProxyJumpDbg] groundZ0 minZ=\(minZ) posZ->\(t.position.z)")
+                print("[ColProxyJumpDbg] groundZ0 project minZ=\(minZ) posZ->\(t.position.z)")
             }
 #endif
         }
@@ -128,12 +143,19 @@ enum CollisionProxyCharacterSystem {
     ) {
         guard !proxiesModel.isEmpty else { return }
 
+        // Tolerance for "resting contact" on top faces (prevents missing jumps while moving).
+        let snapEps: Float = 0.006
+        let xyMargin: Float = 0.002
+
         // Treat AABB as an OBB with world axes.
         let cB = (aabb.min + aabb.max) * 0.5
         let eB = (aabb.max - aabb.min) * 0.5
         let uB = [SIMD3<Float>(1, 0, 0), SIMD3<Float>(0, 1, 0), SIMD3<Float>(0, 0, 1)]
 
         let m = t.matrix
+
+        // Smallest positive gap from any proxy corner to the AABB top plane within XY bounds.
+        var bestTopGap = Float.greatestFiniteMagnitude
 
         for b in proxiesModel {
             guard b.cornersModel.count == 8 else { continue }
@@ -143,7 +165,18 @@ enum CollisionProxyCharacterSystem {
             w.reserveCapacity(8)
             for c in b.cornersModel {
                 let v = m * SIMD4<Float>(c.x, c.y, c.z, 1)
-                w.append(SIMD3<Float>(v.x, v.y, v.z))
+                let pW = SIMD3<Float>(v.x, v.y, v.z)
+                w.append(pW)
+
+                // Candidate support corner: within top face footprint (XY) and above top plane (Z).
+                if pW.x >= aabb.min.x - xyMargin, pW.x <= aabb.max.x + xyMargin,
+                   pW.y >= aabb.min.y - xyMargin, pW.y <= aabb.max.y + xyMargin
+                {
+                    let gap = pW.z - aabb.max.z
+                    if gap >= 0, gap < bestTopGap {
+                        bestTopGap = gap
+                    }
+                }
             }
 
             // Corner ordering is consistent: 0=c000, 1=c100, 3=c010, 4=c001.
@@ -190,6 +223,22 @@ enum CollisionProxyCharacterSystem {
                 if vn < 0 { velocity -= contactN * vn }
                 if contactN.z > 0.7 { grounded = true }
             }
+        }
+
+        // If no penetrating contact but we are extremely close above the top plane, snap down and ground.
+        if !grounded,
+           bestTopGap.isFinite,
+           bestTopGap < snapEps,
+           velocity.z <= 0
+        {
+            t.position.z -= bestTopGap
+            velocity.z = 0
+            grounded = true
+#if DEBUG
+            if debug {
+                print("[ColProxyJumpDbg] snapTop gap=\(bestTopGap) posZ->\(t.position.z)")
+            }
+#endif
         }
     }
 
