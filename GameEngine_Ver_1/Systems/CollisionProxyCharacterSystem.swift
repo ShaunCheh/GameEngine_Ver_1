@@ -7,9 +7,33 @@ import simd
 /// - Proxies are stored in MODEL space (glTF model space) as 8 corners per box.
 /// - Each step integrates velocity, then projects out penetrations against static colliders.
 enum CollisionProxyCharacterSystem {
+#if DEBUG
+    private static var debugLogEntity: EntityId?
+    private static var debugLogStepsRemaining: Int = 0
+
+    /// Arm debug logging for a specific entity for the next `steps` calls to `step(...)`.
+    static func debugArm(entity: EntityId, steps: Int = 1) {
+        debugLogEntity = entity
+        debugLogStepsRemaining = max(debugLogStepsRemaining, max(0, steps))
+    }
+#endif
+
     static func step(world: inout World, entity: EntityId, dt: Float) {
         if dt <= 0 { return }
         guard var comp = world.physics.collisionProxyCharacters[entity] else { return }
+
+        #if DEBUG
+        let debugThisStep: Bool = {
+            guard debugLogStepsRemaining > 0, debugLogEntity == entity else { return false }
+            debugLogStepsRemaining -= 1
+            if debugLogStepsRemaining <= 0 {
+                debugLogEntity = nil
+            }
+            return true
+        }()
+        #else
+        let debugThisStep: Bool = false
+        #endif
 
         // Root pose (WORLD).
         var t = world.transforms[entity] ?? .identity
@@ -21,6 +45,12 @@ enum CollisionProxyCharacterSystem {
         comp.velocity += world.physics.solver.gravity * dt
         t.position += comp.velocity * dt
 
+#if DEBUG
+        if debugThisStep {
+            print("[ColProxyJumpDbg] preSolve pos=\(t.position) v=\(comp.velocity)")
+        }
+#endif
+
         // Project out collisions (iterative).
         let iters = max(1, comp.solverIterations)
         for _ in 0..<iters {
@@ -30,15 +60,28 @@ enum CollisionProxyCharacterSystem {
                        : world.physics.staticCollidersOrdered) {
                 switch sc {
                 case .groundZ0:
-                    resolveCompoundVsGroundZ0(transform: &t, proxiesModel: comp.proxiesModel, grounded: &comp.isGrounded)
+                    resolveCompoundVsGroundZ0(transform: &t,
+                                              proxiesModel: comp.proxiesModel,
+                                              grounded: &comp.isGrounded,
+                                              debug: debugThisStep)
                 case .aabb(let aabb):
-                    resolveCompoundVsAABB(transform: &t, proxiesModel: comp.proxiesModel, aabb: aabb, velocity: &comp.velocity, grounded: &comp.isGrounded)
+                    resolveCompoundVsAABB(transform: &t,
+                                          proxiesModel: comp.proxiesModel,
+                                          aabb: aabb,
+                                          velocity: &comp.velocity,
+                                          grounded: &comp.isGrounded,
+                                          debug: debugThisStep)
                 }
             }
         }
 
         // Update velocity from corrected motion.
         comp.velocity = (t.position - prevPos) / dt
+        // If grounded, don't keep a downward velocity (prevents "micro-falling" that can
+        // intermittently clear grounded state and make jump edges feel unresponsive).
+        if comp.isGrounded, comp.velocity.z < 0 {
+            comp.velocity.z = 0
+        }
 
         world.transforms[entity] = t
         world.physics.collisionProxyCharacters[entity] = comp
@@ -49,7 +92,8 @@ enum CollisionProxyCharacterSystem {
     private static func resolveCompoundVsGroundZ0(
         transform t: inout Transform,
         proxiesModel: [GltfCollisionProxyLoader.BoxProxy],
-        grounded: inout Bool
+        grounded: inout Bool,
+        debug: Bool
     ) {
         guard !proxiesModel.isEmpty else { return }
         let m = t.matrix
@@ -66,6 +110,11 @@ enum CollisionProxyCharacterSystem {
         if minZ < 0 {
             t.position.z += (-minZ)
             grounded = true
+#if DEBUG
+            if debug {
+                print("[ColProxyJumpDbg] groundZ0 minZ=\(minZ) posZ->\(t.position.z)")
+            }
+#endif
         }
     }
 
@@ -74,7 +123,8 @@ enum CollisionProxyCharacterSystem {
         proxiesModel: [GltfCollisionProxyLoader.BoxProxy],
         aabb: PhysicsAABB,
         velocity: inout SIMD3<Float>,
-        grounded: inout Bool
+        grounded: inout Bool,
+        debug: Bool
     ) {
         guard !proxiesModel.isEmpty else { return }
 
@@ -109,12 +159,36 @@ enum CollisionProxyCharacterSystem {
             let eA = SIMD3<Float>(uxLen * 0.5, uyLen * 0.5, uzLen * 0.5)
 
             if let mtv = obbVsObbMTV(cA: cA, uA: uA, eA: eA, cB: cB, uB: uB, eB: eB) {
+#if DEBUG
+                if debug {
+                    // NOTE:
+                    // - `mtv.translation` is applied to A (character) to move it OUT of B (collider).
+                    // - `mtv.normal` is currently defined by SAT selection and may not match the desired
+                    //   "contact normal" convention; we log both it and its negation to diagnose sign issues.
+                    let n = mtv.normal
+                    let nFlip = -n
+                    print("[ColProxyJumpDbg] aabb min=\(aabb.min) max=\(aabb.max)"
+                          + " mtvN=\(n) mtvT=\(mtv.translation)"
+                          + " n.z=\(n.z) (-n).z=\(nFlip.z)"
+                          + " grounded(n)=\((n.z > 0.7) ? 1 : 0) grounded(-n)=\((nFlip.z > 0.7) ? 1 : 0)"
+                    )
+                }
+#endif
                 t.position += mtv.translation
 
-                // Kill inward velocity along mtv normal.
-                let vn = simd_dot(velocity, mtv.normal)
-                if vn < 0 { velocity -= mtv.normal * vn }
-                if mtv.normal.z > 0.7 { grounded = true }
+                // Treat contact normal as "from collider (B) pointing to character (A)".
+                // Our MTV helper returns a normal whose sign is opposite to the translation direction,
+                // so use `-mtv.normal` for grounded + kill-inward checks.
+                let contactN = -mtv.normal
+                let vn = simd_dot(velocity, contactN)
+#if DEBUG
+                if debug {
+                    let vnAlt = simd_dot(velocity, mtv.normal)
+                    print("[ColProxyJumpDbg] v=\(velocity) vn(contact)=\((vn)) vn(mtvN)=\((vnAlt)) contactN=\(contactN)")
+                }
+#endif
+                if vn < 0 { velocity -= contactN * vn }
+                if contactN.z > 0.7 { grounded = true }
             }
         }
     }

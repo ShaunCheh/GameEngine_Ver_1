@@ -820,6 +820,12 @@ final class Nier2BScene {
         var steps = 0
         var jumpPending = jumpPressedEdge
         while world.physics.simAccumulator >= fixedDt, steps < maxSteps {
+#if DEBUG
+            let debugJumpThisSubstep = jumpPending
+            if debugJumpThisSubstep {
+                print("[JumpDbg] jumpEdge=1 mode=\(characterCollisionMode)")
+            }
+#endif
             // Movement basis (Do #1 fix):
             // Use the camera yaw angle to derive a stable heading on world XY, instead of using (pivot-eye)
             // which is affected by spring/lag and can drift during strafing.
@@ -846,6 +852,16 @@ final class Nier2BScene {
             var velocityAfter = SIMD3<Float>(0, 0, 0)
             switch characterCollisionMode {
             case .sphere:
+#if DEBUG
+                let groundedBeforeCtrlSphere = world.physics.sphereBodies[characterEntity]?.body.isGrounded ?? false
+#else
+                let groundedBeforeCtrlSphere = world.physics.sphereBodies[characterEntity]?.body.isGrounded ?? false
+#endif
+#if DEBUG
+                if debugJumpThisSubstep, let b = world.physics.sphereBodies[characterEntity]?.body {
+                    print("[JumpDbg] preCtrl sphere grounded=\(b.isGrounded ? 1 : 0) pos=\(b.position) v=\(b.velocity)")
+                }
+#endif
                 // Controller -> body velocity (horizontal) + jump impulse.
                 ThirdPersonControllerSystem.step(
                     world: &world,
@@ -856,13 +872,53 @@ final class Nier2BScene {
                     jumpPressedEdge: jumpPending,
                     dt: fixedDt
                 )
-                jumpPending = false
+#if DEBUG
+                if debugJumpThisSubstep, let b = world.physics.sphereBodies[characterEntity]?.body {
+                    print("[JumpDbg] postCtrl sphere grounded=\(b.isGrounded ? 1 : 0) v=\(b.velocity)")
+                }
+#endif
+                // Consume jump only if it actually fired (was grounded when controller ran).
+                if jumpPending, groundedBeforeCtrlSphere {
+                    jumpPending = false
+                }
 
                 // Physics integration + collisions: World sphere bodies -> solver -> write back transforms.
                 WorldPhysicsSystem.stepDynamicSphereBodies(world: &world, dt: fixedDt)
                 velocityAfter = world.physics.sphereBodies[characterEntity]?.body.velocity ?? .zero
+#if DEBUG
+                if debugJumpThisSubstep, let b = world.physics.sphereBodies[characterEntity]?.body {
+                    print("[JumpDbg] postPhys sphere grounded=\(b.isGrounded ? 1 : 0) pos=\(b.position) v=\(b.velocity)")
+                }
+#endif
+                // If the jump edge arrived while not grounded, but we became grounded after collision
+                // in this fixed-step, allow the jump to trigger now (prevents "can't jump on box" feel).
+                if jumpPending, var sb = world.physics.sphereBodies[characterEntity], sb.body.isGrounded {
+                    if let ctrlComp = world.physics.thirdPersonControllers[characterEntity] {
+                        sb.body.velocity.z = ctrlComp.controller.jumpSpeedUnitsPerSec
+                        sb.body.isGrounded = false
+                        world.physics.sphereBodies[characterEntity] = sb
+#if DEBUG
+                        if debugJumpThisSubstep {
+                            print("[JumpDbg] bufferedJump sphere v=\(sb.body.velocity)")
+                        }
+#endif
+                        jumpPending = false
+                        velocityAfter = sb.body.velocity
+                    }
+                }
 
             case .colProxyCompoundOBB:
+#if DEBUG
+                let groundedBeforeCtrlCol = world.physics.collisionProxyCharacters[characterEntity]?.isGrounded ?? false
+#else
+                let groundedBeforeCtrlCol = world.physics.collisionProxyCharacters[characterEntity]?.isGrounded ?? false
+#endif
+#if DEBUG
+                if debugJumpThisSubstep, let c = world.physics.collisionProxyCharacters[characterEntity] {
+                    let p = world.transforms[characterEntity]?.position ?? .zero
+                    print("[JumpDbg] preCtrl colProxy grounded=\(c.isGrounded ? 1 : 0) pos=\(p) v=\(c.velocity)")
+                }
+#endif
                 ProxyCharacterControllerSystem.step(
                     world: &world,
                     entity: characterEntity,
@@ -872,10 +928,43 @@ final class Nier2BScene {
                     jumpPressedEdge: jumpPending,
                     dt: fixedDt
                 )
-                jumpPending = false
+#if DEBUG
+                if debugJumpThisSubstep, let c = world.physics.collisionProxyCharacters[characterEntity] {
+                    print("[JumpDbg] postCtrl colProxy grounded=\(c.isGrounded ? 1 : 0) v=\(c.velocity)")
+                }
+#endif
+                // Consume jump only if it actually fired (was grounded when controller ran).
+                if jumpPending, groundedBeforeCtrlCol {
+                    jumpPending = false
+                }
 
+#if DEBUG
+                if debugJumpThisSubstep {
+                    CollisionProxyCharacterSystem.debugArm(entity: characterEntity, steps: 1)
+                }
+#endif
                 CollisionProxyCharacterSystem.step(world: &world, entity: characterEntity, dt: fixedDt)
                 velocityAfter = world.physics.collisionProxyCharacters[characterEntity]?.velocity ?? .zero
+#if DEBUG
+                if debugJumpThisSubstep, let c = world.physics.collisionProxyCharacters[characterEntity] {
+                    let p = world.transforms[characterEntity]?.position ?? .zero
+                    print("[JumpDbg] postColl colProxy grounded=\(c.isGrounded ? 1 : 0) pos=\(p) v=\(c.velocity)")
+                }
+#endif
+                // Same-step buffered jump: if we became grounded during collision solving, allow jump now.
+                if jumpPending, var c = world.physics.collisionProxyCharacters[characterEntity], c.isGrounded {
+                    let cfg = ProxyCharacterControllerSystem.Config()
+                    c.velocity.z = cfg.jumpSpeed
+                    c.isGrounded = false
+                    world.physics.collisionProxyCharacters[characterEntity] = c
+#if DEBUG
+                    if debugJumpThisSubstep {
+                        print("[JumpDbg] bufferedJump colProxy v=\(c.velocity)")
+                    }
+#endif
+                    jumpPending = false
+                    velocityAfter = c.velocity
+                }
             }
 
             // Walk animation (Scheme A): drive skinning palette from GLB animation when moving.
