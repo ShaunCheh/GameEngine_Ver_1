@@ -110,6 +110,13 @@ final class EngineRuntime {
         let mainViewportRectPx: CGRect = viewports.layout.viewports.first?.rectPxTopLeft ?? .zero
 
 #if os(macOS)
+        // Mouse unlock modifier (hold Option to release cursor).
+        let optionDown = rawInput.pressedKeys.contains(58) || rawInput.pressedKeys.contains(61) // L/R Option
+#else
+        let optionDown = false
+#endif
+
+#if os(macOS)
         // Toggle menu (ESC): keyCode 53 on typical macOS hardware.
         let escKeyCode = 53
         if rawInput.pressedKeys.contains(escKeyCode), !prevPressedKeys.contains(escKeyCode) {
@@ -118,6 +125,7 @@ final class EngineRuntime {
         }
         prevPressedKeys = rawInput.pressedKeys
 #endif
+        let menuVisibleBeforeUI = isMenuVisible
 
         // UI (menu overlay)
         let display = presentation.state
@@ -153,6 +161,21 @@ final class EngineRuntime {
             ui.endPanel()
         }
 
+        // Top-left menu button (HUD). Click to toggle the same menu as ESC.
+        do {
+            let safeLeftPx = display.safeAreaInsets.left * s
+            let safeTopPx = display.safeAreaInsets.top * s
+            let marginPx = 12 * s
+            let w = 96 * s
+            let h = ui.style.widgetHeight
+            let r = CGRect(x: safeLeftPx + marginPx, y: safeTopPx + marginPx, width: w, height: h)
+            let label = isMenuVisible ? "关闭" : "菜单"
+            if ui.buttonAt(label, rectPx: r) {
+                isMenuVisible.toggle()
+                demoScene.onMenuVisibilityChanged(isVisible: isMenuVisible, rawPressedKeys: rawInput.pressedKeys)
+            }
+        }
+
         let drawList = ui.endFrame()
         if !drawList.isEmpty {
             uiFrame = RenderUIFrame(drawList: drawList, atlasTexture: uiFontAtlas.texture)
@@ -160,7 +183,7 @@ final class EngineRuntime {
 
         // If menu is visible, UI captures input (simulation still runs, controls are disabled).
         var sceneInput = rawInput
-        if isMenuVisible {
+        if menuVisibleBeforeUI || isMenuVisible {
             sceneInput.pointerDeltaPx = .zero
             sceneInput.scrollDelta = .zero
             sceneInput.magnificationDelta = 0
@@ -169,11 +192,15 @@ final class EngineRuntime {
             sceneInput.pressedKeys = []
             sceneInput.touches = []
             sceneInput.hasPointerPositionPx = false
+        } else if optionDown {
+            // When cursor is released (Option held), prevent mouse movement from driving camera look.
+            sceneInput.pointerDeltaPx = .zero
         }
         demoScene.update(input: sceneInput, viewportRectPxTopLeft: mainViewportRectPx)
 
         // Pointer capture (FPS-style): lock cursor to window center in Fly mode (macOS).
-        let captureMode: PresentationSystem.PointerCaptureMode = (isMenuVisible || !demoScene.wantsPointerLockedToCenter) ? .free : .lockedCenter
+        let captureMode: PresentationSystem.PointerCaptureMode =
+            (isMenuVisible || optionDown || !demoScene.wantsPointerLockedToCenter) ? .free : .lockedCenter
         presentation.enqueuePointerCapture(captureMode)
         presentation.flushControlCommands() // apply immediately in the same frame
 

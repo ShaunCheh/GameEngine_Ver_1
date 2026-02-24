@@ -178,6 +178,40 @@ final class ImmediateUI {
         return clicked
     }
 
+    /// Absolute-position button (does NOT affect layout cursor).
+    ///
+    /// Use this for HUD-style fixed controls (e.g. top-left menu button).
+    @discardableResult
+    func buttonAt(_ label: String, rectPx r: CGRect) -> Bool {
+        let id = makeId(label)
+        let h = r.height
+
+        let hovered = hasPointerPos && r.contains(pointerPosPx)
+        if hovered { hotId = id }
+
+        if hovered && mousePressedEdge {
+            activeId = id
+        }
+
+        var clicked = false
+        if activeId == id && mouseReleasedEdge {
+            clicked = hovered
+            activeId = 0
+        }
+
+        let bg: SIMD4<Float> = {
+            if activeId == id { return style.widgetBgActive }
+            if hovered { return style.widgetBgHover }
+            return style.widgetBg
+        }()
+        fillRect(r, bg)
+        strokeRect(r, style.widgetBorder, thickness: 1)
+        drawText(label,
+                 topLeftPx: CGPoint(x: r.minX + 10, y: r.minY + (h - fontLineHeightPx()) * 0.5),
+                 color: style.text)
+        return clicked
+    }
+
     @discardableResult
     func checkbox(_ label: String, value: inout Bool) -> Bool {
         let id = makeId(label)
