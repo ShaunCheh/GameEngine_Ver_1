@@ -28,7 +28,8 @@ final class EngineRuntime {
     // Immediate-mode UI (menu overlay).
     private var ui = ImmediateUI()
     private let uiFontAtlas: CoreTextFontAtlas
-    private var isMenuVisible: Bool = false
+    private let debugMenuRegistry = DebugMenuRegistry()
+    private var debugMenuState = DebugMenuState()
 #if os(macOS)
     private var prevPressedKeys: Set<InputSystem.KeyCode> = []
 #endif
@@ -96,6 +97,8 @@ final class EngineRuntime {
             fatalError("MTKView.device must be set before creating UI font atlas")
         }
         self.uiFontAtlas = CoreTextFontAtlas(device: dev)
+
+        debugMenuRegistry.register(provider: demoScene)
     }
 
     func refreshPresentationSample() {
@@ -120,12 +123,11 @@ final class EngineRuntime {
         // Toggle menu (ESC): keyCode 53 on typical macOS hardware.
         let escKeyCode = 53
         if rawInput.pressedKeys.contains(escKeyCode), !prevPressedKeys.contains(escKeyCode) {
-            isMenuVisible.toggle()
-            demoScene.onMenuVisibilityChanged(isVisible: isMenuVisible, rawPressedKeys: rawInput.pressedKeys)
+            toggleMenuVisible(rawPressedKeys: rawInput.pressedKeys)
         }
         prevPressedKeys = rawInput.pressedKeys
 #endif
-        let menuVisibleBeforeUI = isMenuVisible
+        let menuVisibleBeforeUI = debugMenuState.isVisible
 
         // UI (menu overlay)
         let display = presentation.state
@@ -140,7 +142,7 @@ final class EngineRuntime {
         ui.beginFrame(windowSizePx: windowSizePx, input: rawInput, fontAtlas: uiFontAtlas)
 
         var uiFrame: RenderUIFrame? = nil
-        if isMenuVisible {
+        if debugMenuState.isVisible {
             ui.dimBackground()
 
             let s = max(1.0, display.scale)
@@ -150,29 +152,29 @@ final class EngineRuntime {
             let panelY = max(20 * s, (windowSizePx.height - panelH) * 0.5)
             let panel = CGRect(x: panelX, y: panelY, width: panelW, height: panelH)
 
-            ui.beginMenuPanel(title: "菜单 / Menu", rectPx: panel)
+            let sections = debugMenuRegistry.sections()
+            let title = DebugMenuRenderer.currentTitle(sections: sections, state: &debugMenuState)
+            ui.beginMenuPanel(title: "\(title)##debugMenu.panel", rectPx: panel)
 
-            if ui.button("继续 / Resume") {
-                isMenuVisible = false
-                demoScene.onMenuVisibilityChanged(isVisible: isMenuVisible, rawPressedKeys: rawInput.pressedKeys)
+            // Close is now inside the menu (top-left HUD button is hidden while menu is open).
+            if ui.button("关闭 / Close##debugMenu.action.close") {
+                setMenuVisible(false, rawPressedKeys: rawInput.pressedKeys)
             }
 
-            demoScene.buildMenu(ui: ui)
+            DebugMenuRenderer.renderContents(ui: ui, sections: sections, state: &debugMenuState)
             ui.endPanel()
         }
 
-        // Top-left menu button (HUD). Click to toggle the same menu as ESC.
-        do {
+        // Top-left menu button (HUD). Only shown when the menu is NOT visible.
+        if !debugMenuState.isVisible {
             let safeLeftPx = display.safeAreaInsets.left * s
             let safeTopPx = display.safeAreaInsets.top * s
             let marginPx = 12 * s
             let w = 96 * s
             let h = ui.style.widgetHeight
             let r = CGRect(x: safeLeftPx + marginPx, y: safeTopPx + marginPx, width: w, height: h)
-            let label = isMenuVisible ? "关闭" : "菜单"
-            if ui.buttonAt(label, rectPx: r) {
-                isMenuVisible.toggle()
-                demoScene.onMenuVisibilityChanged(isVisible: isMenuVisible, rawPressedKeys: rawInput.pressedKeys)
+            if ui.buttonAt("菜单##debugMenu.hud.open", rectPx: r) {
+                setMenuVisible(true, rawPressedKeys: rawInput.pressedKeys)
             }
         }
 
@@ -183,7 +185,7 @@ final class EngineRuntime {
 
         // If menu is visible, UI captures input (simulation still runs, controls are disabled).
         var sceneInput = rawInput
-        if menuVisibleBeforeUI || isMenuVisible {
+        if menuVisibleBeforeUI || debugMenuState.isVisible {
             sceneInput.pointerDeltaPx = .zero
             sceneInput.scrollDelta = .zero
             sceneInput.magnificationDelta = 0
@@ -200,7 +202,7 @@ final class EngineRuntime {
 
         // Pointer capture (FPS-style): lock cursor to window center in Fly mode (macOS).
         let captureMode: PresentationSystem.PointerCaptureMode =
-            (isMenuVisible || optionDown || !demoScene.wantsPointerLockedToCenter) ? .free : .lockedCenter
+            (debugMenuState.isVisible || optionDown || !demoScene.wantsPointerLockedToCenter) ? .free : .lockedCenter
         presentation.enqueuePointerCapture(captureMode)
         presentation.flushControlCommands() // apply immediately in the same frame
 
@@ -210,6 +212,21 @@ final class EngineRuntime {
                                 debugLineBatches: demoScene.renderDebugLineBatches,
                                 ui: uiFrame)
         renderer.drawFrame(frame: frame)
+    }
+
+    // MARK: - Debug menu visibility
+
+    private func setMenuVisible(_ visible: Bool, rawPressedKeys: Set<InputSystem.KeyCode>) {
+        guard debugMenuState.isVisible != visible else { return }
+        debugMenuState.isVisible = visible
+        if !visible {
+            debugMenuState.resetNavigation()
+        }
+        demoScene.onMenuVisibilityChanged(isVisible: visible, rawPressedKeys: rawPressedKeys)
+    }
+
+    private func toggleMenuVisible(rawPressedKeys: Set<InputSystem.KeyCode>) {
+        setMenuVisible(!debugMenuState.isVisible, rawPressedKeys: rawPressedKeys)
     }
 
     func onFocusLost() {

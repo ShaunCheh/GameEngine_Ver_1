@@ -3,7 +3,7 @@ import QuartzCore
 import simd
 
 /// Demo scene: render `nier_2b.stl` with the same orbit-camera interaction as `CubeDemoScene`.
-final class Nier2BScene {
+final class Nier2BScene: DebugMenuSectionProviding {
     struct FrameState {
         var viewMatrix: simd_float4x4
         var modelMatrix: simd_float4x4
@@ -1310,23 +1310,54 @@ final class Nier2BScene {
         frameState.modelMatrix = objectModelMatrix
     }
 
-    // MARK: - Menu (Immediate UI)
+    // MARK: - Debug menu (data-driven)
 
-    func buildMenu(ui: ImmediateUI) {
-        // Character render debug toggles (live-edit world renderable component).
-        if var r = world.renderables[characterEntity] {
-            var axes = r.debugDrawAxes
-            if ui.checkbox("显示坐标轴 (Axes)", value: &axes) {
-                r.debugDrawAxes = axes
-                world.renderables[characterEntity] = r
-            }
+    func debugMenuSections() -> [DebugMenuSection] {
+        [
+            DebugMenuSection(
+                id: "nier2b.render",
+                title: "渲染 / Render",
+                order: 100,
+                nodes: { [weak self] in
+                    self?.debugMenuRenderNodes() ?? []
+                }
+            ),
+        ]
+    }
 
-            var skel = r.debugDrawSkeleton
-            if ui.checkbox("显示骨架 (Skeleton)", value: &skel) {
-                r.debugDrawSkeleton = skel
-                world.renderables[characterEntity] = r
-            }
-        }
+    private func debugMenuRenderNodes() -> [DebugMenuNode] {
+        [
+            .toggleBool(
+                id: "nier2b.render.axes",
+                title: "显示坐标轴 (Axes)",
+                get: { [weak self] in
+                    guard let self,
+                          let r = self.world.renderables[self.characterEntity] else { return false }
+                    return r.debugDrawAxes
+                },
+                set: { [weak self] newValue in
+                    guard let self,
+                          var r = self.world.renderables[self.characterEntity] else { return }
+                    r.debugDrawAxes = newValue
+                    self.world.renderables[self.characterEntity] = r
+                }
+            ),
+            .toggleBool(
+                id: "nier2b.render.skeleton",
+                title: "显示骨架 (Skeleton)",
+                get: { [weak self] in
+                    guard let self,
+                          let r = self.world.renderables[self.characterEntity] else { return false }
+                    return r.debugDrawSkeleton
+                },
+                set: { [weak self] newValue in
+                    guard let self,
+                          var r = self.world.renderables[self.characterEntity] else { return }
+                    r.debugDrawSkeleton = newValue
+                    self.world.renderables[self.characterEntity] = r
+                }
+            ),
+        ]
     }
 
     func onMenuVisibilityChanged(isVisible: Bool, rawPressedKeys: Set<InputSystem.KeyCode>) {

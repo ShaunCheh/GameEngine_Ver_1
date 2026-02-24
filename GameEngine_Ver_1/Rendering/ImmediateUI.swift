@@ -114,12 +114,23 @@ final class ImmediateUI {
 
     // MARK: - Public widgets
 
+    private func splitLabel(_ label: String) -> (display: String, idSeed: String) {
+        guard let r = label.range(of: "##") else {
+            return (label, label)
+        }
+        let display = String(label[..<r.lowerBound])
+        let idPart = String(label[r.upperBound...])
+        let idSeed = idPart.isEmpty ? display : idPart
+        return (display, idSeed)
+    }
+
     func dimBackground() {
         guard windowSizePx.width > 1, windowSizePx.height > 1 else { return }
         fillRect(CGRect(x: 0, y: 0, width: windowSizePx.width, height: windowSizePx.height), style.dimBg)
     }
 
     func beginMenuPanel(title: String, rectPx: CGRect) {
+        let (titleDisplay, titleIdSeed) = splitLabel(title)
         panelRect = rectPx
 
         // Panel background + border.
@@ -129,14 +140,14 @@ final class ImmediateUI {
         // Title
         let titleX = rectPx.minX + style.padding
         let titleY = rectPx.minY + (style.padding * 0.5)
-        drawText(title, topLeftPx: CGPoint(x: titleX, y: titleY), color: style.text)
+        drawText(titleDisplay, topLeftPx: CGPoint(x: titleX, y: titleY), color: style.text)
 
         // Layout cursor starts below title.
         cursor = CGPoint(x: rectPx.minX + style.padding,
                          y: rectPx.minY + style.panelTitleHeight + style.padding)
         contentMaxX = rectPx.maxX - style.padding
 
-        pushId(title)
+        pushId(titleIdSeed)
     }
 
     func endPanel() {
@@ -146,7 +157,8 @@ final class ImmediateUI {
 
     @discardableResult
     func button(_ label: String, widthPx: CGFloat? = nil) -> Bool {
-        let id = makeId(label)
+        let (display, idSeed) = splitLabel(label)
+        let id = makeId(idSeed)
         let h = style.widgetHeight
         let w: CGFloat = widthPx ?? max(120, min(contentMaxX - cursor.x, 360))
         let r = CGRect(x: cursor.x, y: cursor.y, width: w, height: h)
@@ -172,7 +184,7 @@ final class ImmediateUI {
         }()
         fillRect(r, bg)
         strokeRect(r, style.widgetBorder, thickness: 1)
-        drawText(label,
+        drawText(display,
                  topLeftPx: CGPoint(x: r.minX + 10, y: r.minY + (h - fontLineHeightPx()) * 0.5),
                  color: style.text)
         return clicked
@@ -183,7 +195,8 @@ final class ImmediateUI {
     /// Use this for HUD-style fixed controls (e.g. top-left menu button).
     @discardableResult
     func buttonAt(_ label: String, rectPx r: CGRect) -> Bool {
-        let id = makeId(label)
+        let (display, idSeed) = splitLabel(label)
+        let id = makeId(idSeed)
         let h = r.height
 
         let hovered = hasPointerPos && r.contains(pointerPosPx)
@@ -206,7 +219,7 @@ final class ImmediateUI {
         }()
         fillRect(r, bg)
         strokeRect(r, style.widgetBorder, thickness: 1)
-        drawText(label,
+        drawText(display,
                  topLeftPx: CGPoint(x: r.minX + 10, y: r.minY + (h - fontLineHeightPx()) * 0.5),
                  color: style.text)
         return clicked
@@ -214,7 +227,8 @@ final class ImmediateUI {
 
     @discardableResult
     func checkbox(_ label: String, value: inout Bool) -> Bool {
-        let id = makeId(label)
+        let (display, idSeed) = splitLabel(label)
+        let id = makeId(idSeed)
         let h = max(style.widgetHeight, style.checkboxSize + 6)
         let w = max(220, min(contentMaxX - cursor.x, 420))
         let r = CGRect(x: cursor.x, y: cursor.y, width: w, height: h)
@@ -251,7 +265,7 @@ final class ImmediateUI {
         strokeRect(box, style.widgetBorder, thickness: 1)
 
         // Label
-        drawText(label,
+        drawText(display,
                  topLeftPx: CGPoint(x: box.maxX + 10, y: r.minY + (h - fontLineHeightPx()) * 0.5),
                  color: style.text)
 
