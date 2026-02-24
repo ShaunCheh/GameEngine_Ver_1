@@ -25,6 +25,14 @@ final class EngineRuntime {
     let renderer: Renderer
     private let demoScene = Nier2BScene()
 
+    // Immediate-mode UI (menu overlay).
+    private var ui = ImmediateUI()
+    private let uiFontAtlas: CoreTextFontAtlas
+    private var isMenuVisible: Bool = false
+#if os(macOS)
+    private var prevPressedKeys: Set<InputSystem.KeyCode> = []
+#endif
+
     init(
         mtkView: MTKView,
         viewportPolicy: ViewportSystem.ViewportPolicy,
@@ -83,6 +91,11 @@ final class EngineRuntime {
             mtkView: mtkView,
             viewports: viewports
         )
+
+        guard let dev = mtkView.device else {
+            fatalError("MTKView.device must be set before creating UI font atlas")
+        }
+        self.uiFontAtlas = CoreTextFontAtlas(device: dev)
     }
 
     func refreshPresentationSample() {
@@ -93,18 +106,82 @@ final class EngineRuntime {
         events.drain()
         presentation.flushControlCommands()
         input.commitFrame()
+        let rawInput = input.current
         let mainViewportRectPx: CGRect = viewports.layout.viewports.first?.rectPxTopLeft ?? .zero
-        demoScene.update(input: input.current, viewportRectPxTopLeft: mainViewportRectPx)
+
+#if os(macOS)
+        // Toggle menu (ESC): keyCode 53 on typical macOS hardware.
+        let escKeyCode = 53
+        if rawInput.pressedKeys.contains(escKeyCode), !prevPressedKeys.contains(escKeyCode) {
+            isMenuVisible.toggle()
+            demoScene.onMenuVisibilityChanged(isVisible: isMenuVisible, rawPressedKeys: rawInput.pressedKeys)
+        }
+        prevPressedKeys = rawInput.pressedKeys
+#endif
+
+        // UI (menu overlay)
+        let display = presentation.state
+        let windowSizePx = viewports.layout.windowPixelSize
+        let s = max(1.0, display.scale)
+        ui.style.padding = 14 * s
+        ui.style.itemSpacing = 10 * s
+        ui.style.panelTitleHeight = 28 * s
+        ui.style.widgetHeight = 30 * s
+        ui.style.checkboxSize = 18 * s
+        uiFontAtlas.setFontSizePxIfNeeded(16.0 * s)
+        ui.beginFrame(windowSizePx: windowSizePx, input: rawInput, fontAtlas: uiFontAtlas)
+
+        var uiFrame: RenderUIFrame? = nil
+        if isMenuVisible {
+            ui.dimBackground()
+
+            let s = max(1.0, display.scale)
+            let panelW = min(windowSizePx.width - (40 * s), 520 * s)
+            let panelH = min(windowSizePx.height - (40 * s), 340 * s)
+            let panelX = max(20 * s, (windowSizePx.width - panelW) * 0.5)
+            let panelY = max(20 * s, (windowSizePx.height - panelH) * 0.5)
+            let panel = CGRect(x: panelX, y: panelY, width: panelW, height: panelH)
+
+            ui.beginMenuPanel(title: "菜单 / Menu", rectPx: panel)
+
+            if ui.button("继续 / Resume") {
+                isMenuVisible = false
+                demoScene.onMenuVisibilityChanged(isVisible: isMenuVisible, rawPressedKeys: rawInput.pressedKeys)
+            }
+
+            demoScene.buildMenu(ui: ui)
+            ui.endPanel()
+        }
+
+        let drawList = ui.endFrame()
+        if !drawList.isEmpty {
+            uiFrame = RenderUIFrame(drawList: drawList, atlasTexture: uiFontAtlas.texture)
+        }
+
+        // If menu is visible, UI captures input (simulation still runs, controls are disabled).
+        var sceneInput = rawInput
+        if isMenuVisible {
+            sceneInput.pointerDeltaPx = .zero
+            sceneInput.scrollDelta = .zero
+            sceneInput.magnificationDelta = 0
+            sceneInput.rotationDeltaRad = 0
+            sceneInput.pressedMouseButtons = []
+            sceneInput.pressedKeys = []
+            sceneInput.touches = []
+            sceneInput.hasPointerPositionPx = false
+        }
+        demoScene.update(input: sceneInput, viewportRectPxTopLeft: mainViewportRectPx)
 
         // Pointer capture (FPS-style): lock cursor to window center in Fly mode (macOS).
-        let captureMode: PresentationSystem.PointerCaptureMode = demoScene.wantsPointerLockedToCenter ? .lockedCenter : .free
+        let captureMode: PresentationSystem.PointerCaptureMode = (isMenuVisible || !demoScene.wantsPointerLockedToCenter) ? .free : .lockedCenter
         presentation.enqueuePointerCapture(captureMode)
         presentation.flushControlCommands() // apply immediately in the same frame
 
         let frame = RenderFrame(camera: demoScene.renderCamera,
                                 lighting: demoScene.renderLighting,
                                 items: demoScene.renderItems,
-                                debugLineBatches: demoScene.renderDebugLineBatches)
+                                debugLineBatches: demoScene.renderDebugLineBatches,
+                                ui: uiFrame)
         renderer.drawFrame(frame: frame)
     }
 

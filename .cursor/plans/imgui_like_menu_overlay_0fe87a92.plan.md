@@ -4,22 +4,22 @@ overview: 在 Metal 渲染里实现一个“ImGui 风格”的 immediate-mode UI
 todos:
   - id: render-ui-structs
     content: 新增 RenderUI 数据结构（顶点/索引/命令）并确定坐标约定
-    status: pending
+    status: completed
   - id: immediate-ui-core
     content: 实现 ImmediateUI Context + 基础控件（panel/button/checkbox）+ 产出 RenderUIDrawList
-    status: pending
+    status: completed
   - id: coretext-font-atlas
     content: 实现 CoreText 字形提取 + 动态 atlas（r8Unorm）+ Metal texture 更新
-    status: pending
+    status: completed
   - id: renderer-ui-pass
     content: Renderer 增加 UI pipeline（blend）+ 动态 buffer + overlay pass 绘制 drawList
-    status: pending
+    status: completed
   - id: engine-runtime-routing
     content: EngineRuntime 加 ESC toggle + 输入过滤（menu 开时禁用控制但继续仿真）+ 指针捕获策略
-    status: pending
+    status: completed
   - id: scene-menu-hooks
     content: Nier2BScene 提供 buildMenu + onMenuVisibilityChanged，同步 prevPressedKeys 并接入 axes/skeleton 开关
-    status: pending
+    status: completed
 isProject: false
 ---
 

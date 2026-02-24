@@ -1310,6 +1310,37 @@ final class Nier2BScene {
         frameState.modelMatrix = objectModelMatrix
     }
 
+    // MARK: - Menu (Immediate UI)
+
+    func buildMenu(ui: ImmediateUI) {
+        // Character render debug toggles (live-edit world renderable component).
+        if var r = world.renderables[characterEntity] {
+            var axes = r.debugDrawAxes
+            if ui.checkbox("显示坐标轴 (Axes)", value: &axes) {
+                r.debugDrawAxes = axes
+                world.renderables[characterEntity] = r
+            }
+
+            var skel = r.debugDrawSkeleton
+            if ui.checkbox("显示骨架 (Skeleton)", value: &skel) {
+                r.debugDrawSkeleton = skel
+                world.renderables[characterEntity] = r
+            }
+        }
+    }
+
+    func onMenuVisibilityChanged(isVisible: Bool, rawPressedKeys: Set<InputSystem.KeyCode>) {
+#if os(macOS)
+        // Prevent edge-triggered toggles from firing when closing the menu while keys are held.
+        if !isVisible {
+            prevPressedKeys = rawPressedKeys
+        }
+#endif
+        if !isVisible {
+            ThirdPersonControllerSystem.syncPrevPressedKeys(world: &world, entity: characterEntity, pressedKeys: rawPressedKeys)
+        }
+    }
+
     var renderCamera: RenderCamera {
         RenderCamera(viewMatrix: frameState.viewMatrix, lens: lens)
     }

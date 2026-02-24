@@ -186,3 +186,44 @@ fragment float4 fragment_lit(VertexOutLit in [[stage_in]],
     return float4(rgb, 1.0);
 }
 
+// MARK: - UI overlay (Immediate-mode)
+
+struct VertexInUI {
+    float2 posPx [[attribute(0)]];
+    float2 uv    [[attribute(1)]];
+    float4 color [[attribute(2)]];
+};
+
+struct UIUniforms {
+    float2 viewportSizePx;
+};
+
+struct VertexOutUI {
+    float4 position [[position]];
+    float2 uv;
+    float4 color;
+};
+
+vertex VertexOutUI vertex_ui(VertexInUI in [[stage_in]],
+                             constant UIUniforms& u [[buffer(1)]])
+{
+    VertexOutUI out;
+    // Input is window pixel space, origin at top-left, y down.
+    const float2 ndc = float2(
+        (in.posPx.x / max(u.viewportSizePx.x, 1.0)) * 2.0 - 1.0,
+        1.0 - (in.posPx.y / max(u.viewportSizePx.y, 1.0)) * 2.0
+    );
+    out.position = float4(ndc, 0.0, 1.0);
+    out.uv = in.uv;
+    out.color = in.color;
+    return out;
+}
+
+fragment float4 fragment_ui(VertexOutUI in [[stage_in]],
+                            texture2d<float> atlas [[texture(0)]],
+                            sampler s [[sampler(0)]])
+{
+    const float a = atlas.sample(s, in.uv).r;
+    return float4(in.color.rgb, in.color.a * a);
+}
+

@@ -10,17 +10,21 @@ struct RenderFrame {
     var items: [RenderItem]
     /// Optional debug-draw line batches (WORLD space).
     var debugLineBatches: [RenderLineBatch]
+    /// Optional UI overlay (window pixel space).
+    var ui: RenderUIFrame?
 
     init(
         camera: RenderCamera,
         lighting: RenderLightingRig,
         items: [RenderItem],
-        debugLineBatches: [RenderLineBatch] = []
+        debugLineBatches: [RenderLineBatch] = [],
+        ui: RenderUIFrame? = nil
     ) {
         self.camera = camera
         self.lighting = lighting
         self.items = items
         self.debugLineBatches = debugLineBatches
+        self.ui = ui
     }
 }
 

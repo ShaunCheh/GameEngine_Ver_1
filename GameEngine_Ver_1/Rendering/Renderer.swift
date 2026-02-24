@@ -107,6 +107,10 @@ final class Renderer {
         var normalMatrix: simd_float3x3
     }
 
+    private struct UIUniforms {
+        var viewportSizePx: SIMD2<Float>
+    }
+
     // MARK: - Core
 
     private let device: MTLDevice
@@ -120,6 +124,8 @@ final class Renderer {
     private let pipelineLit: MTLRenderPipelineState
     private let pipelineUnlitSkinned: MTLRenderPipelineState
     private let pipelineLitSkinned: MTLRenderPipelineState
+    private let pipelineUI: MTLRenderPipelineState
+    private let samplerUI: MTLSamplerState
     private let depthStateMesh: MTLDepthStencilState
     private let depthStateLines: MTLDepthStencilState
     /// Debug line depth state: depth test enabled, no depth writes.
@@ -157,6 +163,12 @@ final class Renderer {
     private var dynamicSkinPaletteBuffers: [MTLBuffer?] = [nil, nil, nil] // 3-frame ring
     private var dynamicSkinWriteHeadBytes: Int = 0
 
+    // Dynamic UI streaming (triangle vertices + indices).
+    private var dynamicUIVertexBuffers: [MTLBuffer?] = [nil, nil, nil] // 3-frame ring
+    private var dynamicUIIndexBuffers: [MTLBuffer?] = [nil, nil, nil]  // 3-frame ring
+    private var dynamicUIVertexWriteHeadBytes: Int = 0
+    private var dynamicUIIndexWriteHeadBytes: Int = 0
+
 #if DEBUG
     // Render debug logs are throttled to avoid console spam.
     private var renderDebugLogRemaining: Int = 40
@@ -191,6 +203,7 @@ final class Renderer {
         self.depthStateOverlayLines = Self.makeDepthState(device: device, compare: .always, writeEnabled: false)
         let vdPCN = Self.makeVertexDescriptorPCN()
         let vdSkinned = Self.makeVertexDescriptorSkinned()
+        let vdUI = Self.makeVertexDescriptorUI()
 
         self.pipelineUnlit = Self.makePipeline(
             device: device,
@@ -224,6 +237,27 @@ final class Renderer {
             vertexDescriptor: vdSkinned,
             label: "Pipeline.LitLambert.Skinned"
         )
+
+        self.pipelineUI = Self.makePipelineUI(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_ui",
+            fragmentFnName: "fragment_ui",
+            vertexDescriptor: vdUI,
+            label: "Pipeline.UI.Overlay"
+        )
+
+        let sampDesc = MTLSamplerDescriptor()
+        sampDesc.minFilter = .linear
+        sampDesc.magFilter = .linear
+        sampDesc.mipFilter = .notMipmapped
+        sampDesc.sAddressMode = .clampToEdge
+        sampDesc.tAddressMode = .clampToEdge
+        guard let samp = device.makeSamplerState(descriptor: sampDesc) else {
+            fatalError("Failed to create UI sampler")
+        }
+        self.samplerUI = samp
+
         self.lightingUniformsBuffer = LightingSystem.makeLightingBuffer(device: device)
     }
     
@@ -240,6 +274,8 @@ final class Renderer {
         dynamicLineFrameIndex = (dynamicLineFrameIndex + 1) % dynamicLineVertexBuffers.count
         dynamicLineWriteHeadBytes = 0
         dynamicSkinWriteHeadBytes = 0
+        dynamicUIVertexWriteHeadBytes = 0
+        dynamicUIIndexWriteHeadBytes = 0
     }
 
     /// Reset joint-matrix upload ring-buffer write head for a new frame.
@@ -314,6 +350,70 @@ final class Renderer {
         enc.setVertexBuffer(vb, offset: offset, index: index)
         dynamicLineWriteHeadBytes = required
         return count
+    }
+
+    /// Uploads `[RenderUIVertex]` into a reusable shared `MTLBuffer` and binds it as a vertex buffer.
+    /// Returns the vertex count (for draw calls).
+    private func bindDynamicUIVertices(_ vertices: [RenderUIVertex],
+                                       encoder enc: MTLRenderCommandEncoder,
+                                       at index: Int) -> Int {
+        let count = vertices.count
+        guard count > 0 else { return 0 }
+
+        let byteCount = count * MemoryLayout<RenderUIVertex>.stride
+        let offset = Self.alignUp(dynamicUIVertexWriteHeadBytes, 256)
+        let required = offset + byteCount
+
+        let current = dynamicUIVertexBuffers[dynamicLineFrameIndex]
+        if current == nil || current!.length < required {
+            let curCap = current?.length ?? 0
+            let newCap = max(required, max(16_384, curCap * 2))
+            guard let buf = device.makeBuffer(length: newCap, options: [.storageModeShared]) else {
+                return 0
+            }
+            buf.label = "Dynamic.UIVertices.RenderUIVertex[\(dynamicLineFrameIndex)]"
+            dynamicUIVertexBuffers[dynamicLineFrameIndex] = buf
+        }
+
+        guard let vb = dynamicUIVertexBuffers[dynamicLineFrameIndex] else { return 0 }
+        vertices.withUnsafeBytes { src in
+            guard let base = src.baseAddress else { return }
+            memcpy(vb.contents().advanced(by: offset), base, byteCount)
+        }
+
+        enc.setVertexBuffer(vb, offset: offset, index: index)
+        dynamicUIVertexWriteHeadBytes = required
+        return count
+    }
+
+    /// Uploads `[UInt32]` indices into a reusable shared `MTLBuffer`.
+    private func bindDynamicUIIndices(_ indices: [UInt32]) -> (buffer: MTLBuffer, offset: Int, count: Int)? {
+        let count = indices.count
+        guard count > 0 else { return nil }
+
+        let byteCount = count * MemoryLayout<UInt32>.stride
+        let offset = Self.alignUp(dynamicUIIndexWriteHeadBytes, 256)
+        let required = offset + byteCount
+
+        let current = dynamicUIIndexBuffers[dynamicLineFrameIndex]
+        if current == nil || current!.length < required {
+            let curCap = current?.length ?? 0
+            let newCap = max(required, max(16_384, curCap * 2))
+            guard let buf = device.makeBuffer(length: newCap, options: [.storageModeShared]) else {
+                return nil
+            }
+            buf.label = "Dynamic.UIIndices.UInt32[\(dynamicLineFrameIndex)]"
+            dynamicUIIndexBuffers[dynamicLineFrameIndex] = buf
+        }
+
+        guard let ib = dynamicUIIndexBuffers[dynamicLineFrameIndex] else { return nil }
+        indices.withUnsafeBytes { src in
+            guard let base = src.baseAddress else { return }
+            memcpy(ib.contents().advanced(by: offset), base, byteCount)
+        }
+
+        dynamicUIIndexWriteHeadBytes = required
+        return (ib, offset, count)
     }
 
     private func getOrLoadMesh(_ resource: RenderMeshResource) -> MeshGPU {
@@ -476,14 +576,16 @@ final class Renderer {
         drawFrame(camera: frame.camera,
                   lighting: frame.lighting,
                   items: frame.items,
-                  debugLineBatches: frame.debugLineBatches)
+                  debugLineBatches: frame.debugLineBatches,
+                  ui: frame.ui)
     }
 
     func drawFrame(
         camera: RenderCamera,
         lighting: RenderLightingRig,
         items: [RenderItem],
-        debugLineBatches: [RenderLineBatch] = []
+        debugLineBatches: [RenderLineBatch] = [],
+        ui: RenderUIFrame? = nil
     ) {
         guard let v = view else {
 #if DEBUG
@@ -747,6 +849,42 @@ final class Renderer {
             }
         }
 
+        // 4) UI overlay (optional): drawn once in full-window pixel space.
+        if let ui, !ui.drawList.isEmpty {
+            let W = layout.windowPixelSize.width
+            let H = layout.windowPixelSize.height
+            if W > 1, H > 1 {
+                enc.setViewport(MTLViewport(originX: 0,
+                                            originY: 0,
+                                            width: Double(W),
+                                            height: Double(H),
+                                            znear: 0,
+                                            zfar: 1))
+
+                enc.setRenderPipelineState(pipelineUI)
+                enc.setDepthStencilState(depthStateOverlayLines)
+                enc.setCullMode(.none)
+
+                var u = UIUniforms(viewportSizePx: SIMD2<Float>(Float(W), Float(H)))
+                enc.setVertexBytes(&u, length: MemoryLayout<UIUniforms>.stride, index: 1)
+
+                _ = bindDynamicUIVertices(ui.drawList.vertices, encoder: enc, at: 0)
+                if let idx = bindDynamicUIIndices(ui.drawList.indices) {
+                    enc.setFragmentTexture(ui.atlasTexture, index: 0)
+                    enc.setFragmentSamplerState(samplerUI, index: 0)
+
+                    for cmd in ui.drawList.cmds {
+                        let indexOffsetBytes = idx.offset + cmd.indexOffset * MemoryLayout<UInt32>.stride
+                        enc.drawIndexedPrimitives(type: .triangle,
+                                                  indexCount: cmd.indexCount,
+                                                  indexType: .uint32,
+                                                  indexBuffer: idx.buffer,
+                                                  indexBufferOffset: indexOffsetBytes)
+                    }
+                }
+            }
+        }
+
         enc.endEncoding()
         cmd.present(drawable)
         cmd.commit()
@@ -797,6 +935,25 @@ final class Renderer {
         return vd
     }
 
+    private static func makeVertexDescriptorUI() -> MTLVertexDescriptor {
+        let vd = MTLVertexDescriptor()
+        vd.attributes[0].format = .float2
+        vd.attributes[0].offset = MemoryLayout<RenderUIVertex>.offset(of: \.posPx) ?? 0
+        vd.attributes[0].bufferIndex = 0
+
+        vd.attributes[1].format = .float2
+        vd.attributes[1].offset = MemoryLayout<RenderUIVertex>.offset(of: \.uv) ?? MemoryLayout<SIMD2<Float>>.stride
+        vd.attributes[1].bufferIndex = 0
+
+        vd.attributes[2].format = .float4
+        vd.attributes[2].offset = MemoryLayout<RenderUIVertex>.offset(of: \.color) ?? (MemoryLayout<SIMD2<Float>>.stride * 2)
+        vd.attributes[2].bufferIndex = 0
+
+        vd.layouts[0].stride = MemoryLayout<RenderUIVertex>.stride
+        vd.layouts[0].stepFunction = .perVertex
+        return vd
+    }
+
     private static func makePipeline(
         device: MTLDevice,
         view: MTKView,
@@ -826,6 +983,49 @@ final class Renderer {
             return try device.makeRenderPipelineState(descriptor: desc)
         } catch {
             fatalError("Failed to create render pipeline state: \(error)")
+        }
+    }
+
+    private static func makePipelineUI(
+        device: MTLDevice,
+        view: MTKView,
+        vertexFnName: String,
+        fragmentFnName: String,
+        vertexDescriptor: MTLVertexDescriptor,
+        label: String
+    ) -> MTLRenderPipelineState {
+        guard let library = device.makeDefaultLibrary() else {
+            fatalError("Failed to create default Metal library (missing .metal sources?)")
+        }
+        guard let vertexFn = library.makeFunction(name: vertexFnName),
+              let fragFn = library.makeFunction(name: fragmentFnName) else {
+            fatalError("Failed to find Metal shader functions (\(vertexFnName) / \(fragmentFnName))")
+        }
+
+        let desc = MTLRenderPipelineDescriptor()
+        desc.label = label
+        desc.vertexFunction = vertexFn
+        desc.fragmentFunction = fragFn
+        desc.vertexDescriptor = vertexDescriptor
+        desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        desc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        desc.sampleCount = view.sampleCount
+
+        // Straight-alpha blending.
+        if let a = desc.colorAttachments[0] {
+            a.isBlendingEnabled = true
+            a.rgbBlendOperation = .add
+            a.alphaBlendOperation = .add
+            a.sourceRGBBlendFactor = .sourceAlpha
+            a.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            a.sourceAlphaBlendFactor = .one
+            a.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+
+        do {
+            return try device.makeRenderPipelineState(descriptor: desc)
+        } catch {
+            fatalError("Failed to create UI render pipeline state: \(error)")
         }
     }
 
