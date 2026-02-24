@@ -93,9 +93,16 @@ enum LightingSystem {
     /// - Parameters:
     ///   - rig: Scene-provided lighting rig (world lights + optional headlight).
     ///   - viewMatrix: Current camera view matrix (WORLD->VIEW).
-    ///   - buffer: Must be at least `gpuBufferLength` bytes.
-    static func writeGPUUniforms(rig: RenderLightingRig, viewMatrix: simd_float4x4, into buffer: MTLBuffer) {
-        precondition(buffer.length >= gpuBufferLength, "Lighting buffer too small")
+    ///   - buffer: Must be at least `byteOffset + gpuBufferLength` bytes.
+    ///   - byteOffset: Destination offset inside `buffer` (use aligned offsets for safety).
+    static func writeGPUUniforms(
+        rig: RenderLightingRig,
+        viewMatrix: simd_float4x4,
+        into buffer: MTLBuffer,
+        byteOffset: Int = 0
+    ) {
+        precondition(byteOffset >= 0, "byteOffset must be non-negative")
+        precondition(buffer.length >= byteOffset + gpuBufferLength, "Lighting buffer too small")
 
         // Build VIEW-space lights in stable order:
         // 1) worldLights (converted to VS)
@@ -157,7 +164,7 @@ enum LightingSystem {
         header.ambient = max(0, rig.ambientIntensity)
 
         // Write to buffer (header + fixed-size lights array).
-        let base = buffer.contents()
+        let base = buffer.contents().advanced(by: byteOffset)
         base.storeBytes(of: header, as: LightingHeaderGPU.self)
 
         let lightsBase = base.advanced(by: MemoryLayout<LightingHeaderGPU>.stride)

@@ -80,5 +80,41 @@ extension simd_float4x4 {
         let col3 = SIMD4<Float>(0, 0, wzScale, 0)
         return simd_float4x4(col0, col1, col2, col3)
     }
+
+    /// Right-handed orthographic projection with depth range \([0, 1]\) (Metal/D3D-style).
+    ///
+    /// Convention:
+    /// - In view space, objects in front of the camera have negative z.
+    /// - Near plane is at z = -nearZ, far plane is at z = -farZ.
+    static func orthographicRH_ZO(
+        left: Float,
+        right: Float,
+        bottom: Float,
+        top: Float,
+        nearZ: Float,
+        farZ: Float
+    ) -> simd_float4x4 {
+        precondition(right != left)
+        precondition(top != bottom)
+        precondition(nearZ > 0 && farZ > nearZ)
+
+        let rl = right - left
+        let tb = top - bottom
+        let nf = nearZ - farZ
+
+        let xScale = 2 / rl
+        let yScale = 2 / tb
+        let zScale = 1 / nf
+
+        let tx = -(right + left) / rl
+        let ty = -(top + bottom) / tb
+        let tz = nearZ / nf
+
+        let col0 = SIMD4<Float>(xScale, 0, 0, 0)
+        let col1 = SIMD4<Float>(0, yScale, 0, 0)
+        let col2 = SIMD4<Float>(0, 0, zScale, 0)
+        let col3 = SIMD4<Float>(tx, ty, tz, 1)
+        return simd_float4x4(col0, col1, col2, col3)
+    }
 }
 

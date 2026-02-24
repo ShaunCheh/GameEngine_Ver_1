@@ -30,6 +30,21 @@ struct PerspectiveLens: Equatable {
     }
 }
 
+/// Camera lens variants supported by the renderer.
+enum CameraLens: Equatable {
+    case perspective(PerspectiveLens)
+    case orthographic(OrthographicLens)
+
+    func projectionMatrix(aspect: Float) -> simd_float4x4 {
+        switch self {
+        case .perspective(let p):
+            return p.projectionMatrix(aspect: aspect)
+        case .orthographic(let o):
+            return o.projectionMatrix(aspect: aspect)
+        }
+    }
+}
+
 /// Render-facing camera data: view transform + lens.
 ///
 /// Purpose:
@@ -37,9 +52,19 @@ struct PerspectiveLens: Equatable {
 /// - Keep `Renderer` focused on drawing (it only needs view + lens, and computes projection per viewport aspect)
 struct RenderCamera: Equatable {
     var viewMatrix: simd_float4x4
-    var lens: PerspectiveLens
+    var lens: CameraLens
 
     init(viewMatrix: simd_float4x4, lens: PerspectiveLens) {
+        self.viewMatrix = viewMatrix
+        self.lens = .perspective(lens)
+    }
+
+    init(viewMatrix: simd_float4x4, lens: OrthographicLens) {
+        self.viewMatrix = viewMatrix
+        self.lens = .orthographic(lens)
+    }
+
+    init(viewMatrix: simd_float4x4, lens: CameraLens) {
         self.viewMatrix = viewMatrix
         self.lens = lens
     }

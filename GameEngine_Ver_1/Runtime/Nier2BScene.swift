@@ -1322,6 +1322,14 @@ final class Nier2BScene: DebugMenuSectionProviding {
                     self?.debugMenuRenderNodes() ?? []
                 }
             ),
+            DebugMenuSection(
+                id: "nier2b.preview",
+                title: "预览 / Preview",
+                order: 200,
+                nodes: { [weak self] in
+                    self?.debugMenuPreviewNodes() ?? []
+                }
+            ),
         ]
     }
 
@@ -1358,6 +1366,23 @@ final class Nier2BScene: DebugMenuSectionProviding {
                 }
             ),
         ]
+    }
+
+    private func debugMenuPreviewNodes() -> [DebugMenuNode] {
+        [
+            .page(
+                id: "nier2b.preview.threeView",
+                title: "模型三视图 / 3-View",
+                children: debugMenuRenderNodes()
+            )
+        ]
+    }
+
+    /// Preview focus point (WORLD space) for menu 3D previews.
+    ///
+    /// Used by `EngineRuntime` to build orthographic 3-view cameras in a menu page.
+    var menuPreviewFocusWorld: SIMD3<Float> {
+        objectPosition
     }
 
     func onMenuVisibilityChanged(isVisible: Bool, rawPressedKeys: Set<InputSystem.KeyCode>) {

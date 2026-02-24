@@ -145,7 +145,16 @@ final class Renderer {
     private var skeletonCache: [RenderMeshResource: GltfSkeletonLoader.SkeletonLines] = [:]
     private var restPoseJointMatricesCache: [String: [simd_float4x4]] = [:]
     private let fallbackMesh: MeshGPU
-    private let lightingUniformsBuffer: MTLBuffer
+    
+    // Dynamic lighting uniforms (per pass).
+    //
+    // Why a ring buffer?
+    // - We can render multiple passes per frame (main + menu preview sub-rects).
+    // - Each pass can have a different camera, so lighting must be converted to VIEW space per pass.
+    // - If we overwrite a single shared buffer region, earlier draw calls may read the *latest* data.
+    // - Fix: triple-buffered ring + per-pass offsets, same pattern as dynamic line/UI streaming.
+    private var dynamicLightingUniformBuffers: [MTLBuffer?] = [nil, nil, nil] // 3-frame ring
+    private var dynamicLightingWriteHeadBytes: Int = 0
     
     // Dynamic line vertex streaming (grid / axes labels / skeleton debug).
     // NOTE: `setVertexBytes` has a hard 4KB limit; large line vertex arrays must use a buffer.
@@ -257,8 +266,6 @@ final class Renderer {
             fatalError("Failed to create UI sampler")
         }
         self.samplerUI = samp
-
-        self.lightingUniformsBuffer = LightingSystem.makeLightingBuffer(device: device)
     }
     
     // MARK: - Dynamic buffer helpers
@@ -274,6 +281,7 @@ final class Renderer {
         dynamicLineFrameIndex = (dynamicLineFrameIndex + 1) % dynamicLineVertexBuffers.count
         dynamicLineWriteHeadBytes = 0
         dynamicSkinWriteHeadBytes = 0
+        dynamicLightingWriteHeadBytes = 0
         dynamicUIVertexWriteHeadBytes = 0
         dynamicUIIndexWriteHeadBytes = 0
     }
@@ -282,6 +290,39 @@ final class Renderer {
     private func beginDynamicSkinPaletteFrame() {
         // Uses the same 3-frame ring index as dynamic lines (`dynamicLineFrameIndex`).
         dynamicSkinWriteHeadBytes = 0
+    }
+
+    /// Uploads lighting uniforms into a per-frame ring buffer and binds it as a fragment buffer.
+    ///
+    /// IMPORTANT:
+    /// - We may encode multiple passes per frame with different cameras.
+    /// - Each pass needs its own VIEW-space lighting data.
+    /// - Using a single fixed offset would allow later writes to overwrite earlier pass uniforms.
+    private func bindDynamicLightingUniforms(
+        rig: RenderLightingRig,
+        viewMatrix: simd_float4x4,
+        encoder enc: MTLRenderCommandEncoder,
+        at index: Int
+    ) {
+        let byteCount = LightingSystem.gpuBufferLength
+        let offset = Self.alignUp(dynamicLightingWriteHeadBytes, 256)
+        let required = offset + byteCount
+
+        let current = dynamicLightingUniformBuffers[dynamicLineFrameIndex]
+        if current == nil || current!.length < required {
+            let curCap = current?.length ?? 0
+            let newCap = max(required, max(4096, curCap * 2))
+            guard let buf = device.makeBuffer(length: newCap, options: [.storageModeShared]) else {
+                return
+            }
+            buf.label = "Dynamic.LightingUniforms[\(dynamicLineFrameIndex)]"
+            dynamicLightingUniformBuffers[dynamicLineFrameIndex] = buf
+        }
+
+        guard let buf = dynamicLightingUniformBuffers[dynamicLineFrameIndex] else { return }
+        LightingSystem.writeGPUUniforms(rig: rig, viewMatrix: viewMatrix, into: buf, byteOffset: offset)
+        enc.setFragmentBuffer(buf, offset: offset, index: index)
+        dynamicLightingWriteHeadBytes = required
     }
 
     /// Uploads `[simd_float4x4]` into a reusable shared `MTLBuffer` and binds it as a vertex buffer.
@@ -577,6 +618,7 @@ final class Renderer {
                   lighting: frame.lighting,
                   items: frame.items,
                   debugLineBatches: frame.debugLineBatches,
+                  extraPasses: frame.extraPasses,
                   ui: frame.ui)
     }
 
@@ -585,6 +627,7 @@ final class Renderer {
         lighting: RenderLightingRig,
         items: [RenderItem],
         debugLineBatches: [RenderLineBatch] = [],
+        extraPasses: [RenderPass] = [],
         ui: RenderUIFrame? = nil
     ) {
         guard let v = view else {
@@ -653,12 +696,6 @@ final class Renderer {
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
 
-        // Lighting: Scene rig -> VIEW-space GPU buffer. (Only needed for lit items.)
-        let needsLighting = items.contains(where: { $0.shading == .litLambert })
-        if needsLighting {
-            LightingSystem.writeGPUUniforms(rig: lighting, viewMatrix: camera.viewMatrix, into: lightingUniformsBuffer)
-        }
-
         let layout = viewports.layout
         let windowPxH = layout.windowPixelSize.height
 
@@ -669,17 +706,23 @@ final class Renderer {
         }
 #endif
 
-        for vp in layout.viewports {
-            let r = vp.rectPxTopLeft
+        func drawRectPass(
+            rectPxTopLeft r: CGRect,
+            camera passCamera: RenderCamera,
+            lighting passLighting: RenderLightingRig,
+            items passItems: [RenderItem],
+            debugLineBatches passDebugLineBatches: [RenderLineBatch]
+        ) {
             if r.size.width <= 0 || r.size.height <= 0 {
 #if DEBUG
                 if renderDebugLogRemaining > 0 {
                     renderDebugLogRemaining -= 1
-                    print("[Renderer] skip viewport: rectPxTopLeft=\(r)")
+                    print("[Renderer] skip pass: rectPxTopLeft=\(r)")
                 }
 #endif
-                continue
+                return
             }
+
             let metalY = Double(windowPxH - (r.origin.y + r.size.height))
             enc.setViewport(MTLViewport(
                 originX: Double(r.origin.x),
@@ -691,18 +734,23 @@ final class Renderer {
             ))
 
             let aspect = Float(r.size.width / r.size.height)
-            let proj = camera.projectionMatrix(aspect: aspect)
-            let mvpWorld = proj * camera.viewMatrix
+            let proj = passCamera.projectionMatrix(aspect: aspect)
+            let mvpWorld = proj * passCamera.viewMatrix
+
+            // Lighting: Scene rig -> VIEW-space GPU uniforms (only needed for lit items).
+            if passItems.contains(where: { $0.shading == .litLambert }) {
+                bindDynamicLightingUniforms(rig: passLighting, viewMatrix: passCamera.viewMatrix, encoder: enc, at: 2)
+            }
 
             // 1) Render items (triangles first)
-            for item in items {
+            for item in passItems {
 #if DEBUG
                 if renderDebugLogRemaining > 0 {
                     renderDebugLogRemaining -= 1
                     print("[Renderer] draw item mesh=\(item.mesh) shading=\(item.shading) skin=\(item.skinningMode) axes=\(item.debugDrawAxes) skel=\(item.debugDrawSkeleton)")
                 }
 #endif
-                let viewModel = camera.viewMatrix * item.modelMatrix
+                let viewModel = passCamera.viewMatrix * item.modelMatrix
                 let mvp = proj * viewModel
 
                 let skinMats: [simd_float4x4]? = {
@@ -751,7 +799,6 @@ final class Renderer {
                     let normalMatrix = simd_transpose(simd_inverse(mv3))
                     var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
                     enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
-                    enc.setFragmentBuffer(lightingUniformsBuffer, offset: 0, index: 2)
                     if isSkinned {
                         bindDynamicJointMatrices(skinMats ?? [matrix_identity_float4x4], encoder: enc, at: 3)
                     }
@@ -769,14 +816,14 @@ final class Renderer {
             // 2) Debug line batches (unlit lines, world-space)
             //
             // Draw AFTER triangles with depth testing enabled so the mesh occludes the lines where appropriate.
-            if !debugLineBatches.isEmpty {
+            if !passDebugLineBatches.isEmpty {
                 enc.setRenderPipelineState(pipelineUnlit)
                 var u = Uniforms(mvp: mvpWorld)
                 enc.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
 
                 let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
 
-                for batch in debugLineBatches {
+                for batch in passDebugLineBatches {
                     switch batch.depthMode {
                     case .depthTest:
                         enc.setDepthStencilState(depthStateGrid)
@@ -799,8 +846,8 @@ final class Renderer {
             }
 
             // 3) Per-item debug lines (axes + skeleton)
-            for item in items {
-                let viewModel = camera.viewMatrix * item.modelMatrix
+            for item in passItems {
+                let viewModel = passCamera.viewMatrix * item.modelMatrix
                 let mvp = proj * viewModel
 
                 // 1.2) XYZ axes + labels (optional)
@@ -847,6 +894,22 @@ final class Renderer {
                     }
                 }
             }
+        }
+
+        for vp in layout.viewports {
+            drawRectPass(rectPxTopLeft: vp.rectPxTopLeft,
+                         camera: camera,
+                         lighting: lighting,
+                         items: items,
+                         debugLineBatches: debugLineBatches)
+        }
+
+        for pass in extraPasses {
+            drawRectPass(rectPxTopLeft: pass.rectPxTopLeft,
+                         camera: pass.camera,
+                         lighting: pass.lighting,
+                         items: pass.items,
+                         debugLineBatches: pass.debugLineBatches)
         }
 
         // 4) UI overlay (optional): drawn once in full-window pixel space.

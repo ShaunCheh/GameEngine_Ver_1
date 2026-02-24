@@ -128,6 +128,12 @@ final class EngineRuntime {
         prevPressedKeys = rawInput.pressedKeys
 #endif
         let menuVisibleBeforeUI = debugMenuState.isVisible
+        let isPreviewThreeViewForFrame: Bool = {
+            guard menuVisibleBeforeUI else { return false }
+            let p = debugMenuState.path
+            return p.count >= 2 && p[0] == "nier2b.preview" && p[1] == "nier2b.preview.threeView"
+        }()
+        var previewRectsForFrame: [CGRect] = []
 
         // UI (menu overlay)
         let display = presentation.state
@@ -143,14 +149,53 @@ final class EngineRuntime {
 
         var uiFrame: RenderUIFrame? = nil
         if debugMenuState.isVisible {
-            ui.dimBackground()
-
             let s = max(1.0, display.scale)
-            let panelW = min(windowSizePx.width - (40 * s), 520 * s)
-            let panelH = min(windowSizePx.height - (40 * s), 340 * s)
-            let panelX = max(20 * s, (windowSizePx.width - panelW) * 0.5)
-            let panelY = max(20 * s, (windowSizePx.height - panelH) * 0.5)
-            let panel = CGRect(x: panelX, y: panelY, width: panelW, height: panelH)
+            let safeLeftPx = display.safeAreaInsets.left * s
+            let safeTopPx = display.safeAreaInsets.top * s
+            let safeRightPx = display.safeAreaInsets.right * s
+            let safeBottomPx = display.safeAreaInsets.bottom * s
+            let marginPx = 20 * s
+            let gapPx = 16 * s
+
+            let panel: CGRect = {
+                if isPreviewThreeViewForFrame {
+                    // Preview mode: no dim background. The solid background is provided by the MTKView clearColor
+                    // and we will not render the main 3D scene items for this frame.
+                    let usableW = max(1, windowSizePx.width - safeLeftPx - safeRightPx)
+                    let usableH = max(1, windowSizePx.height - safeTopPx - safeBottomPx)
+
+                    let panelW = min(360 * s, max(220 * s, usableW * 0.42))
+                    let panelH = max(220 * s, usableH - (marginPx * 2))
+                    let panelX = safeLeftPx + marginPx
+                    let panelY = safeTopPx + marginPx
+                    return CGRect(x: panelX, y: panelY, width: panelW, height: panelH)
+                }
+
+                // Normal menu: dim background + centered panel.
+                ui.dimBackground()
+                let panelW = min(windowSizePx.width - (40 * s), 520 * s)
+                let panelH = min(windowSizePx.height - (40 * s), 340 * s)
+                let panelX = max(20 * s, (windowSizePx.width - panelW) * 0.5)
+                let panelY = max(20 * s, (windowSizePx.height - panelH) * 0.5)
+                return CGRect(x: panelX, y: panelY, width: panelW, height: panelH)
+            }()
+
+            if isPreviewThreeViewForFrame {
+                // Build 3 stacked preview rects on the right side.
+                let rightEdge = windowSizePx.width - safeRightPx - marginPx
+                let x0 = panel.maxX + gapPx
+                let y0 = panel.minY
+                let w = max(0, rightEdge - x0)
+                let h = panel.height
+                let cellH = (h - gapPx * 2) / 3
+                if w > 80 * s, cellH > 80 * s {
+                    previewRectsForFrame = [
+                        CGRect(x: x0, y: y0, width: w, height: cellH),
+                        CGRect(x: x0, y: y0 + (cellH + gapPx), width: w, height: cellH),
+                        CGRect(x: x0, y: y0 + (cellH + gapPx) * 2, width: w, height: cellH),
+                    ]
+                }
+            }
 
             let sections = debugMenuRegistry.sections()
             let title = DebugMenuRenderer.currentTitle(sections: sections, state: &debugMenuState)
@@ -166,7 +211,7 @@ final class EngineRuntime {
         }
 
         // Top-left menu button (HUD). Only shown when the menu is NOT visible.
-        if !debugMenuState.isVisible {
+        if !(menuVisibleBeforeUI || debugMenuState.isVisible) {
             let safeLeftPx = display.safeAreaInsets.left * s
             let safeTopPx = display.safeAreaInsets.top * s
             let marginPx = 12 * s
@@ -202,14 +247,66 @@ final class EngineRuntime {
 
         // Pointer capture (FPS-style): lock cursor to window center in Fly mode (macOS).
         let captureMode: PresentationSystem.PointerCaptureMode =
-            (debugMenuState.isVisible || optionDown || !demoScene.wantsPointerLockedToCenter) ? .free : .lockedCenter
+            ((menuVisibleBeforeUI || debugMenuState.isVisible) || optionDown || !demoScene.wantsPointerLockedToCenter) ? .free : .lockedCenter
         presentation.enqueuePointerCapture(captureMode)
         presentation.flushControlCommands() // apply immediately in the same frame
 
+        var mainItems = demoScene.renderItems
+        var mainDebugLines = demoScene.renderDebugLineBatches
+        var extraPasses: [RenderPass] = []
+
+        if isPreviewThreeViewForFrame, previewRectsForFrame.count == 3 {
+            // Full-screen menu preview: do not render the main scene under the menu.
+            mainItems = []
+            mainDebugLines = []
+
+            let focus = demoScene.menuPreviewFocusWorld
+            let dist: Float = 6.0
+            let worldUp = SIMD3<Float>(0, 0, 1)
+
+            // Front / Side / Top orthographic views.
+            let ortho = OrthographicLens(halfHeightWorld: 1.25, nearZ: 0.1, farZ: 50.0)
+
+            let camFront = RenderCamera(
+                viewMatrix: simd_float4x4.lookAtRH(
+                    eye: focus + SIMD3<Float>(0, dist, 0),
+                    center: focus,
+                    up: worldUp
+                ),
+                lens: ortho
+            )
+            let camSide = RenderCamera(
+                viewMatrix: simd_float4x4.lookAtRH(
+                    eye: focus + SIMD3<Float>(dist, 0, 0),
+                    center: focus,
+                    up: worldUp
+                ),
+                lens: ortho
+            )
+            // For top view, choose +Y as screen-up for a stable orientation.
+            let camTop = RenderCamera(
+                viewMatrix: simd_float4x4.lookAtRH(
+                    eye: focus + SIMD3<Float>(0, 0, dist),
+                    center: focus,
+                    up: SIMD3<Float>(0, 1, 0)
+                ),
+                lens: ortho
+            )
+
+            let previewItems = demoScene.renderItems
+            let previewLighting = demoScene.renderLighting
+            extraPasses = [
+                RenderPass(rectPxTopLeft: previewRectsForFrame[0], camera: camFront, lighting: previewLighting, items: previewItems),
+                RenderPass(rectPxTopLeft: previewRectsForFrame[1], camera: camSide, lighting: previewLighting, items: previewItems),
+                RenderPass(rectPxTopLeft: previewRectsForFrame[2], camera: camTop, lighting: previewLighting, items: previewItems),
+            ]
+        }
+
         let frame = RenderFrame(camera: demoScene.renderCamera,
                                 lighting: demoScene.renderLighting,
-                                items: demoScene.renderItems,
-                                debugLineBatches: demoScene.renderDebugLineBatches,
+                                items: mainItems,
+                                debugLineBatches: mainDebugLines,
+                                extraPasses: extraPasses,
                                 ui: uiFrame)
         renderer.drawFrame(frame: frame)
     }
