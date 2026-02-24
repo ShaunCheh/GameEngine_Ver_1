@@ -3,7 +3,13 @@ import QuartzCore
 import simd
 
 /// Demo scene: render `nier_2b.stl` with the same orbit-camera interaction as `CubeDemoScene`.
-final class Nier2BScene: DebugMenuSectionProviding {
+final class Nier2BScene: GameScene {
+    let sceneId: String = "scene.nier2b.mainWorld"
+    let sceneTitle: String = "主世界 / Main World"
+
+    // Root scene policy (mostly irrelevant as the bottom scene, but kept configurable for completeness).
+    var policy: SceneStackPolicy = SceneStackPolicy(allowsUpdateBelow: true, allowsRenderBelow: true, allowsInputBelow: true)
+
     struct FrameState {
         var viewMatrix: simd_float4x4
         var modelMatrix: simd_float4x4
@@ -1322,14 +1328,6 @@ final class Nier2BScene: DebugMenuSectionProviding {
                     self?.debugMenuRenderNodes() ?? []
                 }
             ),
-            DebugMenuSection(
-                id: "nier2b.preview",
-                title: "预览 / Preview",
-                order: 200,
-                nodes: { [weak self] in
-                    self?.debugMenuPreviewNodes() ?? []
-                }
-            ),
         ]
     }
 
@@ -1365,16 +1363,6 @@ final class Nier2BScene: DebugMenuSectionProviding {
                     self.world.renderables[self.characterEntity] = r
                 }
             ),
-        ]
-    }
-
-    private func debugMenuPreviewNodes() -> [DebugMenuNode] {
-        [
-            .page(
-                id: "nier2b.preview.threeView",
-                title: "模型三视图 / 3-View",
-                children: debugMenuRenderNodes()
-            )
         ]
     }
 
@@ -1417,6 +1405,18 @@ final class Nier2BScene: DebugMenuSectionProviding {
 
     var renderDebugLineBatches: [RenderLineBatch] {
         world.debugDraw.lineBatches
+    }
+
+    func renderOutput(display: PresentationSystem.DisplayState, viewportLayout: ViewportSystem.ViewportLayout) -> SceneRenderOutput {
+        _ = display
+        _ = viewportLayout
+        return SceneRenderOutput(
+            mainCamera: renderCamera,
+            mainLighting: renderLighting,
+            mainItems: renderItems,
+            mainDebugLineBatches: renderDebugLineBatches,
+            extraPasses: []
+        )
     }
 }
 
