@@ -106,6 +106,12 @@ final class ImmediateUI {
     private var activeScrollbarThumbGrabOffsetYPx: CGFloat = 0
     private var activeScrollbarThumbId: UInt64 = 0
 
+    // Touch-drag scrolling (iOS): persistent capture state across frames.
+    private var activeScrollDragStateId: UInt64 = 0
+    private var scrollDragLastPointerPosPx: CGPoint = .zero
+    private var scrollDragAccumAbsPx: CGFloat = 0
+    private var scrollDragActivated: Bool = false
+
     func beginFrame(
         windowSizePx: CGSize,
         input: InputSystem.InputSnapshot,
@@ -155,6 +161,9 @@ final class ImmediateUI {
         if mouseReleasedEdge {
             activeId = 0
             activeScrollbarThumbId = 0
+            activeScrollDragStateId = 0
+            scrollDragActivated = false
+            scrollDragAccumAbsPx = 0
         }
 
         flushDrawCmdIfNeeded()
@@ -409,6 +418,71 @@ final class ImmediateUI {
                 let t = min(max((desiredThumbMinY - track.minY) / travel, 0), 1)
                 st.offsetPx.y = t * maxScrollPrev
             }
+        }
+
+#if os(iOS) || os(visionOS)
+        // Single-finger drag scrolling (content panning).
+        //
+        // Goal: Make menu scrolling work naturally on touch devices:
+        // - Tap (no significant movement) still clicks buttons/toggles.
+        // - Drag past a small threshold scrolls content and cancels pending clicks.
+        //
+        // Note: We only enable this on iOS/visionOS builds to avoid changing macOS mouse behavior.
+        if enabled, maxScrollPrev > 0, axis.contains(.y), activeScrollbarThumbId == 0 {
+            let dragCaptureRect = viewportContent
+            let dragThresholdPx = max(6.0, style.widgetHeight * 0.2)
+
+            // Start capture on press inside content viewport (not the whole panel).
+            if activeScrollDragStateId == 0,
+               mousePressedEdge,
+               hasPointerPos,
+               dragCaptureRect.contains(pointerPosPx),
+               activeId != thumbIdY
+            {
+                activeScrollDragStateId = stateId
+                scrollDragLastPointerPosPx = pointerPosPx
+                scrollDragAccumAbsPx = 0
+                scrollDragActivated = false
+            }
+
+            // Update while held down.
+            if activeScrollDragStateId == stateId,
+               mouseDown,
+               hasPointerPos,
+               activeId != thumbIdY
+            {
+                let dy = pointerPosPx.y - scrollDragLastPointerPosPx.y
+                scrollDragLastPointerPosPx = pointerPosPx
+
+                if !scrollDragActivated {
+                    scrollDragAccumAbsPx += abs(dy)
+                    if scrollDragAccumAbsPx >= dragThresholdPx {
+                        scrollDragActivated = true
+                        // Cancel any widget press so release won't click.
+                        activeId = 0
+                    }
+                }
+
+                if scrollDragActivated, dy != 0 {
+                    // Finger up (dy<0) => scroll down (offset increases).
+                    st.offsetPx.y -= dy
+                }
+            }
+
+            // End capture on release edge (also cleared in endFrame as a safety net).
+            if activeScrollDragStateId == stateId, mouseReleasedEdge {
+                activeScrollDragStateId = 0
+                scrollDragActivated = false
+                scrollDragAccumAbsPx = 0
+            }
+        }
+#endif
+
+        // Clamp offset again after thumb/drag updates using last-known max scroll.
+        if axis.contains(.y) {
+            st.offsetPx.y = min(max(st.offsetPx.y, 0), maxScrollPrev)
+        } else {
+            st.offsetPx.y = 0
         }
 
         scrollStates[stateId] = st
