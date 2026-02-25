@@ -696,13 +696,18 @@ final class Renderer {
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
 
+        // Render target (actual) pixel size. This is the ground truth for viewport/scissor validation.
+        let rtW: CGFloat = CGFloat(drawable.texture.width)
+        let rtH: CGFloat = CGFloat(drawable.texture.height)
+        let rtBoundsPxTopLeft = CGRect(x: 0, y: 0, width: rtW, height: rtH)
+
         let layout = viewports.layout
-        let windowPxH = layout.windowPixelSize.height
+        let windowPxH = rtH
 
 #if DEBUG
         if renderDebugLogRemaining > 0 {
             renderDebugLogRemaining -= 1
-            print("[Renderer] viewports windowPx=\(layout.windowPixelSize) viewportCount=\(layout.viewports.count)")
+            print("[Renderer] viewports windowPx=\(layout.windowPixelSize) rtPx=(\(rtW), \(rtH)) viewportCount=\(layout.viewports.count)")
         }
 #endif
 
@@ -713,6 +718,7 @@ final class Renderer {
             items passItems: [RenderItem],
             debugLineBatches passDebugLineBatches: [RenderLineBatch]
         ) {
+            let r = r.intersection(rtBoundsPxTopLeft)
             if r.size.width <= 0 || r.size.height <= 0 {
 #if DEBUG
                 if renderDebugLogRemaining > 0 {
@@ -914,8 +920,8 @@ final class Renderer {
 
         // 4) UI overlay (optional): drawn once in full-window pixel space.
         if let ui, !ui.drawList.isEmpty {
-            let W = layout.windowPixelSize.width
-            let H = layout.windowPixelSize.height
+            let W = rtW
+            let H = rtH
             if W > 1, H > 1 {
                 enc.setViewport(MTLViewport(originX: 0,
                                             originY: 0,

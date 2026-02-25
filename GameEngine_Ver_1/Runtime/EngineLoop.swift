@@ -14,6 +14,6 @@ final class EngineLoop: NSObject, MTKViewDelegate {
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        // optional
+        runtime.refreshPresentationSample()
     }
 }

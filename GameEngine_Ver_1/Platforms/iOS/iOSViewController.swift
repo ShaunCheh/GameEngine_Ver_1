@@ -31,12 +31,23 @@ final class iOSViewController: UIViewController {
     private var feedBackend: IOSPresentationFeedBackend!
     private var controlBackend: IOSPresentationControlBackend!
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func loadView() {
         view = mtkView
     }
     
     override func viewDidLoad() {
         super.viewDidLoad()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onAppDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
 
         runtime = EngineRuntime(
             mtkView: mtkView,
@@ -92,6 +103,10 @@ final class iOSViewController: UIViewController {
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
             self?.runtime.refreshPresentationSample()
         }
+    }
+
+    @objc private func onAppDidBecomeActive() {
+        runtime.refreshPresentationSample()
     }
 }
 #endif

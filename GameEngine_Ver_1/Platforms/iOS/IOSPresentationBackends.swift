@@ -1,5 +1,8 @@
 #if canImport(UIKit) && !os(watchOS)
 import UIKit
+#if canImport(MetalKit)
+import MetalKit
+#endif
 
 final class IOSPresentationFeedBackend: PresentationSystem.PresentationFeedPort {
     private let store: PresentationSystem.LatestDisplayStateStore
@@ -22,9 +25,26 @@ final class IOSPresentationFeedBackend: PresentationSystem.PresentationFeedPort 
     func refreshSample() {
         guard let view else { return }
 
-        let logical = view.bounds.size
-        let scale = view.window?.screen.scale ?? UIScreen.main.scale
+        let scale = max(1.0, view.window?.screen.scale ?? UIScreen.main.scale)
         let safe = view.safeAreaInsets
+
+        // Important: During app launch / background->foreground transitions, `view.bounds` can be 0
+        // or temporarily report a pre-rotation size. For Metal rendering, the most reliable ground
+        // truth is the drawable size (pixels).
+        let pixelSize: CGSize? = {
+#if canImport(MetalKit)
+            if let mtk = view as? MTKView {
+                let ds = mtk.drawableSize
+                if ds.width > 1, ds.height > 1 { return ds }
+            }
+#endif
+            let b = view.bounds.size
+            let px = CGSize(width: b.width * scale, height: b.height * scale)
+            if px.width > 1, px.height > 1 { return px }
+            return nil
+        }()
+        guard let pixelSize else { return }
+        let logical = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
 
         let orientation: PresentationSystem.Orientation2D = {
 #if os(iOS)
