@@ -31,7 +31,17 @@ final class iOSViewController: UIViewController {
     private var feedBackend: IOSPresentationFeedBackend!
     private var controlBackend: IOSPresentationControlBackend!
 
+#if os(iOS)
+    @available(iOS 15.0, *)
+    private var virtualController: IOSVirtualControllerManager?
+#endif
+
     deinit {
+#if os(iOS)
+        if #available(iOS 15.0, *) {
+            virtualController?.disconnect()
+        }
+#endif
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -48,6 +58,14 @@ final class iOSViewController: UIViewController {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+#if os(iOS)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onAppWillResignActive),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+#endif
 
         runtime = EngineRuntime(
             mtkView: mtkView,
@@ -70,22 +88,14 @@ final class iOSViewController: UIViewController {
         mtkView.delegate = loop
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-
-        feedBackend.bind(view: view, scene: view.window?.windowScene)
-        controlBackend.bind(scene: view.window?.windowScene, rootViewController: self)
-
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
 #if os(iOS)
-        // Boot-time orientation lock is a PLATFORM concern:
-        // - preference persisted in UserDefaults
-        // - request is issued through PresentationSystem (engine->platform port)
-        let lock: PresentationSystem.OrientationLock =
-            IOSOrientationPolicy.forceLandscapeOnLaunch ? .landscapeOnly : .unlock
-        runtime.presentation.enqueueOrientationLock(lock)
-        runtime.presentation.flushControlCommands()
+        if #available(iOS 15.0, *) {
+            virtualController?.disconnect()
+            virtualController = nil
+        }
 #endif
-        runtime.refreshPresentationSample()
     }
 
     override func viewDidLayoutSubviews() {
@@ -106,6 +116,47 @@ final class iOSViewController: UIViewController {
     }
 
     @objc private func onAppDidBecomeActive() {
+        runtime.refreshPresentationSample()
+    }
+
+#if os(iOS)
+    @objc private func onAppWillResignActive() {
+        if #available(iOS 15.0, *) {
+            virtualController?.clearAllMappedKeys()
+        }
+    }
+#endif
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+
+        feedBackend.bind(view: view, scene: view.window?.windowScene)
+        controlBackend.bind(scene: view.window?.windowScene, rootViewController: self)
+
+#if os(iOS)
+        // Boot-time orientation lock is a PLATFORM concern:
+        // - preference persisted in UserDefaults
+        // - request is issued through PresentationSystem (engine->platform port)
+        let lock: PresentationSystem.OrientationLock =
+            IOSOrientationPolicy.forceLandscapeOnLaunch ? .landscapeOnly : .unlock
+        runtime.presentation.enqueueOrientationLock(lock)
+        runtime.presentation.flushControlCommands()
+
+        if #available(iOS 15.0, *) {
+            if virtualController == nil {
+                virtualController = IOSVirtualControllerManager(
+                    setKey: { [weak runtime] keyCode, isDown in
+                        runtime?.inputStore.setKey(keyCode, isDown: isDown)
+                    },
+                    publishInputDirty: { [weak runtime] in
+                        runtime?.events.publish(InputSystem.InputDirty())
+                    }
+                )
+            }
+            virtualController?.connect()
+        }
+#endif
+
         runtime.refreshPresentationSample()
     }
 }

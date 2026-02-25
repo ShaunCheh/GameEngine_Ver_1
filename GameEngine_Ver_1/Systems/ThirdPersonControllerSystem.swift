@@ -26,18 +26,17 @@ enum ThirdPersonControllerSystem {
         var move = SIMD2<Float>(0, 0)
         var jumpEdge = false
 
-#if os(macOS)
-        // macOS hardware key codes (typical): A=0, S=1, D=2, W=13
+        // Key codes (engine internal; historically matching macOS key codes):
+        // A=0, S=1, D=2, W=13
         let kA = 0, kS = 1, kD = 2, kW = 13
         if input.pressedKeys.contains(kD) { move.x += 1 }
         if input.pressedKeys.contains(kA) { move.x -= 1 }
         if input.pressedKeys.contains(kW) { move.y += 1 }
         if input.pressedKeys.contains(kS) { move.y -= 1 }
 
-        // Space (jump): keyCode=49 on typical macOS hardware key codes.
+        // Space (jump): keyCode=49.
         let kSpace = 49
         jumpEdge = input.pressedKeys.contains(kSpace) && !c.prevPressedKeys.contains(kSpace)
-#endif
 
         // Update history after computing edges.
         c.prevPressedKeys = input.pressedKeys

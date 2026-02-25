@@ -152,10 +152,8 @@ final class Nier2BScene: GameScene {
     // Default world forward (into the scene) is +Y; -Y points towards the camera.
     private var cachedMoveForwardXY = SIMD3<Float>(0, 1, 0)
 
-#if os(macOS)
     /// For edge-triggered toggles in frame-sampled mode.
     private var prevPressedKeys: Set<InputSystem.KeyCode> = []
-#endif
 
     // MARK: - Consume-once guard
 
@@ -343,11 +341,10 @@ final class Nier2BScene: GameScene {
         if dt < 0 { dt = 0 }
         if dt > 0.1 { dt = 0.1 }
 
-#if os(macOS)
         let prevKeys = prevPressedKeys
-
         let worldUp = SIMD3<Float>(0, 0, 1)
 
+#if os(macOS)
         // Toggle third-person facing mode (Scheme A/B): press 'Y' (keyCode=16).
         // - A: face move direction
         // - B: face camera projected direction (default)
@@ -387,6 +384,7 @@ final class Nier2BScene: GameScene {
             }
             print("[CameraMode] \(cameraMode)")
         }
+#endif
 
         // Toggle Third-person: press 'T'.
         // keyCode: T=17 on typical macOS hardware key codes.
@@ -470,6 +468,7 @@ final class Nier2BScene: GameScene {
             print("[CameraMode] \(cameraMode)")
         }
 
+#if os(macOS)
         // Toggle ragdoll on the CHARACTER entity: press 'R' (keyCode=15).
         // - When enabled: disable controller + build ragdoll bodies aligned to current character pose.
         // - When disabled: destroy ragdoll bodies + return to controller-driven rest pose skinning.
@@ -515,9 +514,7 @@ final class Nier2BScene: GameScene {
             updateThirdPerson(input: input, dt: dt)
         }
 
-#if os(macOS)
         prevPressedKeys = input.pressedKeys
-#endif
 
         // Phase 1 (XPBD rigid bodies): step capsule bodies regardless of camera mode.
         WorldXPBDPhysicsSystem.step(world: &world, dt: dt)
@@ -1374,12 +1371,10 @@ final class Nier2BScene: GameScene {
     }
 
     func onMenuVisibilityChanged(isVisible: Bool, rawPressedKeys: Set<InputSystem.KeyCode>) {
-#if os(macOS)
         // Prevent edge-triggered toggles from firing when closing the menu while keys are held.
         if !isVisible {
             prevPressedKeys = rawPressedKeys
         }
-#endif
         if !isVisible {
             ThirdPersonControllerSystem.syncPrevPressedKeys(world: &world, entity: characterEntity, pressedKeys: rawPressedKeys)
         }
