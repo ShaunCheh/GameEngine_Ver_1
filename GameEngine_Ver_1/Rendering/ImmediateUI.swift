@@ -341,7 +341,7 @@ final class ImmediateUI {
 
     // MARK: - Scroll region (overflow: scroll)
 
-    func beginScrollRegion(_ label: String, viewportPx: CGRect, axis: ScrollAxis = [.y]) {
+    func beginScrollRegion(_ label: String, viewportPx: CGRect, axis: ScrollAxis = [.y], wheelCaptureRectPx: CGRect? = nil) {
         let (_, idSeed) = splitLabel(label)
         let stateId = makeId(idSeed)
         pushId(idSeed)
@@ -355,11 +355,21 @@ final class ImmediateUI {
 
         let enabled = (vp.size.width > 1 && vp.size.height > 1)
 
+        let wheelRect: CGRect = {
+            guard var r = wheelCaptureRectPx else { return vp }
+            if !r.origin.x.isFinite || !r.origin.y.isFinite || !r.size.width.isFinite || !r.size.height.isFinite {
+                return vp
+            }
+            if r.size.width < 0 { r.size.width = 0 }
+            if r.size.height < 0 { r.size.height = 0 }
+            return r
+        }()
+
         let sbW = axis.contains(.y) ? max(0, style.scrollbarWidth) : 0
         let viewportContent = CGRect(x: vp.minX, y: vp.minY, width: max(0, vp.width - sbW), height: vp.height)
 
         var st = scrollStates[stateId] ?? ScrollState()
-        if enabled, hasPointerPos, vp.contains(pointerPosPx) {
+        if enabled, hasPointerPos, wheelRect.contains(pointerPosPx) {
             if axis.contains(.x) { st.offsetPx.x += scrollDeltaPx.x }
             if axis.contains(.y) { st.offsetPx.y += scrollDeltaPx.y }
         }
@@ -434,7 +444,8 @@ final class ImmediateUI {
         let w = max(0, contentMaxX - cursor.x)
         let h = max(0, contentBottom - cursor.y)
         let vp = CGRect(x: cursor.x, y: cursor.y, width: w, height: h)
-        beginScrollRegion(label, viewportPx: vp, axis: axis)
+        let capture = (panelRect.width > 1 && panelRect.height > 1) ? panelRect : nil
+        beginScrollRegion(label, viewportPx: vp, axis: axis, wheelCaptureRectPx: capture)
     }
 
     func endScrollRegion() {
