@@ -172,6 +172,9 @@ final class EngineRuntime {
         ui.style.panelTitleHeight = 28 * s
         ui.style.widgetHeight = 30 * s
         ui.style.checkboxSize = 18 * s
+        ui.style.scrollbarWidth = 12 * s
+        ui.style.scrollbarPadding = 2 * s
+        ui.style.scrollbarMinThumbHeight = 24 * s
         uiFontAtlas.setFontSizePxIfNeeded(16.0 * s)
         ui.beginFrame(windowSizePx: windowSizePx, input: rawInput, fontAtlas: uiFontAtlas)
 

@@ -112,6 +112,10 @@ final class ImmediateUI {
     private var scrollDragAccumAbsPx: CGFloat = 0
     private var scrollDragActivated: Bool = false
 
+#if DEBUG
+    private var debugScrollLogRemaining: Int = 0
+#endif
+
     func beginFrame(
         windowSizePx: CGSize,
         input: InputSystem.InputSnapshot,
@@ -378,6 +382,15 @@ final class ImmediateUI {
         let viewportContent = CGRect(x: vp.minX, y: vp.minY, width: max(0, vp.width - sbW), height: vp.height)
 
         var st = scrollStates[stateId] ?? ScrollState()
+
+#if DEBUG
+        // Arm scroll debug logging when interacting inside the scroll region.
+        if enabled, hasPointerPos, mousePressedEdge, vp.contains(pointerPosPx) {
+            debugScrollLogRemaining = max(debugScrollLogRemaining, 24)
+            print("[UI.Scroll] press label=\(idSeed) stateId=\(stateId) ptr=\(pointerPosPx) vp=\(vp)")
+        }
+#endif
+
         if enabled, hasPointerPos, wheelRect.contains(pointerPosPx) {
             if axis.contains(.x) { st.offsetPx.x += scrollDeltaPx.x }
             if axis.contains(.y) { st.offsetPx.y += scrollDeltaPx.y }
@@ -403,12 +416,25 @@ final class ImmediateUI {
             let track = scrollbarTrackRect(viewportPx: vp)
             let thumb = scrollbarThumbRectY(trackPx: track, contentHeightPx: contentHPrev, scrollYPx: st.offsetPx.y)
             let hoveredThumb = hasPointerPos && thumb.contains(pointerPosPx)
+            let hoveredTrack = hasPointerPos && track.contains(pointerPosPx)
             if hoveredThumb { hotId = thumbIdY }
 
-            if hoveredThumb && mousePressedEdge {
+            // Touch-friendly behavior:
+            // - Allow grabbing the thumb by pressing anywhere on the scrollbar track.
+            // - If pressed outside the thumb, we center-grab so the thumb jumps naturally.
+            if (hoveredThumb || hoveredTrack) && mousePressedEdge {
                 activeId = thumbIdY
                 activeScrollbarThumbId = thumbIdY
-                activeScrollbarThumbGrabOffsetYPx = pointerPosPx.y - thumb.minY
+                if hoveredThumb {
+                    activeScrollbarThumbGrabOffsetYPx = pointerPosPx.y - thumb.minY
+                } else {
+                    activeScrollbarThumbGrabOffsetYPx = thumb.height * 0.5
+                }
+
+#if DEBUG
+                debugScrollLogRemaining = max(debugScrollLogRemaining, 24)
+                print("[UI.Scroll] thumbGrab label=\(idSeed) ptr=\(pointerPosPx) hoveredThumb=\(hoveredThumb) thumb=\(thumb) track=\(track) contentHPrev=\(contentHPrev) vpH=\(vp.height) maxScrollPrev=\(maxScrollPrev)")
+#endif
             }
 
             if activeId == thumbIdY && mouseDown && hasPointerPos && maxScrollPrev > 0 {
@@ -417,6 +443,13 @@ final class ImmediateUI {
                 let desiredThumbMinY = pointerPosPx.y - activeScrollbarThumbGrabOffsetYPx
                 let t = min(max((desiredThumbMinY - track.minY) / travel, 0), 1)
                 st.offsetPx.y = t * maxScrollPrev
+
+#if DEBUG
+                if debugScrollLogRemaining > 0 {
+                    debugScrollLogRemaining -= 1
+                    print("[UI.Scroll] thumbDrag label=\(idSeed) ptrY=\(pointerPosPx.y) t=\(t) offsetY=\(st.offsetPx.y)/\(maxScrollPrev) mouseDown=\(mouseDown) pressed=\(mousePressedEdge) released=\(mouseReleasedEdge)")
+                }
+#endif
             }
         }
 
@@ -443,6 +476,11 @@ final class ImmediateUI {
                 scrollDragLastPointerPosPx = pointerPosPx
                 scrollDragAccumAbsPx = 0
                 scrollDragActivated = false
+
+#if DEBUG
+                debugScrollLogRemaining = max(debugScrollLogRemaining, 24)
+                print("[UI.Scroll] dragCaptureStart label=\(idSeed) ptr=\(pointerPosPx) vpContent=\(dragCaptureRect) maxScrollPrev=\(maxScrollPrev)")
+#endif
             }
 
             // Update while held down.
@@ -460,12 +498,23 @@ final class ImmediateUI {
                         scrollDragActivated = true
                         // Cancel any widget press so release won't click.
                         activeId = 0
+
+#if DEBUG
+                        print("[UI.Scroll] dragActivated label=\(idSeed) accum=\(scrollDragAccumAbsPx) threshold=\(dragThresholdPx)")
+#endif
                     }
                 }
 
                 if scrollDragActivated, dy != 0 {
                     // Finger up (dy<0) => scroll down (offset increases).
                     st.offsetPx.y -= dy
+
+#if DEBUG
+                    if debugScrollLogRemaining > 0 {
+                        debugScrollLogRemaining -= 1
+                        print("[UI.Scroll] dragStep label=\(idSeed) dy=\(dy) offsetY=\(st.offsetPx.y)/\(maxScrollPrev) ptrY=\(pointerPosPx.y) mouseDown=\(mouseDown)")
+                    }
+#endif
                 }
             }
 
@@ -474,6 +523,10 @@ final class ImmediateUI {
                 activeScrollDragStateId = 0
                 scrollDragActivated = false
                 scrollDragAccumAbsPx = 0
+
+#if DEBUG
+                print("[UI.Scroll] dragEnd label=\(idSeed) released ptr=\(pointerPosPx)")
+#endif
             }
         }
 #endif
@@ -552,6 +605,13 @@ final class ImmediateUI {
         }
 
         scrollStates[ctx.stateId] = st
+
+#if DEBUG
+        if debugScrollLogRemaining > 0 {
+            debugScrollLogRemaining -= 1
+            print("[UI.Scroll] end label=\(ctx.idSeed) contentH=\(st.contentHeightPx) vpH=\(ctx.viewportPx.height) maxScrollY=\(maxScrollY) offsetY=\(st.offsetPx.y)")
+        }
+#endif
 
         // Draw scrollbar (Y) within the clipped viewport.
         if ctx.axis.contains(.y), style.scrollbarWidth > 0 {
