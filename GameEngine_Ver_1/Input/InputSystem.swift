@@ -181,6 +181,9 @@ final class InputIngress: InputIngressPort {
     private let store: InputSystem.InputAccumulatorStore
     private let events: EventBus
     private let scaleProvider: () -> CGFloat
+    private var activeTouchIds: Set<Int> = []
+    private var primaryTouchId: Int? = nil
+    private var touchToMouseSuppressed: Bool = false
 
     init(store: InputSystem.InputAccumulatorStore, events: EventBus, scaleProvider: @escaping () -> CGFloat) {
         self.store = store
@@ -239,6 +242,55 @@ final class InputIngress: InputIngressPort {
 #endif
 
         store.recordTouch(.init(id: id, positionPx: px, phase: phase))
+
+        // iOS touch events are delivered as discrete callbacks, and you may get no `.moved` events while
+        // a finger is held still. ImmediateUI click detection relies on stable "mouse down" state across
+        // frames, so we map SINGLE-FINGER touch to:
+        // - pointerPositionPx (state)
+        // - pressedMouseButtons(.left) (state)
+        //
+        // Multi-touch (2+ fingers) suppresses the mapping to avoid accidental clicks during gestures.
+        switch phase {
+        case .began:
+            activeTouchIds.insert(id)
+            if activeTouchIds.count == 1 {
+                // Start a new primary touch click sequence.
+                primaryTouchId = id
+                touchToMouseSuppressed = false
+                store.setPointerPositionPx(px)
+                store.setMouseButton(.left, isDown: true)
+            } else {
+                // Entering multi-touch: cancel any ongoing "click" without triggering a release-click.
+                touchToMouseSuppressed = true
+                primaryTouchId = nil
+                store.setMouseButton(.left, isDown: false)
+                store.setPointerPositionPx(CGPoint(x: -1, y: -1))
+            }
+
+        case .moved:
+            if !touchToMouseSuppressed, primaryTouchId == id, activeTouchIds.count == 1 {
+                store.setPointerPositionPx(px)
+            }
+
+        case .ended, .cancelled:
+            activeTouchIds.remove(id)
+            let wasPrimary = (primaryTouchId == id)
+            if wasPrimary {
+                primaryTouchId = nil
+            }
+
+            if !touchToMouseSuppressed, wasPrimary {
+                store.setPointerPositionPx(px)
+                store.setMouseButton(.left, isDown: false)
+            }
+
+            if activeTouchIds.isEmpty {
+                // Reset suppression after all touches are lifted.
+                touchToMouseSuppressed = false
+                primaryTouchId = nil
+                store.setMouseButton(.left, isDown: false)
+            }
+        }
         events.publish(InputSystem.InputDirty())
     }
 }
