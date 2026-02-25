@@ -39,6 +39,7 @@ final class iOSViewController: UIViewController {
     deinit {
 #if os(iOS)
         if #available(iOS 15.0, *) {
+            runtime?.onVirtualControllerVisibilityChanged = nil
             virtualController?.disconnect()
         }
 #endif
@@ -92,6 +93,7 @@ final class iOSViewController: UIViewController {
         super.viewWillDisappear(animated)
 #if os(iOS)
         if #available(iOS 15.0, *) {
+            runtime.onVirtualControllerVisibilityChanged = nil
             virtualController?.disconnect()
             virtualController = nil
         }
@@ -153,7 +155,17 @@ final class iOSViewController: UIViewController {
                     }
                 )
             }
-            virtualController?.connect()
+            runtime.onVirtualControllerVisibilityChanged = { [weak self] visible in
+                guard let self else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if visible {
+                        self.virtualController?.connect()
+                    } else {
+                        self.virtualController?.disconnect()
+                    }
+                }
+            }
         }
 #endif
 

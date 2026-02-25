@@ -16,7 +16,6 @@ final class IOSVirtualControllerManager {
         var moveForward: InputSystem.KeyCode
         var moveBackward: InputSystem.KeyCode
         var jump: InputSystem.KeyCode
-        var toggleThirdPerson: InputSystem.KeyCode
 
         /// Default mapping uses the existing in-engine key codes already consumed by gameplay systems.
         /// (Historically these matched macOS key codes; on iOS they act as engine-internal action codes.)
@@ -25,8 +24,7 @@ final class IOSVirtualControllerManager {
             moveRight: 2,      // D
             moveForward: 13,   // W
             moveBackward: 1,   // S
-            jump: 49,          // Space
-            toggleThirdPerson: 17 // T
+            jump: 49           // Space
         )
     }
 
@@ -54,7 +52,6 @@ final class IOSVirtualControllerManager {
         cfg.elements = Set([
             GCInputDirectionPad,
             GCInputButtonA,
-            GCInputButtonY,
         ])
 
         let vc = GCVirtualController(configuration: cfg)
@@ -85,7 +82,6 @@ final class IOSVirtualControllerManager {
         setKey(keyCodes.moveForward, false)
         setKey(keyCodes.moveBackward, false)
         setKey(keyCodes.jump, false)
-        setKey(keyCodes.toggleThirdPerson, false)
         publishInputDirty?()
     }
 
@@ -96,7 +92,6 @@ final class IOSVirtualControllerManager {
         if let eg = controller.extendedGamepad {
             bind(dpad: eg.dpad)
             bind(button: eg.buttonA, key: keyCodes.jump)
-            bind(button: eg.buttonY, key: keyCodes.toggleThirdPerson)
             return
         }
 
@@ -104,8 +99,6 @@ final class IOSVirtualControllerManager {
         if let mg = controller.microGamepad {
             bind(dpad: mg.dpad)
             bind(button: mg.buttonA, key: keyCodes.jump)
-            // microGamepad does not have buttonY; use X as a reasonable fallback.
-            bind(button: mg.buttonX, key: keyCodes.toggleThirdPerson)
             return
         }
 
@@ -118,13 +111,11 @@ final class IOSVirtualControllerManager {
         if let eg = controller.extendedGamepad {
             unbind(dpad: eg.dpad)
             unbind(button: eg.buttonA)
-            unbind(button: eg.buttonY)
         }
 
         if let mg = controller.microGamepad {
             unbind(dpad: mg.dpad)
             unbind(button: mg.buttonA)
-            unbind(button: mg.buttonX)
         }
     }
 

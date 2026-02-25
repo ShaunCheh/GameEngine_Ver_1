@@ -57,6 +57,15 @@ final class EngineRuntime {
     private var prevPressedKeys: Set<InputSystem.KeyCode> = []
 #endif
 
+#if os(iOS)
+    /// Platform hook: show/hide iOS on-screen virtual controller based on scene state.
+    var onVirtualControllerVisibilityChanged: ((Bool) -> Void)? {
+        didSet { virtualControllerVisibilityDirty = true }
+    }
+    private var lastWantsVirtualController: Bool = false
+    private var virtualControllerVisibilityDirty: Bool = true
+#endif
+
     init(
         mtkView: MTKView,
         viewportPolicy: ViewportSystem.ViewportPolicy,
@@ -307,6 +316,18 @@ final class EngineRuntime {
                 menuScene.debugMenuState.resetNavigation()
             }
         }
+
+#if os(iOS)
+        // Only consider the TOP scene's preference:
+        // - If MenuScene is on top, we hide virtual controls to avoid intercepting menu touches.
+        // - When the menu closes, the underlying scene becomes top and can re-enable controls.
+        let wantsVC = sceneStack.top.wantsVirtualController
+        if virtualControllerVisibilityDirty || wantsVC != lastWantsVirtualController {
+            virtualControllerVisibilityDirty = false
+            lastWantsVirtualController = wantsVC
+            onVirtualControllerVisibilityChanged?(wantsVC)
+        }
+#endif
     }
 
     func onFocusLost() {

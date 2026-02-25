@@ -66,6 +66,10 @@ protocol GameScene: AnyObject, DebugMenuSectionProviding {
     /// Whether this scene wants FPS-style pointer capture (lock cursor to center).
     var wantsPointerLockedToCenter: Bool { get }
 
+    /// Whether this scene wants an on-screen virtual controller (iOS).
+    /// EngineRuntime may use this to show/hide platform virtual controls.
+    var wantsVirtualController: Bool { get }
+
     /// Update scene state for one input snapshot.
     func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect)
 
@@ -82,5 +86,7 @@ extension GameScene {
         _ = isVisible
         _ = rawPressedKeys
     }
+
+    var wantsVirtualController: Bool { false }
 }
 
