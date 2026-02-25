@@ -48,6 +48,12 @@ final class iOSViewController: UIViewController {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(onAppWillResignActive),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
 
         runtime = EngineRuntime(
             mtkView: mtkView,
@@ -107,6 +113,10 @@ final class iOSViewController: UIViewController {
 
     @objc private func onAppDidBecomeActive() {
         runtime.refreshPresentationSample()
+    }
+
+    @objc private func onAppWillResignActive() {
+        runtime.onFocusLost()
     }
 }
 #endif

@@ -62,3 +62,32 @@ struct RenderUIFrame {
     }
 }
 
+extension RenderUIDrawList {
+    /// Append another UI draw list (rebase vertices/indices/cmd offsets).
+    ///
+    /// - Important: This preserves the other list's draw order by appending its cmds after the current cmds.
+    mutating func append(_ other: RenderUIDrawList) {
+        guard !other.vertices.isEmpty, !other.indices.isEmpty, !other.cmds.isEmpty else { return }
+
+        let vertexBase = UInt32(vertices.count)
+        let indexBase = indices.count
+
+        vertices.append(contentsOf: other.vertices)
+        indices.append(contentsOf: other.indices.map { $0 &+ vertexBase })
+
+        for c in other.cmds {
+            cmds.append(RenderUIDrawCmd(
+                indexOffset: indexBase + c.indexOffset,
+                indexCount: c.indexCount,
+                scissorRectPxTopLeft: c.scissorRectPxTopLeft
+            ))
+        }
+    }
+
+    static func merged(_ a: RenderUIDrawList, _ b: RenderUIDrawList) -> RenderUIDrawList {
+        var out = a
+        out.append(b)
+        return out
+    }
+}
+

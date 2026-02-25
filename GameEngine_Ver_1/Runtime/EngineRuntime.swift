@@ -53,6 +53,9 @@ final class EngineRuntime {
     // Immediate-mode UI (menu overlay).
     private var ui = ImmediateUI()
     private let uiFontAtlas: CoreTextFontAtlas
+#if os(iOS)
+    private var virtualControls = VirtualControlsSystem()
+#endif
 #if os(macOS)
     private var prevPressedKeys: Set<InputSystem.KeyCode> = []
 #endif
@@ -236,9 +239,31 @@ final class EngineRuntime {
             }
         }
 
-        let drawList = ui.endFrame()
-        if !drawList.isEmpty {
-            uiFrame = RenderUIFrame(drawList: drawList, atlasTexture: uiFontAtlas.texture)
+        var virtualControlsOut: VirtualControlsSystem.FrameOutput? = nil
+#if os(iOS)
+        let wantsVirtualControls = (!isMenuOnTopNow && sceneStack.top.wantsVirtualController)
+        if wantsVirtualControls {
+            virtualControlsOut = virtualControls.step(
+                input: rawInput,
+                display: display,
+                windowSizePx: windowSizePx,
+                fontAtlas: uiFontAtlas
+            )
+        } else {
+            virtualControls.resetAll()
+        }
+#endif
+
+        let immediateDrawList = ui.endFrame()
+        var mergedDrawList = RenderUIDrawList()
+        if !immediateDrawList.isEmpty {
+            mergedDrawList.append(immediateDrawList)
+        }
+        if let vc = virtualControlsOut, !vc.drawList.isEmpty {
+            mergedDrawList.append(vc.drawList)
+        }
+        if !mergedDrawList.isEmpty {
+            uiFrame = RenderUIFrame(drawList: mergedDrawList, atlasTexture: uiFontAtlas.texture)
         }
 
         // Update scenes (bottom -> top), with input filtered by stack policies.
@@ -262,6 +287,23 @@ final class EngineRuntime {
                 // When cursor is released (Option held), prevent mouse movement from driving camera look.
                 sceneInput.pointerDeltaPx = .zero
             }
+
+#if os(iOS)
+            if let vc = virtualControlsOut, !sceneStack.isInputBlockedBelow(index: idx) {
+                // Touches consumed by the virtual controls should not leak to ANY scene below
+                // (even if input is otherwise allowed through).
+                if !vc.consumedTouchIds.isEmpty, !sceneInput.touches.isEmpty {
+                    sceneInput.touches.removeAll(where: { vc.consumedTouchIds.contains($0.id) })
+                }
+
+                // Synthetic gameplay inputs are injected only into the TOP scene.
+                if ObjectIdentifier(s) == ObjectIdentifier(sceneStack.top) {
+                    sceneInput.pressedKeys.formUnion(vc.syntheticPressedKeys)
+                    sceneInput.pointerDeltaPx.x += vc.syntheticPointerDeltaPx.x
+                    sceneInput.pointerDeltaPx.y += vc.syntheticPointerDeltaPx.y
+                }
+            }
+#endif
 
             s.update(input: sceneInput, viewportRectPxTopLeft: mainViewportRectPx)
         }
@@ -311,6 +353,9 @@ final class EngineRuntime {
 
     func onFocusLost() {
         input.resetAll()
+#if os(iOS)
+        virtualControls.resetAll()
+#endif
         // Always release pointer capture when losing focus.
         presentation.enqueuePointerCapture(.free)
         presentation.flushControlCommands()

@@ -346,8 +346,6 @@ final class Nier2BScene: GameScene {
 #if os(macOS)
         let prevKeys = prevPressedKeys
 
-        let worldUp = SIMD3<Float>(0, 0, 1)
-
         // Toggle third-person facing mode (Scheme A/B): press 'Y' (keyCode=16).
         // - A: face move direction
         // - B: face camera projected direction (default)
@@ -361,30 +359,7 @@ final class Nier2BScene: GameScene {
         // keyCode: F=3 on typical macOS hardware key codes.
         let toggleFlyKeyCode = 3
         if input.pressedKeys.contains(toggleFlyKeyCode), !prevKeys.contains(toggleFlyKeyCode) {
-            switch cameraMode {
-            case .fly:
-                // Fly -> Orbit (keep existing behavior)
-                cameraMode = .orbit
-                camera.setOrientation(flyCamera.orientation)
-                camera.target = flyCamera.position + flyCamera.forward * camera.distance
-
-            case .orbit:
-                // Orbit -> Fly (keep existing behavior)
-                cameraMode = .fly
-                // Sync fly camera from orbit camera (same eye + orientation).
-                flyCamera.position = camera.eye
-                flyCamera.orientation = camera.orientation
-                // flyCamera.removeRoll(worldUp: SIMD3<Float>(0, 0, 1)) // TEMP: disabled for testing
-
-            case .thirdPerson:
-                // ThirdPerson -> Fly (match current third-person view)
-                cameraMode = .fly
-                let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
-                flyCamera.position = thirdRig.eye
-                if let q = makeNoRollOrientation(eye: thirdRig.eye, center: pivot, worldUp: worldUp) {
-                    flyCamera.orientation = q
-                }
-            }
+            setFlyEnabled(cameraMode != .fly)
             print("[CameraMode] \(cameraMode)")
         }
 
@@ -392,81 +367,7 @@ final class Nier2BScene: GameScene {
         // keyCode: T=17 on typical macOS hardware key codes.
         let toggleThirdPersonKeyCode = 17
         if input.pressedKeys.contains(toggleThirdPersonKeyCode), !prevKeys.contains(toggleThirdPersonKeyCode) {
-            switch cameraMode {
-            case .thirdPerson:
-                // ThirdPerson -> Orbit (match current third-person view)
-                let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
-                cameraMode = .orbit
-                camera.target = pivot
-                let dir = pivot - thirdRig.eye
-                let dist = simd_length(dir)
-                if dist > 1e-6 {
-                    camera.distance = dist
-                    if let q = makeNoRollOrientation(eye: thirdRig.eye, center: pivot, worldUp: worldUp) {
-                        camera.setOrientation(q)
-                    }
-                }
-
-            case .orbit:
-                // Orbit -> ThirdPerson (sync rig from current orbit eye)
-                cameraMode = .thirdPerson
-                motor.reset(to: objectPosition, zeroVelocity: true)
-                world.physics.simAccumulator = 0
-                ThirdPersonControllerSystem.syncPrevPressedKeys(world: &world, entity: characterEntity, pressedKeys: input.pressedKeys)
-                let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
-                thirdRig.syncFromCurrentView(eye: camera.eye, pivot: pivot, worldUp: worldUp)
-                // Prevent spring instability when frame dt is large (e.g. ragdoll heavy frames).
-                thirdRig.eyeVelocity = .zero
-
-                // Sync physics body from object.
-                switch characterCollisionMode {
-                case .sphere:
-                    if var sb = world.physics.sphereBodies[characterEntity] {
-                        sb.body.position = objectPosition
-                        sb.body.position.z = max(sb.body.radius, sb.body.position.z)
-                        sb.body.velocity = .zero
-                        world.physics.sphereBodies[characterEntity] = sb
-                        var t = world.transforms[characterEntity] ?? .identity
-                        t.position = sb.body.position
-                        world.transforms[characterEntity] = t
-                    }
-                case .colProxyCompoundOBB:
-                    if var cb = world.physics.collisionProxyCharacters[characterEntity] {
-                        cb.velocity = .zero
-                        world.physics.collisionProxyCharacters[characterEntity] = cb
-                    }
-                }
-
-            case .fly:
-                // Fly -> ThirdPerson (sync rig from current fly eye)
-                cameraMode = .thirdPerson
-                motor.reset(to: objectPosition, zeroVelocity: true)
-                world.physics.simAccumulator = 0
-                ThirdPersonControllerSystem.syncPrevPressedKeys(world: &world, entity: characterEntity, pressedKeys: input.pressedKeys)
-                let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
-                thirdRig.syncFromCurrentView(eye: flyCamera.position, pivot: pivot, worldUp: worldUp)
-                // Prevent spring instability when frame dt is large (e.g. ragdoll heavy frames).
-                thirdRig.eyeVelocity = .zero
-
-                // Sync physics body from object.
-                switch characterCollisionMode {
-                case .sphere:
-                    if var sb = world.physics.sphereBodies[characterEntity] {
-                        sb.body.position = objectPosition
-                        sb.body.position.z = max(sb.body.radius, sb.body.position.z)
-                        sb.body.velocity = .zero
-                        world.physics.sphereBodies[characterEntity] = sb
-                        var t = world.transforms[characterEntity] ?? .identity
-                        t.position = sb.body.position
-                        world.transforms[characterEntity] = t
-                    }
-                case .colProxyCompoundOBB:
-                    if var cb = world.physics.collisionProxyCharacters[characterEntity] {
-                        cb.velocity = .zero
-                        world.physics.collisionProxyCharacters[characterEntity] = cb
-                    }
-                }
-            }
+            setThirdPersonEnabled(cameraMode != .thirdPerson, pressedKeysForSync: input.pressedKeys)
             print("[CameraMode] \(cameraMode)")
         }
 
@@ -1321,11 +1222,44 @@ final class Nier2BScene: GameScene {
     func debugMenuSections() -> [DebugMenuSection] {
         [
             DebugMenuSection(
+                id: "nier2b.camera",
+                title: "相机 / Camera",
+                order: 90,
+                nodes: { [weak self] in
+                    self?.debugMenuCameraNodes() ?? []
+                }
+            ),
+            DebugMenuSection(
                 id: "nier2b.render",
                 title: "渲染 / Render",
                 order: 100,
                 nodes: { [weak self] in
                     self?.debugMenuRenderNodes() ?? []
+                }
+            ),
+        ]
+    }
+
+    private func debugMenuCameraNodes() -> [DebugMenuNode] {
+        [
+            .toggleBool(
+                id: "nier2b.camera.fly",
+                title: "飞行相机 / Fly (F)",
+                get: { [weak self] in
+                    self?.cameraMode == .fly
+                },
+                set: { [weak self] newValue in
+                    self?.setFlyEnabled(newValue)
+                }
+            ),
+            .toggleBool(
+                id: "nier2b.camera.thirdPerson",
+                title: "第三人称 / Third Person (T)",
+                get: { [weak self] in
+                    self?.cameraMode == .thirdPerson
+                },
+                set: { [weak self] newValue in
+                    self?.setThirdPersonEnabled(newValue, pressedKeysForSync: [])
                 }
             ),
         ]
@@ -1366,6 +1300,92 @@ final class Nier2BScene: GameScene {
         ]
     }
 
+    private func setFlyEnabled(_ enabled: Bool) {
+        if enabled {
+            guard cameraMode != .fly else { return }
+
+            switch cameraMode {
+            case .orbit:
+                cameraMode = .fly
+                flyCamera.position = camera.eye
+                flyCamera.orientation = camera.orientation
+
+            case .thirdPerson:
+                cameraMode = .fly
+                let worldUp = SIMD3<Float>(0, 0, 1)
+                let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
+                flyCamera.position = thirdRig.eye
+                if let q = makeNoRollOrientation(eye: thirdRig.eye, center: pivot, worldUp: worldUp) {
+                    flyCamera.orientation = q
+                }
+
+            case .fly:
+                break
+            }
+        } else {
+            guard cameraMode == .fly else { return }
+            cameraMode = .orbit
+            camera.setOrientation(flyCamera.orientation)
+            camera.target = flyCamera.position + flyCamera.forward * camera.distance
+        }
+    }
+
+    private func setThirdPersonEnabled(_ enabled: Bool, pressedKeysForSync: Set<InputSystem.KeyCode>) {
+        if enabled {
+            let prevMode = cameraMode
+            guard prevMode != .thirdPerson else { return }
+
+            cameraMode = .thirdPerson
+            motor.reset(to: objectPosition, zeroVelocity: true)
+            world.physics.simAccumulator = 0
+            ThirdPersonControllerSystem.syncPrevPressedKeys(world: &world, entity: characterEntity, pressedKeys: pressedKeysForSync)
+
+            let worldUp = SIMD3<Float>(0, 0, 1)
+            let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
+            let eye: SIMD3<Float> = (prevMode == .fly) ? flyCamera.position : camera.eye
+            thirdRig.syncFromCurrentView(eye: eye, pivot: pivot, worldUp: worldUp)
+            // Prevent spring instability when frame dt is large (e.g. ragdoll heavy frames).
+            thirdRig.eyeVelocity = .zero
+
+            syncCharacterBodyFromObjectPosition()
+        } else {
+            guard cameraMode == .thirdPerson else { return }
+
+            let worldUp = SIMD3<Float>(0, 0, 1)
+            let pivot = thirdRig.pivot(for: objectPosition, worldUp: worldUp)
+            cameraMode = .orbit
+            camera.target = pivot
+            let dir = pivot - thirdRig.eye
+            let dist = simd_length(dir)
+            if dist > 1e-6 {
+                camera.distance = dist
+                if let q = makeNoRollOrientation(eye: thirdRig.eye, center: pivot, worldUp: worldUp) {
+                    camera.setOrientation(q)
+                }
+            }
+        }
+    }
+
+    private func syncCharacterBodyFromObjectPosition() {
+        switch characterCollisionMode {
+        case .sphere:
+            if var sb = world.physics.sphereBodies[characterEntity] {
+                sb.body.position = objectPosition
+                sb.body.position.z = max(sb.body.radius, sb.body.position.z)
+                sb.body.velocity = .zero
+                world.physics.sphereBodies[characterEntity] = sb
+                var t = world.transforms[characterEntity] ?? .identity
+                t.position = sb.body.position
+                world.transforms[characterEntity] = t
+            }
+        case .colProxyCompoundOBB:
+            if var cb = world.physics.collisionProxyCharacters[characterEntity] {
+                cb.velocity = .zero
+                world.physics.collisionProxyCharacters[characterEntity] = cb
+            }
+        }
+    }
+
     /// Preview focus point (WORLD space) for menu 3D previews.
     ///
     /// Used by `EngineRuntime` to build orthographic 3-view cameras in a menu page.
@@ -1397,6 +1417,10 @@ final class Nier2BScene: GameScene {
     /// Used by `EngineRuntime` to request platform pointer capture in Fly mode.
     var wantsPointerLockedToCenter: Bool {
         world.cameras.pointerCaptureWantsLockedCenter[cameraEntity] ?? (cameraMode == .fly || cameraMode == .thirdPerson)
+    }
+
+    var wantsVirtualController: Bool {
+        cameraMode == .thirdPerson
     }
 
     var renderItems: [RenderItem] {
