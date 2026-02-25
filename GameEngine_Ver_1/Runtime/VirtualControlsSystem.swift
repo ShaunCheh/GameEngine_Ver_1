@@ -149,7 +149,8 @@ final class VirtualControlsSystem {
                     out.consumedTouchIds.insert(t.id)
                 } else if t.id == lookTouchId {
                     let dx = (p.x - lookLastPosPx.x) * config.lookSensitivity
-                    let dy = (p.y - lookLastPosPx.y) * config.lookSensitivity
+                    // Touch UX: invert vertical look so "finger up/down" matches expected camera up/down on iOS.
+                    let dy = (lookLastPosPx.y - p.y) * config.lookSensitivity
                     out.syntheticPointerDeltaPx.x += dx
                     out.syntheticPointerDeltaPx.y += dy
                     lookLastPosPx = p
