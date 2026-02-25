@@ -188,6 +188,11 @@ final class EngineRuntime {
                 entries: menuSceneEntries,
                 enqueue: { [weak self] action in
                     self?.sceneStack.enqueue(action)
+                },
+                requestOrientationLock: { [weak self] lock in
+                    guard let self else { return }
+                    self.presentation.enqueueOrientationLock(lock)
+                    self.presentation.flushControlCommands()
                 }
             ))
         }
@@ -217,6 +222,11 @@ final class EngineRuntime {
                         entries: menuSceneEntries,
                         enqueue: { [weak self] action in
                             self?.sceneStack.enqueue(action)
+                        },
+                        requestOrientationLock: { [weak self] lock in
+                            guard let self else { return }
+                            self.presentation.enqueueOrientationLock(lock)
+                            self.presentation.flushControlCommands()
                         }
                     ))
                 }

@@ -32,10 +32,23 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     // App-based lifecycle：由 AppDelegate 持有窗口（当禁用 Scene Manifest 时生效）
     var window: UIWindow?
 
+#if os(iOS)
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        IOSOrientationPolicy.supportedMask
+    }
+#endif
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+#if os(iOS)
+        // Initialize orientation mask as early as possible to reduce the chance of showing portrait first.
+        let initialLock: PresentationSystem.OrientationLock =
+            IOSOrientationPolicy.forceLandscapeOnLaunch ? .landscapeOnly : .unlock
+        IOSOrientationPolicy.apply(lock: initialLock)
+#endif
+
         // 直接使用 iOSContentView.swift 里的 iOSViewController 作为根控制器（不走 SceneDelegate）
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = iOSViewController()

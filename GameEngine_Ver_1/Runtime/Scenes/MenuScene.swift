@@ -66,6 +66,9 @@ final class MenuScene: GameScene {
 
         /// Stack mutations (deferred).
         let enqueue: (SceneStackAction) -> Void
+
+        /// Platform request: orientation lock (immediate effect).
+        let requestOrientationLock: (PresentationSystem.OrientationLock) -> Void
     }
 
     func buildUI(ui: ImmediateUI, ctx: BuildContext) {
@@ -129,6 +132,27 @@ final class MenuScene: GameScene {
                 return nodes
             }
         ))
+
+#if os(iOS)
+        sections.append(DebugMenuSection(
+            id: "platform.ios",
+            title: "平台 / Platform",
+            order: 10,
+            nodes: { [requestOrientationLock = ctx.requestOrientationLock] in
+                [
+                    .toggleBool(
+                        id: "platform.ios.forceLandscapeOnLaunch",
+                        title: "启动强制横屏 / Force Landscape on Launch",
+                        get: { IOSOrientationPolicy.forceLandscapeOnLaunch },
+                        set: { newValue in
+                            IOSOrientationPolicy.forceLandscapeOnLaunch = newValue
+                            requestOrientationLock(newValue ? .landscapeOnly : .unlock)
+                        }
+                    )
+                ]
+            }
+        ))
+#endif
 
         sections.append(contentsOf: ctx.currentScene.debugMenuSections())
         sections.sort {

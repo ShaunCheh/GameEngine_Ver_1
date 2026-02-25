@@ -63,7 +63,17 @@ final class iOSViewController: UIViewController {
         super.viewDidAppear(animated)
 
         feedBackend.bind(view: view, scene: view.window?.windowScene)
-        controlBackend.bind(scene: view.window?.windowScene)
+        controlBackend.bind(scene: view.window?.windowScene, rootViewController: self)
+
+#if os(iOS)
+        // Boot-time orientation lock is a PLATFORM concern:
+        // - preference persisted in UserDefaults
+        // - request is issued through PresentationSystem (engine->platform port)
+        let lock: PresentationSystem.OrientationLock =
+            IOSOrientationPolicy.forceLandscapeOnLaunch ? .landscapeOnly : .unlock
+        runtime.presentation.enqueueOrientationLock(lock)
+        runtime.presentation.flushControlCommands()
+#endif
         runtime.refreshPresentationSample()
     }
 

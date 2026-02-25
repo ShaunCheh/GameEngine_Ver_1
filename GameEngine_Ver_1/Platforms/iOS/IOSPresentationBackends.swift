@@ -59,33 +59,36 @@ final class IOSPresentationFeedBackend: PresentationSystem.PresentationFeedPort 
 
 final class IOSPresentationControlBackend: PresentationSystem.PresentationControlPort {
     private weak var scene: UIWindowScene?
+    private weak var rootViewController: UIViewController?
 
-    func bind(scene: UIWindowScene?) { self.scene = scene }
+    func bind(scene: UIWindowScene?, rootViewController: UIViewController?) {
+        self.scene = scene
+        self.rootViewController = rootViewController
+    }
 
     func requestOrientationLock(_ lock: PresentationSystem.OrientationLock) -> PresentationSystem.RequestResult {
 #if os(iOS)
-        guard let scene else { return .failed("No UIWindowScene bound") }
+        let mask = IOSOrientationPolicy.mask(for: lock)
+        IOSOrientationPolicy.supportedMask = mask
 
-        if #available(iOS 16.0, *) {
-            let mask: UIInterfaceOrientationMask = {
-                switch lock {
-                case .unlock:
-                    return .all
-                case .portraitOnly:
-                    return .portrait
-                case .landscapeOnly:
-                    return .landscape
-                }
-            }()
+        let targetScene: UIWindowScene? = {
+            if let scene { return scene }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        }()
 
+        if #available(iOS 16.0, *), let targetScene {
             let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
-            scene.requestGeometryUpdate(prefs) { error in
+            targetScene.requestGeometryUpdate(prefs) { error in
                 print("requestGeometryUpdate failed: \(error)")
             }
-            return .ok
-        } else {
-            return .unsupported
         }
+
+        if #available(iOS 16.0, *) {
+            rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
+        UIViewController.attemptRotationToDeviceOrientation()
+        return .ok
 #else
         return .unsupported
 #endif
