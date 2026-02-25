@@ -73,24 +73,32 @@ final class VirtualControlsSystem {
 
         // Layout in pixel space (top-left origin, y down).
         let s = max(1, display.scale)
-        let safe = display.safeAreaInsets
-        let safeLeftPx = safe.left * s
-        let safeRightPx = safe.right * s
-        let safeBottomPx = safe.bottom * s
 
-        let marginPx = config.marginPx * s
-        let dpadRadiusPx = config.dpadRadiusPx * s
-        let dpadThumbRadiusPx = config.dpadThumbRadiusPx * s
-        let jumpRadiusPx = config.jumpRadiusPx * s
+        let layout: VirtualControlsLayout = {
+#if os(iOS)
+            return IOSVirtualControlsLayoutPolicy.layout
+#else
+            return VirtualControlsLayout.default(
+                marginPts: Double(config.marginPx),
+                dpadRadiusPts: Double(config.dpadRadiusPx),
+                buttonARadiusPts: Double(config.jumpRadiusPx)
+            )
+#endif
+        }()
 
-        let dpadCenter = CGPoint(
-            x: safeLeftPx + marginPx + dpadRadiusPx,
-            y: windowSizePx.height - safeBottomPx - marginPx - dpadRadiusPx
-        )
-        let jumpCenter = CGPoint(
-            x: windowSizePx.width - safeRightPx - marginPx - jumpRadiusPx,
-            y: windowSizePx.height - safeBottomPx - marginPx - jumpRadiusPx
-        )
+        let dpadGeom = VirtualControlsLayoutMath.geometry(layout: layout.dpad, display: display, windowSizePx: windowSizePx)
+        let jumpGeom = VirtualControlsLayoutMath.geometry(layout: layout.buttonA, display: display, windowSizePx: windowSizePx)
+
+        let dpadCenter = dpadGeom.centerPx
+        let dpadRadiusPx = dpadGeom.radiusPx
+        let jumpCenter = jumpGeom.centerPx
+        let jumpRadiusPx = jumpGeom.radiusPx
+
+        let dpadThumbRadiusPx: CGFloat = {
+            let ratio = config.dpadThumbRadiusPx / max(1.0, config.dpadRadiusPx)
+            let r = dpadRadiusPx * ratio
+            return max(10 * s, min(dpadRadiusPx * 0.6, r))
+        }()
 
         let lookRegion = CGRect(
             x: windowSizePx.width * config.lookRegionXMinRatio,

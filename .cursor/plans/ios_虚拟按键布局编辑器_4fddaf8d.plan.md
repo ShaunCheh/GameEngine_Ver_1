@@ -10,13 +10,13 @@ todos:
     status: pending
   - id: layout-model-store
     content: 新增 `VirtualControlsLayout`（Codable）与 `IOSVirtualControlsLayoutPolicy`（UserDefaults JSON 持久化）
-    status: pending
+    status: completed
   - id: virtual-controls-layout-refactor
     content: 重构 `VirtualControlsSystem`：按 layout 计算几何并复用 containerRect 用于编辑页高亮
-    status: pending
+    status: completed
   - id: layout-editor-scene
     content: 新增 `VirtualControlsLayoutEditorScene`：全屏编辑、选中高亮、拖拽位置、slider 调大小、右上保存并退出
-    status: pending
+    status: completed
   - id: menu-entry-layout-editor
     content: 在 `MenuScene` 的 iOS section 增加入口按钮，push 布局编辑 scene 并关闭菜单
     status: pending

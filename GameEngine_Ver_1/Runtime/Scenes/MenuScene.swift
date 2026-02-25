@@ -25,6 +25,20 @@ final class MenuScene: GameScene {
 
     var wantsPointerLockedToCenter: Bool { false }
 
+    func buildOverlayUI(ctx: SceneOverlayUIContext) -> RenderUIDrawList? {
+        buildUI(ui: ctx.ui, ctx: BuildContext(
+            display: ctx.display,
+            windowSizePx: ctx.windowSizePx,
+            rawPressedKeys: ctx.rawInput.pressedKeys,
+            currentScene: ctx.currentScene,
+            sceneStackDepth: ctx.sceneStackDepth,
+            entries: ctx.sceneEntries,
+            enqueue: ctx.enqueue,
+            requestOrientationLock: ctx.requestOrientationLock
+        ))
+        return nil
+    }
+
     func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect) {
         _ = input
         _ = viewportRectPxTopLeft
@@ -48,13 +62,6 @@ final class MenuScene: GameScene {
 
     // MARK: - UI build
 
-    struct SceneEntry {
-        /// Target scene id (must match the created scene's `sceneId`).
-        let sceneId: String
-        let title: String
-        let makeScene: () -> GameScene
-    }
-
     struct BuildContext {
         let display: PresentationSystem.DisplayState
         let windowSizePx: CGSize
@@ -62,7 +69,7 @@ final class MenuScene: GameScene {
 
         let currentScene: GameScene
         let sceneStackDepth: Int
-        let entries: [SceneEntry]
+        let entries: [SceneSwitchEntry]
 
         /// Stack mutations (deferred).
         let enqueue: (SceneStackAction) -> Void
@@ -138,7 +145,7 @@ final class MenuScene: GameScene {
             id: "platform.ios",
             title: "平台 / Platform",
             order: 10,
-            nodes: { [requestOrientationLock = ctx.requestOrientationLock] in
+            nodes: { [requestOrientationLock = ctx.requestOrientationLock, enqueue = ctx.enqueue] in
                 [
                     .toggleBool(
                         id: "platform.ios.forceLandscapeOnLaunch",
@@ -148,7 +155,15 @@ final class MenuScene: GameScene {
                             IOSOrientationPolicy.forceLandscapeOnLaunch = newValue
                             requestOrientationLock(newValue ? .landscapeOnly : .unlock)
                         }
-                    )
+                    ),
+                    .action(
+                        id: "platform.ios.virtualControlsLayoutEditor",
+                        title: "虚拟按键布局编辑器 / Virtual Controls Layout",
+                        run: {
+                            enqueue(.pop) // close menu
+                            enqueue(.push(VirtualControlsLayoutEditorScene()))
+                        }
+                    ),
                 ]
             }
         ))

@@ -26,22 +26,22 @@ final class EngineRuntime {
     private let mainWorldScene = Nier2BScene()
     private let menuScene = MenuScene()
     private lazy var sceneStack: SceneStack = SceneStack(root: mainWorldScene)
-    private lazy var menuSceneEntries: [MenuScene.SceneEntry] = [
-        MenuScene.SceneEntry(
+    private lazy var menuSceneEntries: [SceneSwitchEntry] = [
+        SceneSwitchEntry(
             sceneId: "scene.nier2b.threeView",
             title: "三视图 / 3-View",
             makeScene: { [mainWorldScene] in
                 Nier2BThreeViewScene(mainWorld: mainWorldScene)
             }
         ),
-        MenuScene.SceneEntry(
+        SceneSwitchEntry(
             sceneId: "scene.viewer.weapon",
             title: "武器展示 / Weapon Viewer (占位)",
             makeScene: {
                 PlaceholderViewerScene(id: "scene.viewer.weapon", title: "武器展示 / Weapon Viewer")
             }
         ),
-        MenuScene.SceneEntry(
+        SceneSwitchEntry(
             sceneId: "scene.viewer.map",
             title: "地图展示 / Map Viewer (占位)",
             makeScene: {
@@ -182,29 +182,32 @@ final class EngineRuntime {
         ui.beginFrame(windowSizePx: windowSizePx, input: rawInput, fontAtlas: uiFontAtlas)
 
         var uiFrame: RenderUIFrame? = nil
-        var isMenuOnTopNow = (sceneStack.top.sceneId == MenuScene.sceneIdStatic)
-        if isMenuOnTopNow {
-            let current = sceneStack.topNonMenu
-            menuScene.buildUI(ui: ui, ctx: MenuScene.BuildContext(
+        let makeOverlayCtx: () -> SceneOverlayUIContext = { [unowned self] in
+            SceneOverlayUIContext(
+                ui: ui,
+                fontAtlas: uiFontAtlas,
                 display: display,
                 windowSizePx: windowSizePx,
-                rawPressedKeys: rawInput.pressedKeys,
-                currentScene: current,
+                rawInput: rawInput,
+                currentScene: sceneStack.topNonMenu,
                 sceneStackDepth: sceneStack.scenes.count,
-                entries: menuSceneEntries,
+                sceneEntries: menuSceneEntries,
                 enqueue: { [weak self] action in
                     self?.sceneStack.enqueue(action)
                 },
-                requestOrientationLock: { [weak self] lock in
+                requestOrientationLock: { [weak self] (lock: PresentationSystem.OrientationLock) in
                     guard let self else { return }
                     self.presentation.enqueueOrientationLock(lock)
                     self.presentation.flushControlCommands()
                 }
-            ))
+            )
         }
 
+        var isMenuOnTopNow = (sceneStack.top.sceneId == MenuScene.sceneIdStatic)
+        var sceneOverlayDrawList = sceneStack.top.buildOverlayUI(ctx: makeOverlayCtx()) ?? RenderUIDrawList()
+
         // Top-left menu button (HUD). Only shown when the menu is NOT visible.
-        if !isMenuOnTopNow {
+        if !isMenuOnTopNow, sceneStack.top.wantsHudOpenMenuButton {
             let safeLeftPx = display.safeAreaInsets.left * s
             let safeTopPx = display.safeAreaInsets.top * s
             let marginPx = 12 * s
@@ -218,23 +221,8 @@ final class EngineRuntime {
                 isMenuOnTopNow = (sceneStack.top.sceneId == MenuScene.sceneIdStatic)
                 if isMenuOnTopNow {
                     sceneStack.topNonMenu.onMenuVisibilityChanged(isVisible: true, rawPressedKeys: rawInput.pressedKeys)
-                    let current = sceneStack.topNonMenu
-                    menuScene.buildUI(ui: ui, ctx: MenuScene.BuildContext(
-                        display: display,
-                        windowSizePx: windowSizePx,
-                        rawPressedKeys: rawInput.pressedKeys,
-                        currentScene: current,
-                        sceneStackDepth: sceneStack.scenes.count,
-                        entries: menuSceneEntries,
-                        enqueue: { [weak self] action in
-                            self?.sceneStack.enqueue(action)
-                        },
-                        requestOrientationLock: { [weak self] lock in
-                            guard let self else { return }
-                            self.presentation.enqueueOrientationLock(lock)
-                            self.presentation.flushControlCommands()
-                        }
-                    ))
+                    // Build menu overlay immediately in the same frame.
+                    sceneOverlayDrawList = sceneStack.top.buildOverlayUI(ctx: makeOverlayCtx()) ?? RenderUIDrawList()
                 }
             }
         }
@@ -258,6 +246,9 @@ final class EngineRuntime {
         var mergedDrawList = RenderUIDrawList()
         if !immediateDrawList.isEmpty {
             mergedDrawList.append(immediateDrawList)
+        }
+        if !sceneOverlayDrawList.isEmpty {
+            mergedDrawList.append(sceneOverlayDrawList)
         }
         if let vc = virtualControlsOut, !vc.drawList.isEmpty {
             mergedDrawList.append(vc.drawList)
@@ -341,10 +332,13 @@ final class EngineRuntime {
 
         // Apply stack mutations requested during this frame (menu buttons / ESC).
         let wasMenuOnTop = isMenuOnTopNow
+        let menuUnderSceneBeforeApply = sceneStack.topNonMenu
         sceneStack.applyPendingActions()
         let isMenuOnTopAfter = (sceneStack.top.sceneId == MenuScene.sceneIdStatic)
         if wasMenuOnTop != isMenuOnTopAfter {
-            sceneStack.topNonMenu.onMenuVisibilityChanged(isVisible: isMenuOnTopAfter, rawPressedKeys: rawInput.pressedKeys)
+            // When closing the menu, notify the scene that WAS underneath it (not a newly pushed overlay scene).
+            let targetScene = wasMenuOnTop ? menuUnderSceneBeforeApply : sceneStack.topNonMenu
+            targetScene.onMenuVisibilityChanged(isVisible: isMenuOnTopAfter, rawPressedKeys: rawInput.pressedKeys)
             if !isMenuOnTopAfter {
                 menuScene.debugMenuState.resetNavigation()
             }
