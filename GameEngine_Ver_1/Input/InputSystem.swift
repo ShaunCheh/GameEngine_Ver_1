@@ -204,9 +204,13 @@ final class InputIngress: InputIngressPort {
     }
 
     func onScrollLogical(_ d: CGPoint) {
-        // Unify scroll delta to pixels, y down-positive (matches pointerDeltaPx convention).
+        // Convert logical scroll delta to pixels (y is down-positive, matching pointerDeltaPx convention).
+        //
+        // Note:
+        // - Platform backends are responsible for providing deltas in the engine's logical coordinate system.
+        // - For macOS, we tune `scrollWheel(with:)` signs at the platform entry for desired UX.
         let s = scaleProvider()
-        store.recordScrollDelta(.init(x: d.x * s, y: -d.y * s))
+        store.recordScrollDelta(.init(x: d.x * s, y: d.y * s))
         events.publish(InputSystem.InputDirty())
     }
 

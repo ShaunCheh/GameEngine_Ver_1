@@ -62,8 +62,10 @@ enum OrbitCameraControllerSystem {
                     return .init(x: viewportRectPxTopLeft.midX, y: viewportRectPxTopLeft.midY)
                 }()
                 let prev = anchorPx
-                let curr = CGPoint(x: anchorPx.x + input.scrollDelta.x,
-                                   y: anchorPx.y + input.scrollDelta.y)
+                // Scroll delta uses UI convention; grab-pan wants direct-manipulation feel.
+                // Invert here so camera pan direction stays consistent with expected wheel UX.
+                let curr = CGPoint(x: anchorPx.x - input.scrollDelta.x,
+                                   y: anchorPx.y - input.scrollDelta.y)
                 applyGrabPan(rig: &rig, lens: lens, prevPx: prev, currPx: curr, viewportRectPxTopLeft: viewportRectPxTopLeft)
             }
 
