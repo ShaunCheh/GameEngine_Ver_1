@@ -936,7 +936,27 @@ final class Renderer {
                     enc.setFragmentTexture(ui.atlasTexture, index: 0)
                     enc.setFragmentSamplerState(samplerUI, index: 0)
 
+                    let fullScissor = MTLScissorRect(
+                        x: 0,
+                        y: 0,
+                        width: max(0, Int(W)),
+                        height: max(0, Int(H))
+                    )
+
                     for cmd in ui.drawList.cmds {
+                        let scissor: MTLScissorRect = {
+                            guard let r = cmd.scissorRectPxTopLeft else { return fullScissor }
+                            let x0 = max(0, min(Int(floor(r.minX)), Int(W)))
+                            let y0 = max(0, min(Int(floor(r.minY)), Int(H)))
+                            let x1 = max(0, min(Int(ceil(r.maxX)), Int(W)))
+                            let y1 = max(0, min(Int(ceil(r.maxY)), Int(H)))
+                            let w = max(0, x1 - x0)
+                            let h = max(0, y1 - y0)
+                            if w == 0 || h == 0 { return MTLScissorRect(x: 0, y: 0, width: 0, height: 0) }
+                            return MTLScissorRect(x: x0, y: y0, width: w, height: h)
+                        }()
+                        enc.setScissorRect(scissor)
+
                         let indexOffsetBytes = idx.offset + cmd.indexOffset * MemoryLayout<UInt32>.stride
                         enc.drawIndexedPrimitives(type: .triangle,
                                                   indexCount: cmd.indexCount,

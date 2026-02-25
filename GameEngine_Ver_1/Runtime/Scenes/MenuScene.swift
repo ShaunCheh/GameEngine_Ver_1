@@ -150,7 +150,9 @@ final class MenuScene: GameScene {
         _ = ui.button("当前Scene: \(ctx.currentScene.sceneTitle)##menu.info.currentScene", widthPx: panelW - ui.style.padding * 2)
         _ = ui.button("StackDepth: \(ctx.sceneStackDepth)##menu.info.stackDepth", widthPx: panelW - ui.style.padding * 2)
 
+        ui.beginScrollRegionToPanelBottom("菜单内容滚动##menu.scroll.body", axis: [.y])
         DebugMenuRenderer.renderContents(ui: ui, sections: sections, state: &debugMenuState)
+        ui.endScrollRegion()
         ui.endPanel()
     }
 }

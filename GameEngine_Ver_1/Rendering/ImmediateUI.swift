@@ -22,6 +22,15 @@ final class ImmediateUI {
         var widgetBgActive = SIMD4<Float>(0.30, 0.34, 0.42, 0.92)
         var widgetBorder = SIMD4<Float>(0.90, 0.92, 0.95, 0.18)
 
+        var scrollbarTrackBg = SIMD4<Float>(0.12, 0.13, 0.16, 0.70)
+        var scrollbarThumbBg = SIMD4<Float>(0.32, 0.36, 0.44, 0.85)
+        var scrollbarThumbHover = SIMD4<Float>(0.40, 0.45, 0.56, 0.90)
+        var scrollbarThumbActive = SIMD4<Float>(0.46, 0.52, 0.66, 0.92)
+        var scrollbarBorder = SIMD4<Float>(0.90, 0.92, 0.95, 0.18)
+        var scrollbarWidth: CGFloat = 12
+        var scrollbarPadding: CGFloat = 2
+        var scrollbarMinThumbHeight: CGFloat = 24
+
         var padding: CGFloat = 14
         var itemSpacing: CGFloat = 10
         var cornerR: CGFloat = 0 // reserved (no rounded rects yet)
@@ -39,6 +48,8 @@ final class ImmediateUI {
     private(set) var pointerPosPx: CGPoint = .zero
     private(set) var hasPointerPos: Bool = false
 
+    private var scrollDeltaPx: CGPoint = .zero
+
     private var mouseDown: Bool = false
     private var mousePressedEdge: Bool = false
     private var mouseReleasedEdge: Bool = false
@@ -55,11 +66,45 @@ final class ImmediateUI {
     private var vertices: [RenderUIVertex] = []
     private var indices: [UInt32] = []
     private var cmds: [RenderUIDrawCmd] = []
+    private var cmdStartIndex: Int = 0
+    private var clipStack: [CGRect] = []
+    private var currentScissorRect: CGRect? = nil
 
     // Simple panel layout cursor (pixel space, y down).
     private var panelRect: CGRect = .zero
     private var cursor: CGPoint = .zero
     private var contentMaxX: CGFloat = 0
+
+    struct ScrollAxis: OptionSet, Hashable {
+        let rawValue: Int
+        static let x = ScrollAxis(rawValue: 1 << 0)
+        static let y = ScrollAxis(rawValue: 1 << 1)
+        static let both: ScrollAxis = [.x, .y]
+    }
+
+    private struct ScrollState {
+        var offsetPx: CGPoint = .zero
+        var contentHeightPx: CGFloat = 0
+        var contentWidthPx: CGFloat = 0
+    }
+    private var scrollStates: [UInt64: ScrollState] = [:]
+
+    private struct ScrollRegionCtx {
+        var enabled: Bool
+        var stateId: UInt64
+        var idSeed: String
+        var axis: ScrollAxis
+        var viewportPx: CGRect
+        var viewportContentPx: CGRect
+        var prevCursor: CGPoint
+        var prevContentMaxX: CGFloat
+        var contentStartPx: CGPoint
+        var offsetUsedPx: CGPoint
+        var thumbIdY: UInt64
+    }
+    private var scrollRegionStack: [ScrollRegionCtx] = []
+    private var activeScrollbarThumbGrabOffsetYPx: CGFloat = 0
+    private var activeScrollbarThumbId: UInt64 = 0
 
     func beginFrame(
         windowSizePx: CGSize,
@@ -75,6 +120,8 @@ final class ImmediateUI {
         } else {
             hasPointerPos = false
         }
+
+        scrollDeltaPx = input.scrollDelta
 
         // Treat touch as mouse if available (iOS).
         var down = input.pressedMouseButtons.contains(.left)
@@ -94,6 +141,9 @@ final class ImmediateUI {
         vertices.removeAll(keepingCapacity: true)
         indices.removeAll(keepingCapacity: true)
         cmds.removeAll(keepingCapacity: true)
+        cmdStartIndex = 0
+        clipStack.removeAll(keepingCapacity: true)
+        currentScissorRect = nil
 
         panelRect = .zero
         cursor = .zero
@@ -104,11 +154,10 @@ final class ImmediateUI {
         // Clear active when mouse released anywhere.
         if mouseReleasedEdge {
             activeId = 0
+            activeScrollbarThumbId = 0
         }
 
-        if !indices.isEmpty {
-            cmds.append(RenderUIDrawCmd(indexOffset: 0, indexCount: indices.count, scissorRectPxTopLeft: nil))
-        }
+        flushDrawCmdIfNeeded()
         return RenderUIDrawList(vertices: vertices, indices: indices, cmds: cmds)
     }
 
@@ -140,7 +189,10 @@ final class ImmediateUI {
         // Title
         let titleX = rectPx.minX + style.padding
         let titleY = rectPx.minY + (style.padding * 0.5)
-        drawText(titleDisplay, topLeftPx: CGPoint(x: titleX, y: titleY), color: style.text)
+        let titleMaxW = max(0, rectPx.maxX - style.padding - titleX)
+        drawText(ellipsizeIfNeeded(titleDisplay, maxWidthPx: titleMaxW),
+                 topLeftPx: CGPoint(x: titleX, y: titleY),
+                 color: style.text)
 
         // Layout cursor starts below title.
         cursor = CGPoint(x: rectPx.minX + style.padding,
@@ -160,7 +212,14 @@ final class ImmediateUI {
         let (display, idSeed) = splitLabel(label)
         let id = makeId(idSeed)
         let h = style.widgetHeight
-        let w: CGFloat = widthPx ?? max(120, min(contentMaxX - cursor.x, 360))
+        let availableW = max(0, contentMaxX - cursor.x)
+        let w: CGFloat = {
+            if let widthPx {
+                return min(widthPx, availableW)
+            }
+            let base = min(availableW, 360)
+            return (availableW >= 120) ? max(120, base) : availableW
+        }()
         let r = CGRect(x: cursor.x, y: cursor.y, width: w, height: h)
         cursor.y += h + style.itemSpacing
 
@@ -184,8 +243,10 @@ final class ImmediateUI {
         }()
         fillRect(r, bg)
         strokeRect(r, style.widgetBorder, thickness: 1)
-        drawText(display,
-                 topLeftPx: CGPoint(x: r.minX + 10, y: r.minY + (h - fontLineHeightPx()) * 0.5),
+        let textX = r.minX + 10
+        let textMaxW = max(0, r.maxX - 10 - textX)
+        drawText(ellipsizeIfNeeded(display, maxWidthPx: textMaxW),
+                 topLeftPx: CGPoint(x: textX, y: r.minY + (h - fontLineHeightPx()) * 0.5),
                  color: style.text)
         return clicked
     }
@@ -219,8 +280,10 @@ final class ImmediateUI {
         }()
         fillRect(r, bg)
         strokeRect(r, style.widgetBorder, thickness: 1)
-        drawText(display,
-                 topLeftPx: CGPoint(x: r.minX + 10, y: r.minY + (h - fontLineHeightPx()) * 0.5),
+        let textX = r.minX + 10
+        let textMaxW = max(0, r.maxX - 10 - textX)
+        drawText(ellipsizeIfNeeded(display, maxWidthPx: textMaxW),
+                 topLeftPx: CGPoint(x: textX, y: r.minY + (h - fontLineHeightPx()) * 0.5),
                  color: style.text)
         return clicked
     }
@@ -230,7 +293,9 @@ final class ImmediateUI {
         let (display, idSeed) = splitLabel(label)
         let id = makeId(idSeed)
         let h = max(style.widgetHeight, style.checkboxSize + 6)
-        let w = max(220, min(contentMaxX - cursor.x, 420))
+        let availableW = max(0, contentMaxX - cursor.x)
+        let base = min(availableW, 420)
+        let w: CGFloat = (availableW >= 220) ? max(220, base) : availableW
         let r = CGRect(x: cursor.x, y: cursor.y, width: w, height: h)
         cursor.y += h + style.itemSpacing
 
@@ -265,11 +330,155 @@ final class ImmediateUI {
         strokeRect(box, style.widgetBorder, thickness: 1)
 
         // Label
-        drawText(display,
-                 topLeftPx: CGPoint(x: box.maxX + 10, y: r.minY + (h - fontLineHeightPx()) * 0.5),
+        let labelX = box.maxX + 10
+        let labelMaxW = max(0, r.maxX - 10 - labelX)
+        drawText(ellipsizeIfNeeded(display, maxWidthPx: labelMaxW),
+                 topLeftPx: CGPoint(x: labelX, y: r.minY + (h - fontLineHeightPx()) * 0.5),
                  color: style.text)
 
         return changed
+    }
+
+    // MARK: - Scroll region (overflow: scroll)
+
+    func beginScrollRegion(_ label: String, viewportPx: CGRect, axis: ScrollAxis = [.y]) {
+        let (_, idSeed) = splitLabel(label)
+        let stateId = makeId(idSeed)
+        pushId(idSeed)
+
+        var vp = viewportPx
+        if !vp.origin.x.isFinite || !vp.origin.y.isFinite || !vp.size.width.isFinite || !vp.size.height.isFinite {
+            vp = .zero
+        }
+        if vp.size.width < 0 { vp.size.width = 0 }
+        if vp.size.height < 0 { vp.size.height = 0 }
+
+        let enabled = (vp.size.width > 1 && vp.size.height > 1)
+
+        let sbW = axis.contains(.y) ? max(0, style.scrollbarWidth) : 0
+        let viewportContent = CGRect(x: vp.minX, y: vp.minY, width: max(0, vp.width - sbW), height: vp.height)
+
+        var st = scrollStates[stateId] ?? ScrollState()
+        if enabled, hasPointerPos, vp.contains(pointerPosPx) {
+            if axis.contains(.x) { st.offsetPx.x += scrollDeltaPx.x }
+            if axis.contains(.y) { st.offsetPx.y += scrollDeltaPx.y }
+        }
+
+        // Apply scrollbar thumb dragging using last frame's content height for responsiveness.
+        let contentHPrev = max(0, st.contentHeightPx)
+        let maxScrollPrev = max(0, contentHPrev - vp.height)
+
+        if !axis.contains(.x) {
+            st.offsetPx.x = 0
+        }
+
+        // Clamp wheel-updated offset using last-known max scroll.
+        if axis.contains(.y) {
+            st.offsetPx.y = min(max(st.offsetPx.y, 0), maxScrollPrev)
+        } else {
+            st.offsetPx.y = 0
+        }
+
+        let thumbIdY = makeId("scrollbar.y.thumb")
+        if enabled, axis.contains(.y), sbW > 0 {
+            let track = scrollbarTrackRect(viewportPx: vp)
+            let thumb = scrollbarThumbRectY(trackPx: track, contentHeightPx: contentHPrev, scrollYPx: st.offsetPx.y)
+            let hoveredThumb = hasPointerPos && thumb.contains(pointerPosPx)
+            if hoveredThumb { hotId = thumbIdY }
+
+            if hoveredThumb && mousePressedEdge {
+                activeId = thumbIdY
+                activeScrollbarThumbId = thumbIdY
+                activeScrollbarThumbGrabOffsetYPx = pointerPosPx.y - thumb.minY
+            }
+
+            if activeId == thumbIdY && mouseDown && hasPointerPos && maxScrollPrev > 0 {
+                let thumbH = thumb.height
+                let travel = max(1e-3, track.height - thumbH)
+                let desiredThumbMinY = pointerPosPx.y - activeScrollbarThumbGrabOffsetYPx
+                let t = min(max((desiredThumbMinY - track.minY) / travel, 0), 1)
+                st.offsetPx.y = t * maxScrollPrev
+            }
+        }
+
+        scrollStates[stateId] = st
+
+        let prevCur = cursor
+        let prevMaxX = contentMaxX
+        let offsetUsed = st.offsetPx
+
+        if enabled {
+            pushClipRect(vp)
+            cursor = CGPoint(x: viewportContent.minX - offsetUsed.x, y: viewportContent.minY - offsetUsed.y)
+            contentMaxX = viewportContent.maxX - offsetUsed.x
+        }
+
+        let contentStart = CGPoint(x: viewportContent.minX - offsetUsed.x, y: viewportContent.minY - offsetUsed.y)
+        scrollRegionStack.append(ScrollRegionCtx(
+            enabled: enabled,
+            stateId: stateId,
+            idSeed: idSeed,
+            axis: axis,
+            viewportPx: vp,
+            viewportContentPx: viewportContent,
+            prevCursor: prevCur,
+            prevContentMaxX: prevMaxX,
+            contentStartPx: contentStart,
+            offsetUsedPx: offsetUsed,
+            thumbIdY: thumbIdY
+        ))
+    }
+
+    func beginScrollRegionToPanelBottom(_ label: String, axis: ScrollAxis = [.y]) {
+        let contentBottom = panelRect.maxY - style.padding
+        let w = max(0, contentMaxX - cursor.x)
+        let h = max(0, contentBottom - cursor.y)
+        let vp = CGRect(x: cursor.x, y: cursor.y, width: w, height: h)
+        beginScrollRegion(label, viewportPx: vp, axis: axis)
+    }
+
+    func endScrollRegion() {
+        guard let ctx = scrollRegionStack.popLast() else { return }
+
+        defer { popId() }
+
+        guard ctx.enabled else {
+            cursor = ctx.prevCursor
+            contentMaxX = ctx.prevContentMaxX
+            return
+        }
+
+        // Compute content height from cursor advancement in this region.
+        let contentH = max(0, cursor.y - ctx.contentStartPx.y)
+
+        var st = scrollStates[ctx.stateId] ?? ScrollState()
+        st.contentHeightPx = contentH
+        st.contentWidthPx = max(0, ctx.viewportContentPx.width)
+
+        if !ctx.axis.contains(.x) {
+            st.offsetPx.x = 0
+        }
+
+        let maxScrollY = max(0, st.contentHeightPx - ctx.viewportPx.height)
+        if ctx.axis.contains(.y) {
+            st.offsetPx.y = min(max(st.offsetPx.y, 0), maxScrollY)
+        } else {
+            st.offsetPx.y = 0
+        }
+
+        scrollStates[ctx.stateId] = st
+
+        // Draw scrollbar (Y) within the clipped viewport.
+        if ctx.axis.contains(.y), style.scrollbarWidth > 0 {
+            drawScrollbarY(viewportPx: ctx.viewportPx, contentHeightPx: st.contentHeightPx, scrollYPx: st.offsetPx.y, thumbIdY: ctx.thumbIdY)
+        }
+
+        popClipRect()
+
+        // Restore outer layout; treat scroll region as a fixed-height block.
+        cursor = ctx.prevCursor
+        cursor.y = ctx.viewportPx.maxY + style.itemSpacing
+        contentMaxX = ctx.prevContentMaxX
     }
 
     // MARK: - Text / layout helpers
@@ -278,9 +487,82 @@ final class ImmediateUI {
         fontAtlas?.lineHeightPx() ?? 16
     }
 
+    private func ellipsizeIfNeeded(_ text: String, maxWidthPx: CGFloat) -> String {
+        guard let fa = fontAtlas else { return text }
+        if maxWidthPx <= 0 { return "" }
+        if fa.measure(text: text).width <= maxWidthPx { return text }
+
+        let ellipsis = "…"
+        let ellipsisW = fa.measure(text: ellipsis).width
+        if ellipsisW > maxWidthPx { return "" }
+
+        let chars = Array(text)
+        if chars.isEmpty { return "" }
+
+        var lo = 0
+        var hi = chars.count
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            let candidate = String(chars.prefix(mid)) + ellipsis
+            if fa.measure(text: candidate).width <= maxWidthPx {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        if lo <= 0 { return ellipsis }
+        return String(chars.prefix(lo)) + ellipsis
+    }
+
     private func drawText(_ text: String, topLeftPx: CGPoint, color: SIMD4<Float>) {
         guard let fa = fontAtlas else { return }
         fa.appendText(text, topLeftPx: topLeftPx, color: color, vertices: &vertices, indices: &indices)
+    }
+
+    // MARK: - Clip / draw command splitting
+
+    private func flushDrawCmdIfNeeded() {
+        let count = indices.count - cmdStartIndex
+        guard count > 0 else { return }
+        cmds.append(RenderUIDrawCmd(indexOffset: cmdStartIndex, indexCount: count, scissorRectPxTopLeft: currentScissorRect))
+        cmdStartIndex = indices.count
+    }
+
+    private func sanitizeClipRect(_ r: CGRect) -> CGRect {
+        if r.isNull || r.isInfinite { return CGRect(x: 0, y: 0, width: 0, height: 0) }
+        if !r.origin.x.isFinite || !r.origin.y.isFinite || !r.size.width.isFinite || !r.size.height.isFinite {
+            return CGRect(x: 0, y: 0, width: 0, height: 0)
+        }
+        if r.size.width <= 0 || r.size.height <= 0 { return CGRect(x: 0, y: 0, width: 0, height: 0) }
+        return r
+    }
+
+    private func setScissorRectPxTopLeft(_ r: CGRect?) {
+        let next = r.map(sanitizeClipRect)
+        if currentScissorRect == next { return }
+        flushDrawCmdIfNeeded()
+        currentScissorRect = next
+    }
+
+    private func pushClipRect(_ r: CGRect) {
+        let next: CGRect = {
+            if let prev = clipStack.last {
+                return sanitizeClipRect(prev.intersection(r))
+            }
+            return sanitizeClipRect(r)
+        }()
+        clipStack.append(next)
+        setScissorRectPxTopLeft(next)
+    }
+
+    private func popClipRect() {
+        guard !clipStack.isEmpty else { return }
+        clipStack.removeLast()
+        if let prev = clipStack.last {
+            setScissorRectPxTopLeft(prev)
+        } else {
+            setScissorRectPxTopLeft(nil)
+        }
     }
 
     // MARK: - Drawing primitives (triangles)
@@ -328,6 +610,55 @@ final class ImmediateUI {
     private func makeId(_ s: String) -> UInt64 {
         let parent = idStack.last ?? 0xcbf29ce484222325
         return Self.fnv1a(parent, s)
+    }
+
+    // MARK: - Scrollbar helpers
+
+    private func scrollbarTrackRect(viewportPx: CGRect) -> CGRect {
+        let w = max(0, style.scrollbarWidth)
+        if w <= 0 { return CGRect(x: viewportPx.maxX, y: viewportPx.minY, width: 0, height: viewportPx.height) }
+        return CGRect(x: viewportPx.maxX - w, y: viewportPx.minY, width: w, height: viewportPx.height)
+    }
+
+    private func scrollbarThumbRectY(trackPx: CGRect, contentHeightPx: CGFloat, scrollYPx: CGFloat) -> CGRect {
+        let pad = max(0, style.scrollbarPadding)
+        let inner = trackPx.insetBy(dx: pad, dy: pad)
+        if inner.width <= 0 || inner.height <= 0 {
+            return CGRect(x: trackPx.minX, y: trackPx.minY, width: 0, height: 0)
+        }
+
+        let vpH = inner.height
+        let cH = max(0.0, contentHeightPx)
+        let maxScroll = max(0.0, cH - vpH)
+        let thumbH: CGFloat = {
+            if cH <= 1e-3 { return vpH }
+            let raw = (vpH * vpH) / cH
+            return min(vpH, max(style.scrollbarMinThumbHeight, raw))
+        }()
+        let travel = max(1e-3, vpH - thumbH)
+        let t = (maxScroll > 1e-3) ? min(max(scrollYPx / maxScroll, 0), 1) : 0
+        let y = inner.minY + travel * t
+        return CGRect(x: inner.minX, y: y, width: inner.width, height: thumbH)
+    }
+
+    private func drawScrollbarY(viewportPx: CGRect, contentHeightPx: CGFloat, scrollYPx: CGFloat, thumbIdY: UInt64) {
+        let track = scrollbarTrackRect(viewportPx: viewportPx)
+        guard track.width > 0, track.height > 0 else { return }
+
+        fillRect(track, style.scrollbarTrackBg)
+        strokeRect(track, style.scrollbarBorder, thickness: 1)
+
+        let thumb = scrollbarThumbRectY(trackPx: track, contentHeightPx: contentHeightPx, scrollYPx: scrollYPx)
+        guard thumb.width > 0, thumb.height > 0 else { return }
+
+        let hovered = hasPointerPos && thumb.contains(pointerPosPx)
+        let bg: SIMD4<Float> = {
+            if activeId == thumbIdY { return style.scrollbarThumbActive }
+            if hovered { return style.scrollbarThumbHover }
+            return style.scrollbarThumbBg
+        }()
+        fillRect(thumb, bg)
+        strokeRect(thumb, style.scrollbarBorder, thickness: 1)
     }
 
     private static func fnv1a(_ seed: UInt64, _ s: String) -> UInt64 {
