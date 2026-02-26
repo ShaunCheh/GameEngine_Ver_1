@@ -123,22 +123,38 @@ final class Nier2BSkeletonViewerScene: GameScene {
                                 self.world.renderables[self.ownerEntity] = r
                             }
                         ),
-                        .toggleBool(
-                            id: "viewer.nier2b.skeleton.rodStyle",
-                            title: "骨棒模式 / Bone Rods",
+                        .selectOne(
+                            id: "viewer.nier2b.skeleton.style",
+                            title: "骨骼样式 / Skeleton Style",
+                            options: [
+                                DebugMenuOption(id: "lines", title: "线段 / Lines"),
+                                DebugMenuOption(id: "rods3d", title: "粗骨骼 / Rods3D"),
+                                DebugMenuOption(id: "octahedral", title: "八面体 / Octahedral"),
+                            ],
                             get: { [weak self] in
                                 guard let self,
-                                      let r = self.world.renderables[self.ownerEntity] else { return true }
-                                if case .rods3D(_, _, _) = r.debugSkeletonStyle { return true }
-                                return false
+                                      let r = self.world.renderables[self.ownerEntity] else { return "rods3d" }
+                                switch r.debugSkeletonStyle {
+                                case .lines:
+                                    return "lines"
+                                case .rods3D:
+                                    return "rods3d"
+                                case .octahedral3D:
+                                    return "octahedral"
+                                }
                             },
                             set: { [weak self] newValue in
                                 guard let self else { return }
                                 guard var r = self.world.renderables[self.ownerEntity] else { return }
-                                if newValue {
-                                    r.debugSkeletonStyle = .rods3D(radiusModel: 0.03, sides: 10, capped: true)
-                                } else {
+                                switch newValue {
+                                case "lines":
                                     r.debugSkeletonStyle = .lines
+                                case "rods3d":
+                                    r.debugSkeletonStyle = .rods3D(radiusModel: 0.03, sides: 10, capped: true)
+                                case "octahedral":
+                                    r.debugSkeletonStyle = .octahedral3D(radiusModel: 0.03)
+                                default:
+                                    break
                                 }
                                 self.world.renderables[self.ownerEntity] = r
                             }

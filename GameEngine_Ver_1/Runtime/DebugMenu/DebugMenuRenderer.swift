@@ -39,6 +39,14 @@ enum DebugMenuRenderer {
                     state.push(id)
                 }
 
+            case .selectOne(let id, let title, let options, let get, _):
+                let selectedId = get()
+                let selectedTitle = options.first(where: { $0.id == selectedId })?.title ?? "?"
+                let label = "\(title): \(selectedTitle)##\(id)"
+                if ui.button(label) {
+                    state.push(id)
+                }
+
             case .action(let id, let title, let run):
                 let label = "\(title)##\(id)"
                 if ui.button(label) {
@@ -77,7 +85,7 @@ enum DebugMenuRenderer {
         if state.path.count > 1 {
             for i in 1..<state.path.count {
                 let pageId = state.path[i]
-                guard let page = findPage(nodes: nodes, id: pageId) else {
+                guard let page = findNavigable(nodes: nodes, id: pageId) else {
                     break
                 }
                 title = page.title
@@ -93,10 +101,34 @@ enum DebugMenuRenderer {
         return ResolvedContext(title: title, nodes: nodes)
     }
 
-    private static func findPage(nodes: [DebugMenuNode], id: String) -> (id: String, title: String, children: [DebugMenuNode])? {
+    private static func findNavigable(nodes: [DebugMenuNode], id: String) -> (id: String, title: String, children: [DebugMenuNode])? {
         for n in nodes {
-            if case .page(let pid, let title, let children) = n, pid == id {
-                return (pid, title, children)
+            switch n {
+            case .page(let pid, let title, let children):
+                if pid == id {
+                    return (pid, title, children)
+                }
+
+            case .selectOne(let sid, let title, let options, let get, let set):
+                if sid == id {
+                    let selected = get()
+                    var children: [DebugMenuNode] = []
+                    children.reserveCapacity(options.count)
+                    for opt in options {
+                        let isSelected = (opt.id == selected)
+                        let prefix = isSelected ? "✓ " : "  "
+                        let optActionId = "\(sid).option.\(opt.id)"
+                        children.append(.action(
+                            id: optActionId,
+                            title: "\(prefix)\(opt.title)",
+                            run: { set(opt.id) }
+                        ))
+                    }
+                    return (sid, title, children)
+                }
+
+            case .action, .toggleBool:
+                continue
             }
         }
         return nil

@@ -1297,6 +1297,42 @@ final class Nier2BScene: GameScene {
                     self.world.renderables[self.characterEntity] = r
                 }
             ),
+            .selectOne(
+                id: "nier2b.render.skeletonStyle",
+                title: "骨骼样式 (Skeleton Style)",
+                options: [
+                    DebugMenuOption(id: "lines", title: "线段 / Lines"),
+                    DebugMenuOption(id: "rods3d", title: "粗骨骼 / Rods3D"),
+                    DebugMenuOption(id: "octahedral", title: "八面体 / Octahedral"),
+                ],
+                get: { [weak self] in
+                    guard let self,
+                          let r = self.world.renderables[self.characterEntity] else { return "lines" }
+                    switch r.debugSkeletonStyle {
+                    case .lines:
+                        return "lines"
+                    case .rods3D:
+                        return "rods3d"
+                    case .octahedral3D:
+                        return "octahedral"
+                    }
+                },
+                set: { [weak self] newValue in
+                    guard let self,
+                          var r = self.world.renderables[self.characterEntity] else { return }
+                    switch newValue {
+                    case "lines":
+                        r.debugSkeletonStyle = .lines
+                    case "rods3d":
+                        r.debugSkeletonStyle = .rods3D(radiusModel: 0.03, sides: 10, capped: true)
+                    case "octahedral":
+                        r.debugSkeletonStyle = .octahedral3D(radiusModel: 0.03)
+                    default:
+                        break
+                    }
+                    self.world.renderables[self.characterEntity] = r
+                }
+            ),
         ]
     }
 

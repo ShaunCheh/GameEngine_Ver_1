@@ -11,10 +11,19 @@ struct DebugMenuSection {
     let nodes: () -> [DebugMenuNode]
 }
 
+struct DebugMenuOption {
+    /// Stable unique identifier (stored as the enum value).
+    let id: String
+    /// Display title (may be localized).
+    let title: String
+}
+
 enum DebugMenuNode {
     case page(id: String, title: String, children: [DebugMenuNode])
     case action(id: String, title: String, run: () -> Void)
     case toggleBool(id: String, title: String, get: () -> Bool, set: (Bool) -> Void)
+    /// Single-select enum (radio-style): navigate into options, choose one.
+    case selectOne(id: String, title: String, options: [DebugMenuOption], get: () -> String, set: (String) -> Void)
 }
 
 struct DebugMenuState {

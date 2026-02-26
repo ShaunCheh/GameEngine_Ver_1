@@ -35,6 +35,10 @@ enum RenderDebugSkeletonStyle: Equatable {
     ///
     /// Parameters are in MODEL space (same space as `GltfSkeletonLoader` joint positions).
     case rods3D(radiusModel: Float, sides: Int, capped: Bool)
+    /// Blender-like octahedral bones (two pyramids connected at the base), built from triangles.
+    ///
+    /// Parameter is in MODEL space (same space as glTF joint positions).
+    case octahedral3D(radiusModel: Float)
 }
 
 /// A single draw item for `Renderer`.
@@ -174,8 +178,7 @@ final class Renderer {
 
     private var meshCache: [RenderMeshResource: MeshGPU] = [:]
     private var meshCacheSkinned: [RenderMeshResource: MeshGPU] = [:]
-    private var skeletonCache: [RenderMeshResource: GltfSkeletonLoader.SkeletonLines] = [:]
-    private var restPoseJointMatricesCache: [String: [simd_float4x4]] = [:]
+    private var skeletonDebugCache: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
     private let fallbackMesh: MeshGPU
     
     // Dynamic lighting uniforms (per pass).
@@ -666,32 +669,26 @@ final class Renderer {
         return mesh
     }
 
-    private func getOrLoadRestPoseJointMatrices(_ resource: RenderMeshResource) -> [simd_float4x4] {
-        guard case .glb(let name) = resource else { return [matrix_identity_float4x4] }
-        if let cached = restPoseJointMatricesCache[name] {
+    private func getOrLoadSkeletonDebugData(_ resource: RenderMeshResource) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
+        guard case .glb(let name) = resource else { return nil }
+        if let cached = skeletonDebugCache[name] {
             return cached
         }
-
-        let mats: [simd_float4x4] = {
-            if let data = GltfSkinningLoader.loadSkinningDataFromGlb(resourceName: name) {
-                return data.jointMatricesRestPose
-            }
-            // Fallback: provide a full palette of identities so any joint index is safe.
-            return Array(repeating: matrix_identity_float4x4, count: Self.maxSkinJoints)
-        }()
-
-        restPoseJointMatricesCache[name] = mats
-        return mats
+        guard let loaded = GltfSkeletonDebugLoader.loadSkeletonDebugDataFromGlb(resourceName: name) else { return nil }
+        skeletonDebugCache[name] = loaded
+        return loaded
     }
 
-    private func getOrLoadSkeletonLines(_ resource: RenderMeshResource) -> GltfSkeletonLoader.SkeletonLines? {
-        if let cached = skeletonCache[resource] {
-            return cached
+    private func getOrLoadRestPoseJointMatrices(_ resource: RenderMeshResource) -> [simd_float4x4] {
+        if let dbg = getOrLoadSkeletonDebugData(resource) {
+            return dbg.jointMatricesRestPose
         }
-        guard case .glb(let name) = resource else { return nil }
-        guard let skel = GltfSkeletonLoader.loadSkeletonLinesFromGlb(resourceName: name) else { return nil }
-        skeletonCache[resource] = skel
-        return skel
+        guard case .glb(let name) = resource else { return [matrix_identity_float4x4] }
+        if let skin = GltfSkinningLoader.loadSkinningDataFromGlb(resourceName: name) {
+            return skin.jointMatricesRestPose
+        }
+        // Fallback: provide a full palette of identities so any joint index is safe.
+        return Array(repeating: matrix_identity_float4x4, count: Self.maxSkinJoints)
     }
 
     func drawFrame(frame: RenderFrame) {
@@ -785,26 +782,31 @@ final class Renderer {
         let layout = viewports.layout
         let windowPxH = rtH
 
-        // If any item requests overlay skeleton rods, we render them in a separate single-sample pass:
+        // If any item requests overlay skeleton solids, we render them in a separate single-sample pass:
         // - Color: load from the resolved drawable (keeps the main MSAA scene)
-        // - Depth: a cleared 1x depth texture (so rods are visible through meshes yet self-occlude correctly)
-        let wantsOverlaySkeletonRods: Bool = {
+        // - Depth: a cleared 1x depth texture (so solids are visible through meshes yet self-occlude correctly)
+        let wantsOverlaySkeletonSolids: Bool = {
             @inline(__always)
-            func hasOverlayRods(_ items: [RenderItem]) -> Bool {
+            func hasOverlaySolids(_ items: [RenderItem]) -> Bool {
                 for it in items {
                     guard it.debugDrawSkeleton, it.debugSkeletonDepthMode == .overlay else { continue }
-                    if case .rods3D(_, _, _) = it.debugSkeletonStyle { return true }
+                    switch it.debugSkeletonStyle {
+                    case .rods3D(_, _, _), .octahedral3D(_):
+                        return true
+                    case .lines:
+                        break
+                    }
                 }
                 return false
             }
-            if hasOverlayRods(items) { return true }
+            if hasOverlaySolids(items) { return true }
             for p in extraPasses {
-                if hasOverlayRods(p.items) { return true }
+                if hasOverlaySolids(p.items) { return true }
             }
             return false
         }()
 
-        let overlayDepthTex1x: MTLTexture? = wantsOverlaySkeletonRods
+        let overlayDepthTex1x: MTLTexture? = wantsOverlaySkeletonSolids
             ? getOrCreateOverlayDepthTexture1x(width: Int(rtW), height: Int(rtH), pixelFormat: v.depthStencilPixelFormat)
             : nil
         let useOverlaySolidsPass: Bool = (overlayDepthTex1x != nil)
@@ -855,7 +857,14 @@ final class Renderer {
             // - Lit debug geometry (e.g. 3D skeleton rods)
             let needsLighting = passItems.contains(where: { item in
                 if item.shading == .litLambert { return true }
-                if item.debugDrawSkeleton, case .rods3D(_, _, _) = item.debugSkeletonStyle { return true }
+                if item.debugDrawSkeleton {
+                    switch item.debugSkeletonStyle {
+                    case .rods3D(_, _, _), .octahedral3D(_):
+                        return true
+                    case .lines:
+                        break
+                    }
+                }
                 return false
             })
             if needsLighting {
@@ -992,7 +1001,7 @@ final class Renderer {
                 }
 
                 // 1.3) Skeleton debug (optional)
-                if item.debugDrawSkeleton, let skel = getOrLoadSkeletonLines(item.mesh) {
+                if item.debugDrawSkeleton, let skel = getOrLoadSkeletonDebugData(item.mesh) {
                     let skinMats: [simd_float4x4]? = {
                         if let explicit = item.jointMatricesModel { return explicit }
                         if item.skinningMode == .restPose { return getOrLoadRestPoseJointMatrices(item.mesh) }
@@ -1001,11 +1010,15 @@ final class Renderer {
 
                     let skelColor = SIMD3<Float>(0, 1, 0)
                     let skelDepthState = (item.debugSkeletonDepthMode == .overlay) ? depthStateOverlayLines : depthStateLines
+                    let skelLines = GltfSkeletonLoader.SkeletonLines(
+                        jointParents: skel.jointParents,
+                        jointPositionsModel: skel.jointBindPositionsModel
+                    )
 
                     switch item.debugSkeletonStyle {
                     case .lines:
                         let skelLineVertices = Self.makeSkeletonLineVertices(
-                            skeleton: skel,
+                            skeleton: skelLines,
                             color: skelColor,
                             jointMatricesModel: skinMats
                         )
@@ -1026,7 +1039,7 @@ final class Renderer {
                         }
 
                         let rodVertices = Self.makeSkeletonRodTriangleVertices(
-                            skeleton: skel,
+                            skeleton: skelLines,
                             color: skelColor,
                             jointMatricesModel: skinMats,
                             radiusModel: radiusModel,
@@ -1051,6 +1064,43 @@ final class Renderer {
                         enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
 
                         let vc = bindDynamicLineVertices(rodVertices, encoder: enc, at: 0)
+                        if vc > 0 {
+                            enc.setCullMode(.none)
+                            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vc)
+                            enc.setCullMode(.back)
+                        }
+
+                    case .octahedral3D(let radiusModel):
+                        // Overlay solids are drawn in a dedicated pass with a cleared depth buffer so they
+                        // remain visible through the mesh yet self-occlude correctly.
+                        if item.debugSkeletonDepthMode == .overlay, useOverlaySolidsPass {
+                            break
+                        }
+
+                        let octVertices = Self.makeSkeletonOctahedralTriangleVertices(
+                            skeleton: skel,
+                            color: skelColor,
+                            jointMatricesModel: skinMats,
+                            radiusModel: radiusModel
+                        )
+
+                        enc.setRenderPipelineState(pipelineLit)
+                        // 3D solids need depth writes for correct self-occlusion.
+                        // - depthTest: use the main depth buffer (occluded by mesh)
+                        // - overlay: fallback to the old overlay behavior if the overlay solids pass isn't available
+                        let solidDepthState = (item.debugSkeletonDepthMode == .depthTest) ? depthStateOverlaySolids : depthStateOverlayLines
+                        enc.setDepthStencilState(solidDepthState)
+
+                        let mv3 = simd_float3x3(columns: (
+                            SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
+                            SIMD3<Float>(viewModel.columns.1.x, viewModel.columns.1.y, viewModel.columns.1.z),
+                            SIMD3<Float>(viewModel.columns.2.x, viewModel.columns.2.y, viewModel.columns.2.z)
+                        ))
+                        let normalMatrix = simd_transpose(simd_inverse(mv3))
+                        var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
+                        enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
+
+                        let vc = bindDynamicLineVertices(octVertices, encoder: enc, at: 0)
                         if vc > 0 {
                             enc.setCullMode(.none)
                             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vc)
@@ -1138,7 +1188,7 @@ final class Renderer {
 
         enc.endEncoding()
 
-        // 5) Overlay solids pass (optional): draw 3D skeleton rods with an isolated depth buffer.
+        // 5) Overlay solids pass (optional): draw 3D skeleton solids with an isolated depth buffer.
         if useOverlaySolidsPass, let depth1x = overlayDepthTex1x {
             let rpd2 = MTLRenderPassDescriptor()
             if let a = rpd2.colorAttachments[0] {
@@ -1166,13 +1216,17 @@ final class Renderer {
                     lighting passLighting: RenderLightingRig,
                     items passItems: [RenderItem]
                 ) {
-                    // Only draw if there are overlay rods in this pass.
-                    let hasOverlayRods = passItems.contains(where: { it in
+                    // Only draw if there are overlay skeleton solids in this pass.
+                    let hasOverlaySolids = passItems.contains(where: { it in
                         guard it.debugDrawSkeleton, it.debugSkeletonDepthMode == .overlay else { return false }
-                        if case .rods3D(_, _, _) = it.debugSkeletonStyle { return true }
-                        return false
+                        switch it.debugSkeletonStyle {
+                        case .rods3D(_, _, _), .octahedral3D(_):
+                            return true
+                        case .lines:
+                            return false
+                        }
                     })
-                    if !hasOverlayRods { return }
+                    if !hasOverlaySolids { return }
 
                     let r = r.intersection(rtBounds2)
                     if r.size.width <= 0 || r.size.height <= 0 { return }
@@ -1190,13 +1244,12 @@ final class Renderer {
                     let aspect = Float(r.size.width / r.size.height)
                     let proj = passCamera.projectionMatrix(aspect: aspect)
 
-                    // Lit rods need lighting uniforms (VIEW space).
+                    // Lit solids need lighting uniforms (VIEW space).
                     bindDynamicLightingUniforms(rig: passLighting, viewMatrix: passCamera.viewMatrix, encoder: enc2, at: 2)
 
                     for item in passItems {
                         guard item.debugDrawSkeleton, item.debugSkeletonDepthMode == .overlay else { continue }
-                        guard case .rods3D(let radiusModel, let sides, let capped) = item.debugSkeletonStyle else { continue }
-                        guard let skel = getOrLoadSkeletonLines(item.mesh) else { continue }
+                        guard let skel = getOrLoadSkeletonDebugData(item.mesh) else { continue }
 
                         let viewModel = passCamera.viewMatrix * item.modelMatrix
                         let mvp = proj * viewModel
@@ -1207,14 +1260,34 @@ final class Renderer {
                             return nil
                         }()
 
-                        let rodVertices = Self.makeSkeletonRodTriangleVertices(
-                            skeleton: skel,
-                            color: SIMD3<Float>(0, 1, 0),
-                            jointMatricesModel: skinMats,
-                            radiusModel: radiusModel,
-                            sides: sides,
-                            capped: capped
-                        )
+                        let skelColor = SIMD3<Float>(0, 1, 0)
+                        let solidVertices: [VertexPCN] = {
+                            switch item.debugSkeletonStyle {
+                            case .rods3D(let radiusModel, let sides, let capped):
+                                let skelLines = GltfSkeletonLoader.SkeletonLines(
+                                    jointParents: skel.jointParents,
+                                    jointPositionsModel: skel.jointBindPositionsModel
+                                )
+                                return Self.makeSkeletonRodTriangleVertices(
+                                    skeleton: skelLines,
+                                    color: skelColor,
+                                    jointMatricesModel: skinMats,
+                                    radiusModel: radiusModel,
+                                    sides: sides,
+                                    capped: capped
+                                )
+                            case .octahedral3D(let radiusModel):
+                                return Self.makeSkeletonOctahedralTriangleVertices(
+                                    skeleton: skel,
+                                    color: skelColor,
+                                    jointMatricesModel: skinMats,
+                                    radiusModel: radiusModel
+                                )
+                            case .lines:
+                                return []
+                            }
+                        }()
+                        if solidVertices.isEmpty { continue }
 
                         enc2.setRenderPipelineState(pipelineLit1x)
                         enc2.setDepthStencilState(depthStateOverlaySolids)
@@ -1228,7 +1301,7 @@ final class Renderer {
                         var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
                         enc2.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
 
-                        let vc = bindDynamicLineVertices(rodVertices, encoder: enc2, at: 0)
+                        let vc = bindDynamicLineVertices(solidVertices, encoder: enc2, at: 0)
                         if vc > 0 {
                             enc2.setCullMode(.none)
                             enc2.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vc)
@@ -1841,6 +1914,176 @@ final class Renderer {
                     out.append(VertexPCN(position: b1, color: color, normal: nEnd))
                 }
             }
+        }
+
+        return out
+    }
+
+    private static func makeSkeletonOctahedralTriangleVertices(
+        skeleton: GltfSkeletonDebugLoader.SkeletonDebugData,
+        color: SIMD3<Float>,
+        /// Optional skinning palette in MODEL space.
+        jointMatricesModel: [simd_float4x4]?,
+        /// Octahedral radius in MODEL space (square corners distance to bone centerline).
+        radiusModel: Float
+    ) -> [VertexPCN] {
+        let parents = skeleton.jointParents
+        let bindPos = skeleton.jointBindPositionsModel
+        guard parents.count == bindPos.count, !bindPos.isEmpty else { return [] }
+
+        let pos: [SIMD3<Float>] = {
+            guard let jm = jointMatricesModel, jm.count == bindPos.count else { return bindPos }
+            var out: [SIMD3<Float>] = []
+            out.reserveCapacity(bindPos.count)
+            for i in 0..<bindPos.count {
+                let p = bindPos[i]
+                let hp = simd_mul(jm[i], SIMD4<Float>(p.x, p.y, p.z, 1))
+                out.append(SIMD3<Float>(hp.x, hp.y, hp.z))
+            }
+            return out
+        }()
+
+        let baseRadius = max(0, radiusModel)
+        if baseRadius <= 0 { return [] }
+
+        // Build joint global matrices for extracting stable basis/roll:
+        // - If we have a skinning palette (jointGlobal * inverseBind), reconstruct jointGlobal:
+        //   jointGlobal = jointMatrix * inverse(inverseBind)
+        // - Otherwise, use bind-pose globals from glb.
+        let globals: [simd_float4x4] = {
+            guard let jm = jointMatricesModel,
+                  jm.count == bindPos.count,
+                  skeleton.inverseBindMatrices.count == bindPos.count
+            else {
+                return skeleton.jointBindGlobalsModel
+            }
+            var out: [simd_float4x4] = []
+            out.reserveCapacity(bindPos.count)
+            for j in 0..<bindPos.count {
+                out.append(jm[j] * simd_inverse(skeleton.inverseBindMatrices[j]))
+            }
+            return out
+        }()
+
+        // Precompute reference axes (x/y) per joint, orthonormalized to remove scale.
+        var axisX: [SIMD3<Float>] = []
+        var axisY: [SIMD3<Float>] = []
+        axisX.reserveCapacity(bindPos.count)
+        axisY.reserveCapacity(bindPos.count)
+        for j in 0..<bindPos.count {
+            let m = globals[j]
+            var x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+            var y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+
+            let xLen2 = simd_length_squared(x)
+            if xLen2 > 1e-20 {
+                x = x / sqrt(xLen2)
+            } else {
+                x = SIMD3<Float>(1, 0, 0)
+            }
+
+            y = y - x * simd_dot(y, x)
+            let yLen2 = simd_length_squared(y)
+            if yLen2 > 1e-20 {
+                y = y / sqrt(yLen2)
+            } else {
+                // Fallback: choose any axis orthogonal to x.
+                y = (Swift.abs(x.z) < 0.999) ? simd_normalize(simd_cross(x, SIMD3<Float>(0, 0, 1)))
+                                             : simd_normalize(simd_cross(x, SIMD3<Float>(0, 1, 0)))
+            }
+
+            axisX.append(x)
+            axisY.append(y)
+        }
+
+        @inline(__always)
+        func emitTri(_ p0: SIMD3<Float>, _ p1: SIMD3<Float>, _ p2: SIMD3<Float>, center: SIMD3<Float>, into out: inout [VertexPCN]) {
+            var a = p0, b = p1, c = p2
+            var n = simd_cross(b - a, c - a)
+            let n2 = simd_length_squared(n)
+            if n2 < 1e-20 { return }
+            n = n / sqrt(n2)
+
+            // Ensure outward-facing normal (relative to the bone center).
+            let centroid = (a + b + c) * (1.0 / 3.0)
+            if simd_dot(n, centroid - center) < 0 {
+                swap(&b, &c)
+                n = -n
+            }
+
+            out.append(VertexPCN(position: a, color: color, normal: n))
+            out.append(VertexPCN(position: b, color: color, normal: n))
+            out.append(VertexPCN(position: c, color: color, normal: n))
+        }
+
+        let invSqrt2: Float = 0.70710678 // 1 / sqrt(2)
+
+        var out: [VertexPCN] = []
+        out.reserveCapacity(pos.count * 24) // 8 tris per bone * 3 verts
+
+        for i in 0..<pos.count {
+            let pIdx = parents[i]
+            if pIdx < 0 || pIdx >= pos.count { continue }
+
+            let a = pos[pIdx]
+            let b = pos[i]
+            let ab = b - a
+            let len2 = simd_length_squared(ab)
+            if len2 < 1e-10 { continue }
+            let len = sqrt(len2)
+            let w = ab / len // axis (unit)
+
+            // Clamp radius for very short bones to avoid degenerate pyramids.
+            let r = min(baseRadius, len * 0.45)
+            if r <= 0 { continue }
+
+            // Use child joint basis as roll reference; fallback to parent if needed.
+            func basisU(forJoint j: Int) -> SIMD3<Float>? {
+                let x = axisX[j]
+                let y = axisY[j]
+                var u = x - w * simd_dot(x, w)
+                if simd_length_squared(u) < 1e-10 {
+                    u = y - w * simd_dot(y, w)
+                }
+                let u2 = simd_length_squared(u)
+                if u2 < 1e-10 { return nil }
+                return u / sqrt(u2)
+            }
+
+            let u: SIMD3<Float> = basisU(forJoint: i) ?? basisU(forJoint: pIdx) ?? {
+                // Last-resort: build a stable basis from a fixed reference axis.
+                var ref = SIMD3<Float>(0, 0, 1)
+                if Swift.abs(w.z) > 0.999 { ref = SIMD3<Float>(0, 1, 0) }
+                var uu = simd_cross(ref, w)
+                if simd_length_squared(uu) < 1e-10 {
+                    ref = SIMD3<Float>(1, 0, 0)
+                    uu = simd_cross(ref, w)
+                }
+                let uu2 = simd_length_squared(uu)
+                return (uu2 > 1e-10) ? (uu / sqrt(uu2)) : SIMD3<Float>(1, 0, 0)
+            }()
+
+            let v = simd_normalize(simd_cross(w, u))
+
+            let m = (a + b) * 0.5
+            let k = r * invSqrt2
+
+            let p0 = m + (u + v) * k
+            let p1 = m + (u - v) * k
+            let p2 = m + (-u - v) * k
+            let p3 = m + (-u + v) * k
+
+            // Top pyramid (apex=a)
+            emitTri(a, p0, p1, center: m, into: &out)
+            emitTri(a, p1, p2, center: m, into: &out)
+            emitTri(a, p2, p3, center: m, into: &out)
+            emitTri(a, p3, p0, center: m, into: &out)
+
+            // Bottom pyramid (apex=b)
+            emitTri(b, p1, p0, center: m, into: &out)
+            emitTri(b, p2, p1, center: m, into: &out)
+            emitTri(b, p3, p2, center: m, into: &out)
+            emitTri(b, p0, p3, center: m, into: &out)
         }
 
         return out
