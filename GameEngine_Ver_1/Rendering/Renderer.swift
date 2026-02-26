@@ -1642,14 +1642,14 @@ final class Renderer {
                         }
                     }
 
-                    // Rotation gizmo (overlay): three wire circles, always on top.
+                    // Rotation gizmo (overlay): three thick rings (triangles), always on top.
                     //
                     // Important:
                     // - When overlay solids pass is enabled, we draw the gizmo there so it is above rods/oct.
                     if !useOverlaySolidsPass,
                        item.debugShowSkeletonRotationGizmo,
                        let selected = item.debugSelectedSkeletonBone {
-                        let gizmoVerts = Self.makeSkeletonRotationGizmoLineVertices(
+                        let gizmoVerts = Self.makeSkeletonRotationGizmoRingTriangleVertices(
                             skeleton: skel,
                             jointMatricesModel: skinMats,
                             jointIndex: selected,
@@ -1669,7 +1669,9 @@ final class Renderer {
                             enc.setVertexBytes(&uniformsGizmo, length: MemoryLayout<Uniforms>.stride, index: 1)
                             let vc = bindDynamicLineVertices(gizmoVerts, encoder: enc, at: 0)
                             if vc > 0 {
-                                enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
+                                enc.setCullMode(.none)
+                                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vc)
+                                enc.setCullMode(.back)
                             }
                         }
                     }
@@ -1922,7 +1924,7 @@ final class Renderer {
                         let viewModel = passCamera.viewMatrix * item.modelMatrix
                         let mvp = proj * viewModel
 
-                        let gizmoVerts = Self.makeSkeletonRotationGizmoLineVertices(
+                        let gizmoVerts = Self.makeSkeletonRotationGizmoRingTriangleVertices(
                             skeleton: skel,
                             jointMatricesModel: skinMats,
                             jointIndex: selected,
@@ -1941,7 +1943,7 @@ final class Renderer {
                         enc2.setVertexBytes(&uniformsGizmo, length: MemoryLayout<Uniforms>.stride, index: 1)
                         let vc = bindDynamicLineVertices(gizmoVerts, encoder: enc2, at: 0)
                         if vc > 0 {
-                            enc2.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
+                            enc2.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vc)
                         }
                     }
 
@@ -2493,7 +2495,7 @@ final class Renderer {
         return out
     }
 
-    private static func makeSkeletonRotationGizmoLineVertices(
+    private static func makeSkeletonRotationGizmoRingTriangleVertices(
         skeleton: GltfSkeletonDebugLoader.SkeletonDebugData,
         /// Optional skinning palette in MODEL space.
         jointMatricesModel: [simd_float4x4]?,
@@ -2552,7 +2554,7 @@ final class Renderer {
             return min(maxR, max(minR, r.isFinite ? r : minR))
         }()
 
-        let segs = 48
+        let segs = 64
         let twoPi = Float.pi * 2
 
         let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
@@ -2579,28 +2581,52 @@ final class Renderer {
         let colY = colorFor(.y, base: SIMD3<Float>(0, 1, 0))
         let colZ = colorFor(.z, base: SIMD3<Float>(0, 0.5, 1))
 
+        // Ring thickness in MODEL space (annulus half-width).
+        // Metal line primitives have fixed 1px-ish width; using triangles makes thickness controllable.
+        let ringHalfWidth: Float = {
+            // Keep a stable minimum thickness for short bones; scale gently with gizmo size.
+            let minW: Float = 0.010
+            let w = radius * 0.12
+            return min(0.06, max(minW, w.isFinite ? w : minW))
+        }()
+
         var out: [VertexPCN] = []
-        out.reserveCapacity(segs * 2 * 3)
+        // Per segment: 2 triangles * 3 verts = 6; 3 rings.
+        out.reserveCapacity(segs * 6 * 3)
 
         @inline(__always)
-        func addCircle(color: SIMD3<Float>, pointLocal: (Float) -> SIMD3<Float>) {
-            var prev = center + (x * (pointLocal(0).x * radius) + y * (pointLocal(0).y * radius) + z * (pointLocal(0).z * radius))
-            for s in 1...segs {
-                let t = (Float(s) / Float(segs)) * twoPi
-                let pl = pointLocal(t)
-                let cur = center + (x * (pl.x * radius) + y * (pl.y * radius) + z * (pl.z * radius))
-                out.append(VertexPCN(position: prev, color: color, normal: n))
-                out.append(VertexPCN(position: cur, color: color, normal: n))
-                prev = cur
+        func addRing(color: SIMD3<Float>, u: SIMD3<Float>, v: SIMD3<Float>) {
+            let rOuter = radius + ringHalfWidth
+            let rInner = max(0, radius - ringHalfWidth)
+            for s in 0..<segs {
+                let t0 = (Float(s) / Float(segs)) * twoPi
+                let t1 = (Float(s + 1) / Float(segs)) * twoPi
+
+                let c0 = cosf(t0), s0 = sinf(t0)
+                let c1 = cosf(t1), s1 = sinf(t1)
+
+                let outer0 = center + (u * (c0 * rOuter) + v * (s0 * rOuter))
+                let inner0 = center + (u * (c0 * rInner) + v * (s0 * rInner))
+                let inner1 = center + (u * (c1 * rInner) + v * (s1 * rInner))
+                let outer1 = center + (u * (c1 * rOuter) + v * (s1 * rOuter))
+
+                // Two triangles for the annulus segment.
+                out.append(VertexPCN(position: outer0, color: color, normal: n))
+                out.append(VertexPCN(position: inner0, color: color, normal: n))
+                out.append(VertexPCN(position: inner1, color: color, normal: n))
+
+                out.append(VertexPCN(position: outer0, color: color, normal: n))
+                out.append(VertexPCN(position: inner1, color: color, normal: n))
+                out.append(VertexPCN(position: outer1, color: color, normal: n))
             }
         }
 
-        // Rotation around local X: circle in YZ plane.
-        addCircle(color: colX) { t in SIMD3<Float>(0, cosf(t), sinf(t)) }
-        // Rotation around local Y: circle in XZ plane.
-        addCircle(color: colY) { t in SIMD3<Float>(cosf(t), 0, sinf(t)) }
-        // Rotation around local Z: circle in XY plane.
-        addCircle(color: colZ) { t in SIMD3<Float>(cosf(t), sinf(t), 0) }
+        // Rotation around local X: ring in YZ plane.
+        addRing(color: colX, u: y, v: z)
+        // Rotation around local Y: ring in XZ plane.
+        addRing(color: colY, u: x, v: z)
+        // Rotation around local Z: ring in XY plane.
+        addRing(color: colZ, u: x, v: y)
 
         return out
     }
