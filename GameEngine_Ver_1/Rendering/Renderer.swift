@@ -28,6 +28,13 @@ enum RenderSkinningMode: Equatable {
     case restPose
 }
 
+/// Which axis of a rotation gizmo is active/hot.
+enum RenderGizmoAxis: String, Equatable {
+    case x
+    case y
+    case z
+}
+
 /// Debug skeleton rendering style for a render item.
 enum RenderDebugSkeletonStyle: Equatable {
     /// Classic parent->child line segments.
@@ -70,6 +77,10 @@ struct RenderItem {
     var debugSelectedSkeletonBone: Int?
     /// When true and `debugSelectedSkeletonBone != nil`, draw a rotation gizmo overlay for that bone.
     var debugShowSkeletonRotationGizmo: Bool
+    /// Gizmo axis currently hovered by the pointer (for highlighting).
+    var debugGizmoHotAxis: RenderGizmoAxis?
+    /// Gizmo axis currently being dragged (for highlighting/locking).
+    var debugGizmoActiveAxis: RenderGizmoAxis?
 
     init(
         mesh: RenderMeshResource,
@@ -83,7 +94,9 @@ struct RenderItem {
         debugSkeletonDepthMode: RenderLineDepthMode = .overlay,
         debugSkeletonPickable: Bool = false,
         debugSelectedSkeletonBone: Int? = nil,
-        debugShowSkeletonRotationGizmo: Bool = false
+        debugShowSkeletonRotationGizmo: Bool = false,
+        debugGizmoHotAxis: RenderGizmoAxis? = nil,
+        debugGizmoActiveAxis: RenderGizmoAxis? = nil
     ) {
         self.mesh = mesh
         self.shading = shading
@@ -97,6 +110,8 @@ struct RenderItem {
         self.debugSkeletonPickable = debugSkeletonPickable
         self.debugSelectedSkeletonBone = debugSelectedSkeletonBone
         self.debugShowSkeletonRotationGizmo = debugShowSkeletonRotationGizmo
+        self.debugGizmoHotAxis = debugGizmoHotAxis
+        self.debugGizmoActiveAxis = debugGizmoActiveAxis
     }
 }
 
@@ -1637,7 +1652,9 @@ final class Renderer {
                         let gizmoVerts = Self.makeSkeletonRotationGizmoLineVertices(
                             skeleton: skel,
                             jointMatricesModel: skinMats,
-                            jointIndex: selected
+                            jointIndex: selected,
+                            hotAxis: item.debugGizmoHotAxis,
+                            activeAxis: item.debugGizmoActiveAxis
                         )
 #if DEBUG
                         if gizmoDebugLogRemaining > 0 {
@@ -1908,7 +1925,9 @@ final class Renderer {
                         let gizmoVerts = Self.makeSkeletonRotationGizmoLineVertices(
                             skeleton: skel,
                             jointMatricesModel: skinMats,
-                            jointIndex: selected
+                            jointIndex: selected,
+                            hotAxis: item.debugGizmoHotAxis,
+                            activeAxis: item.debugGizmoActiveAxis
                         )
 #if DEBUG
                         if gizmoDebugLogRemaining > 0 {
@@ -2479,7 +2498,9 @@ final class Renderer {
         /// Optional skinning palette in MODEL space.
         jointMatricesModel: [simd_float4x4]?,
         /// Selected joint index (child joint).
-        jointIndex: Int
+        jointIndex: Int,
+        hotAxis: RenderGizmoAxis?,
+        activeAxis: RenderGizmoAxis?
     ) -> [VertexPCN] {
         let parents = skeleton.jointParents
         let bindGlobals = skeleton.jointBindGlobalsModel
@@ -2535,9 +2556,28 @@ final class Renderer {
         let twoPi = Float.pi * 2
 
         let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
-        let colX = SIMD3<Float>(1, 0, 0)
-        let colY = SIMD3<Float>(0, 1, 0)
-        let colZ = SIMD3<Float>(0, 0.5, 1)
+        // Highlight rules:
+        // - If dragging (activeAxis != nil): highlight active axis, dim others.
+        // - Else if hovering (hotAxis != nil): highlight hot axis slightly, dim others slightly.
+        // - Else: default colors.
+        let dim: SIMD3<Float> = SIMD3<Float>(0.30, 0.30, 0.30)
+        let boostHover: Float = 1.35
+        let boostActive: Float = 1.85
+        func colorFor(_ axis: RenderGizmoAxis, base: SIMD3<Float>) -> SIMD3<Float> {
+            if let a = activeAxis {
+                if a == axis { return min(SIMD3<Float>(1, 1, 1), base * boostActive) }
+                return dim
+            }
+            if let h = hotAxis {
+                if h == axis { return min(SIMD3<Float>(1, 1, 1), base * boostHover) }
+                return base * 0.70
+            }
+            return base
+        }
+
+        let colX = colorFor(.x, base: SIMD3<Float>(1, 0, 0))
+        let colY = colorFor(.y, base: SIMD3<Float>(0, 1, 0))
+        let colZ = colorFor(.z, base: SIMD3<Float>(0, 0.5, 1))
 
         var out: [VertexPCN] = []
         out.reserveCapacity(segs * 2 * 3)

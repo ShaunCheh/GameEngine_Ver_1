@@ -84,6 +84,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
     }
 
     private var gizmoDragState: GizmoDragState? = nil
+    private var gizmoHotAxis: GizmoAxis? = nil
 
     // Skeleton edit state (bind locals + per-joint extra local rotations).
     private var cachedBindLocalModel: [simd_float4x4]? = nil
@@ -201,6 +202,8 @@ final class Nier2BSkeletonViewerScene: GameScene {
                     }
 
                     gizmoDragState = st
+                    // Keep renderer highlight in sync.
+                    writeGizmoAxisHighlight(hot: nil, active: st.axis)
                 }
             }
         } else {
@@ -225,9 +228,28 @@ final class Nier2BSkeletonViewerScene: GameScene {
                             appliedSnapAngleRad: 0,
                             startExtraRot: startExtra
                         )
+                        gizmoHotAxis = nil
+                        writeGizmoAxisHighlight(hot: nil, active: axis)
                     }
                 }
             }
+
+            // Hover highlight (when not dragging): update hot axis under the pointer.
+            if hasPointer, let selected = world.renderables[ownerEntity]?.debugSelectedSkeletonBone {
+                let nextHot = gizmoHitTestAxis(pointerPx, viewportRectPxTopLeft: viewportRectPxTopLeft, jointIndex: selected)
+                if nextHot != gizmoHotAxis {
+                    gizmoHotAxis = nextHot
+                    writeGizmoAxisHighlight(hot: nextHot, active: nil)
+                }
+            } else if gizmoHotAxis != nil {
+                gizmoHotAxis = nil
+                writeGizmoAxisHighlight(hot: nil, active: nil)
+            }
+        }
+
+        // On release, clear active highlight.
+        if leftReleasedEdge {
+            writeGizmoAxisHighlight(hot: gizmoHotAxis, active: nil)
         }
 #endif
 
@@ -641,6 +663,21 @@ extension Nier2BSkeletonViewerScene {
         return (n, rd)
     }
 
+    private func writeGizmoAxisHighlight(hot: GizmoAxis?, active: GizmoAxis?) {
+        guard var r = world.renderables[ownerEntity] else { return }
+        func map(_ a: GizmoAxis?) -> RenderGizmoAxis? {
+            switch a {
+            case .none: return nil
+            case .some(.x): return .x
+            case .some(.y): return .y
+            case .some(.z): return .z
+            }
+        }
+        r.debugGizmoHotAxis = map(hot)
+        r.debugGizmoActiveAxis = map(active)
+        world.renderables[ownerEntity] = r
+    }
+
     private func gizmoHitTestAxis(_ p: CGPoint, viewportRectPxTopLeft vp: CGRect, jointIndex j: Int) -> GizmoAxis? {
         guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp) else { return nil }
         guard let frame = gizmoFrameForJoint(j) else { return nil }
@@ -650,10 +687,9 @@ extension Nier2BSkeletonViewerScene {
         let band: Float = max(0.01, frame.radius * 0.18)
 
         func test(axis: GizmoAxis, normal: SIMD3<Float>) -> Float? {
-            let denom = simd_dot(normal, rd)
-            if abs(denom) < 1e-6 { return nil }
-            let t = simd_dot(normal, (frame.center - ro)) / denom
-            if t < 0 { return nil }
+            // Use closest point along the ray to the gizmo center, then project into the ring plane.
+            // This stays stable when the ray is nearly parallel to the ring plane.
+            let t = max(0, simd_dot(rd, (frame.center - ro)))
             let hit = ro + rd * t
             let v = hit - frame.center
             let vPlane = v - normal * simd_dot(normal, v)
@@ -687,10 +723,8 @@ extension Nier2BSkeletonViewerScene {
             }
         }()
 
-        let denom = simd_dot(normal, rd)
-        if abs(denom) < 1e-6 { return nil }
-        let t = simd_dot(normal, (frame.center - ro)) / denom
-        if t < 0 { return nil }
+        // Stable angle computation: use closest point on ray to gizmo center, then project into ring plane.
+        let t = max(0, simd_dot(rd, (frame.center - ro)))
         let hit = ro + rd * t
         let v = hit - frame.center
         let vPlane = v - normal * simd_dot(normal, v)

@@ -64,6 +64,10 @@ struct RenderableComponent: Equatable {
     var debugSelectedSkeletonBone: Int?
     /// When true and `debugSelectedSkeletonBone != nil`, draw a rotation gizmo overlay for that bone.
     var debugShowSkeletonRotationGizmo: Bool
+    /// Gizmo axis currently hovered by the pointer (for highlighting).
+    var debugGizmoHotAxis: RenderGizmoAxis?
+    /// Gizmo axis currently being dragged (for highlighting/locking).
+    var debugGizmoActiveAxis: RenderGizmoAxis?
 
     init(
         mesh: RenderMeshResource,
@@ -75,7 +79,9 @@ struct RenderableComponent: Equatable {
         debugSkeletonDepthMode: RenderLineDepthMode = .overlay,
         debugSkeletonPickable: Bool = false,
         debugSelectedSkeletonBone: Int? = nil,
-        debugShowSkeletonRotationGizmo: Bool = false
+        debugShowSkeletonRotationGizmo: Bool = false,
+        debugGizmoHotAxis: RenderGizmoAxis? = nil,
+        debugGizmoActiveAxis: RenderGizmoAxis? = nil
     ) {
         self.mesh = mesh
         self.shading = shading
@@ -87,6 +93,8 @@ struct RenderableComponent: Equatable {
         self.debugSkeletonPickable = debugSkeletonPickable
         self.debugSelectedSkeletonBone = debugSelectedSkeletonBone
         self.debugShowSkeletonRotationGizmo = debugShowSkeletonRotationGizmo
+        self.debugGizmoHotAxis = debugGizmoHotAxis
+        self.debugGizmoActiveAxis = debugGizmoActiveAxis
     }
 }
 
