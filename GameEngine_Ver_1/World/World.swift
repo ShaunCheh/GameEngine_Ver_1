@@ -56,19 +56,25 @@ struct RenderableComponent: Equatable {
     var skinningMode: RenderSkinningMode
     var debugDrawAxes: Bool
     var debugDrawSkeleton: Bool
+    var debugSkeletonStyle: RenderDebugSkeletonStyle
+    var debugSkeletonDepthMode: RenderLineDepthMode
 
     init(
         mesh: RenderMeshResource,
         shading: MeshShadingMode,
         skinningMode: RenderSkinningMode = .none,
         debugDrawAxes: Bool = false,
-        debugDrawSkeleton: Bool = false
+        debugDrawSkeleton: Bool = false,
+        debugSkeletonStyle: RenderDebugSkeletonStyle = .lines,
+        debugSkeletonDepthMode: RenderLineDepthMode = .overlay
     ) {
         self.mesh = mesh
         self.shading = shading
         self.skinningMode = skinningMode
         self.debugDrawAxes = debugDrawAxes
         self.debugDrawSkeleton = debugDrawSkeleton
+        self.debugSkeletonStyle = debugSkeletonStyle
+        self.debugSkeletonDepthMode = debugSkeletonDepthMode
     }
 }
 

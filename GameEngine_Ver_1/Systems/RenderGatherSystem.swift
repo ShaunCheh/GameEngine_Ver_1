@@ -21,7 +21,9 @@ enum RenderGatherSystem {
                 skinningMode: r.skinningMode,
                 jointMatricesModel: jointMats,
                 debugDrawAxes: r.debugDrawAxes,
-                debugDrawSkeleton: r.debugDrawSkeleton
+                debugDrawSkeleton: r.debugDrawSkeleton,
+                debugSkeletonStyle: r.debugSkeletonStyle,
+                debugSkeletonDepthMode: r.debugSkeletonDepthMode
             ))
         }
         return out

@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import simd
 
-/// Full-screen viewer: render the Nier2B character mesh with skeleton debug lines.
+/// Full-screen viewer: render the Nier2B character mesh with skeleton debug (lines / 3D rods).
 ///
 /// Notes:
 /// - Uses an orbit camera (drag to rotate; pinch/wheel to zoom depending on platform input mapping).
@@ -64,7 +64,8 @@ final class Nier2BSkeletonViewerScene: GameScene {
             shading: .litLambert,
             skinningMode: .restPose,
             debugDrawAxes: false,
-            debugDrawSkeleton: true
+            debugDrawSkeleton: true,
+            debugSkeletonStyle: .rods3D(radiusModel: 0.03, sides: 10, capped: true)
         )
 
         self.world = w
@@ -119,6 +120,26 @@ final class Nier2BSkeletonViewerScene: GameScene {
                                 guard let self else { return }
                                 guard var r = self.world.renderables[self.ownerEntity] else { return }
                                 r.debugDrawSkeleton = newValue
+                                self.world.renderables[self.ownerEntity] = r
+                            }
+                        ),
+                        .toggleBool(
+                            id: "viewer.nier2b.skeleton.rodStyle",
+                            title: "骨棒模式 / Bone Rods",
+                            get: { [weak self] in
+                                guard let self,
+                                      let r = self.world.renderables[self.ownerEntity] else { return true }
+                                if case .rods3D(_, _, _) = r.debugSkeletonStyle { return true }
+                                return false
+                            },
+                            set: { [weak self] newValue in
+                                guard let self else { return }
+                                guard var r = self.world.renderables[self.ownerEntity] else { return }
+                                if newValue {
+                                    r.debugSkeletonStyle = .rods3D(radiusModel: 0.03, sides: 10, capped: true)
+                                } else {
+                                    r.debugSkeletonStyle = .lines
+                                }
                                 self.world.renderables[self.ownerEntity] = r
                             }
                         ),
