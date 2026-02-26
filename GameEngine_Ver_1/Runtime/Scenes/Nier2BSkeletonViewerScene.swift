@@ -40,6 +40,12 @@ final class Nier2BSkeletonViewerScene: GameScene {
 
     var wantsPointerLockedToCenter: Bool { false }
 
+    // MARK: - Debug (joint index labels)
+    private var debugShowJointIndices: Bool = false
+    private var cachedIndexLabelScale: CGFloat = 0
+    private var cachedIndexLabels: [(text: String, size: CGSize)] = []
+    private var cachedSkeletonDebugData: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
+
     init() {
         var w = World()
 
@@ -129,6 +135,12 @@ final class Nier2BSkeletonViewerScene: GameScene {
                             set: { [weak self] v in self?.debugHoverPickEnabled = v }
                         ),
                         .toggleBool(
+                            id: "viewer.nier2b.skeleton.jointIndices",
+                            title: "显示骨骼编号 / Show Bone Indices",
+                            get: { [weak self] in self?.debugShowJointIndices ?? false },
+                            set: { [weak self] v in self?.debugShowJointIndices = v }
+                        ),
+                        .toggleBool(
                             id: "viewer.nier2b.skeleton.drawSkeleton",
                             title: "显示骨架 / Show Skeleton",
                             get: { [weak self] in
@@ -196,6 +208,96 @@ final class Nier2BSkeletonViewerScene: GameScene {
                 }
             )
         ]
+    }
+}
+
+extension Nier2BSkeletonViewerScene {
+    func buildOverlayUI(ctx: SceneOverlayUIContext) -> RenderUIDrawList? {
+        guard debugShowJointIndices else { return nil }
+        guard let r = world.renderables[ownerEntity], r.debugDrawSkeleton else { return nil }
+
+        // Load (and cache) skeleton debug data once.
+        if cachedSkeletonDebugData == nil {
+            if case .glb(let name) = r.mesh {
+                cachedSkeletonDebugData = GltfSkeletonDebugLoader.loadSkeletonDebugDataFromGlb(resourceName: name)
+            }
+        }
+        guard let skel = cachedSkeletonDebugData else { return nil }
+
+        let vp = ctx.mainViewportRectPxTopLeft
+        if vp.width <= 1 || vp.height <= 1 { return nil }
+
+        // Cache label sizes per UI scale to avoid measuring every frame.
+        let s = max(1.0, ctx.display.scale)
+        if abs(s - cachedIndexLabelScale) > 0.01 || cachedIndexLabels.count != skel.jointParents.count {
+            cachedIndexLabelScale = s
+            cachedIndexLabels.removeAll(keepingCapacity: true)
+            cachedIndexLabels.reserveCapacity(skel.jointParents.count)
+            for i in 0..<skel.jointParents.count {
+                let t = String(i)
+                let sz = ctx.fontAtlas.measure(text: t)
+                cachedIndexLabels.append((t, sz))
+            }
+        }
+
+        let aspect = Float(vp.width / vp.height)
+        let proj = lens.projectionMatrix(aspect: aspect)
+        let modelMatrix = (world.transforms[ownerEntity] ?? Transform.identity).matrix
+        let mvp = proj * orbitRig.viewMatrix * modelMatrix
+
+        // Compute joint positions in MODEL space, matching Renderer picking path:
+        // - Start from bind positions.
+        // - Apply rest-pose joint matrices (MODEL space) when available.
+        let bindPos = skel.jointBindPositionsModel
+        let jm = skel.jointMatricesRestPose
+        let useJM = (jm.count == bindPos.count)
+
+        @inline(__always)
+        func projectToScreenPx(_ pModel: SIMD3<Float>) -> CGPoint? {
+            let hp = simd_mul(mvp, SIMD4<Float>(pModel.x, pModel.y, pModel.z, 1))
+            if hp.w <= 1e-6 { return nil }
+            let ndc = hp / hp.w
+            // Cull points far outside (cheap).
+            if !ndc.x.isFinite || !ndc.y.isFinite { return nil }
+            let x01 = CGFloat(ndc.x * 0.5 + 0.5)
+            let y01 = CGFloat(ndc.y * 0.5 + 0.5)
+            if x01 < -0.25 || x01 > 1.25 || y01 < -0.25 || y01 > 1.25 { return nil }
+            let px = vp.minX + x01 * vp.width
+            let py = vp.minY + (1.0 - y01) * vp.height
+            return CGPoint(x: px, y: py)
+        }
+
+        var b = RenderUIBuilder(fontAtlas: ctx.fontAtlas)
+        let textColor = SIMD4<Float>(1, 0.25, 0.15, 0.95)
+        let bgColor = SIMD4<Float>(0, 0, 0, 0.55)
+        let padPx: CGFloat = 2 * s
+
+        for i in 0..<bindPos.count {
+            let p0 = bindPos[i]
+            let pModel: SIMD3<Float> = {
+                if useJM {
+                    let hp = simd_mul(jm[i], SIMD4<Float>(p0.x, p0.y, p0.z, 1))
+                    return SIMD3<Float>(hp.x, hp.y, hp.z)
+                }
+                return p0
+            }()
+
+            guard let sp = projectToScreenPx(pModel) else { continue }
+            let label = cachedIndexLabels[i]
+
+            // Background rect for readability.
+            let rect = CGRect(
+                x: sp.x - label.size.width * 0.5 - padPx,
+                y: sp.y - label.size.height * 0.5 - padPx,
+                width: label.size.width + padPx * 2,
+                height: label.size.height + padPx * 2
+            )
+            b.addFilledRect(rect, color: bgColor)
+            b.addCenteredText(label.text, centerPx: sp, color: textColor)
+        }
+
+        let dl = b.finishDrawList()
+        return dl.isEmpty ? nil : dl
     }
 }
 

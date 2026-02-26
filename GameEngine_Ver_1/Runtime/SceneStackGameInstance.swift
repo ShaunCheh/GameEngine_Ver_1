@@ -128,6 +128,7 @@ final class SceneStackGameInstance: GameInstance {
                 fontAtlas: ctx.fontAtlas,
                 display: display,
                 windowSizePx: windowSizePx,
+                mainViewportRectPxTopLeft: mainViewportRectPx,
                 rawInput: rawInput,
                 currentScene: self.sceneStack.topNonMenu,
                 sceneStackDepth: self.sceneStack.scenes.count,

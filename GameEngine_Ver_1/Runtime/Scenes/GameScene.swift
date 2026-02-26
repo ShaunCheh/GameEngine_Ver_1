@@ -63,6 +63,12 @@ struct SceneOverlayUIContext {
 
     let display: PresentationSystem.DisplayState
     let windowSizePx: CGSize
+    /// Main viewport rect in window pixel coordinates (origin: top-left).
+    ///
+    /// Notes:
+    /// - Use this for projecting 3D points into the correct screen-space region.
+    /// - In multi-viewport setups, this will be the first viewport (engine main view).
+    let mainViewportRectPxTopLeft: CGRect
     let rawInput: InputSystem.InputSnapshot
 
     /// The current gameplay scene (top-most non-menu scene).
