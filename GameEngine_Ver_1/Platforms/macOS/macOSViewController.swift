@@ -211,6 +211,7 @@ final class MainViewController: NSViewController {
         runtime = EngineRuntime(
             mtkView: mtkView,
             viewportPolicy: .singleFullScreen(.fitNoCrop),
+            game: Nier2BGameInstance(),
             makePresentationFeed: { [weak self] store, events in
                 let feed = MacPresentationFeedBackend(store: store, events: events)
                 self?.feedBackend = feed

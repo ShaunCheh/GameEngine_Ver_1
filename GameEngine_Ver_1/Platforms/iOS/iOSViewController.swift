@@ -58,6 +58,7 @@ final class iOSViewController: UIViewController {
         runtime = EngineRuntime(
             mtkView: mtkView,
             viewportPolicy: .singleFullScreen(.fitNoCrop),
+            game: Nier2BGameInstance(),
             makePresentationFeed: { [weak self] store, events in
                 let feed = IOSPresentationFeedBackend(store: store, events: events)
                 self?.feedBackend = feed
