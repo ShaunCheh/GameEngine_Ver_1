@@ -62,6 +62,13 @@ struct RenderableComponent: Equatable {
     var debugSkeletonPickable: Bool
     /// Selected bone index (joint index). Used for debug highlight + gizmo.
     var debugSelectedSkeletonBone: Int?
+    /// Gizmo target joint index (may differ from `debugSelectedSkeletonBone`).
+    ///
+    /// Notes:
+    /// - Skeleton "bone segment" picking uses the CHILD joint index (i) for a segment (parent->child).
+    /// - For editing UX, we may want to drive the gizmo from the PARENT joint of that segment (e.g. upper-arm segment edits the shoulder joint).
+    /// - Scene computes and writes this each frame; Renderer uses it as the gizmo anchor joint.
+    var debugSkeletonGizmoJointIndex: Int?
     /// When true and `debugSelectedSkeletonBone != nil`, draw a rotation gizmo overlay for that bone.
     var debugShowSkeletonRotationGizmo: Bool
     /// Gizmo axis currently hovered by the pointer (for highlighting).
@@ -79,6 +86,7 @@ struct RenderableComponent: Equatable {
         debugSkeletonDepthMode: RenderLineDepthMode = .overlay,
         debugSkeletonPickable: Bool = false,
         debugSelectedSkeletonBone: Int? = nil,
+        debugSkeletonGizmoJointIndex: Int? = nil,
         debugShowSkeletonRotationGizmo: Bool = false,
         debugGizmoHotAxis: RenderGizmoAxis? = nil,
         debugGizmoActiveAxis: RenderGizmoAxis? = nil
@@ -92,6 +100,7 @@ struct RenderableComponent: Equatable {
         self.debugSkeletonDepthMode = debugSkeletonDepthMode
         self.debugSkeletonPickable = debugSkeletonPickable
         self.debugSelectedSkeletonBone = debugSelectedSkeletonBone
+        self.debugSkeletonGizmoJointIndex = debugSkeletonGizmoJointIndex
         self.debugShowSkeletonRotationGizmo = debugShowSkeletonRotationGizmo
         self.debugGizmoHotAxis = debugGizmoHotAxis
         self.debugGizmoActiveAxis = debugGizmoActiveAxis

@@ -26,6 +26,7 @@ enum RenderGatherSystem {
                 debugSkeletonDepthMode: r.debugSkeletonDepthMode,
                 debugSkeletonPickable: r.debugSkeletonPickable,
                 debugSelectedSkeletonBone: r.debugSelectedSkeletonBone,
+                debugSkeletonGizmoJointIndex: r.debugSkeletonGizmoJointIndex,
                 debugShowSkeletonRotationGizmo: r.debugShowSkeletonRotationGizmo,
                 debugGizmoHotAxis: r.debugGizmoHotAxis,
                 debugGizmoActiveAxis: r.debugGizmoActiveAxis

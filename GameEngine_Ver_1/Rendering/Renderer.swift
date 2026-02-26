@@ -75,6 +75,8 @@ struct RenderItem {
     var debugSkeletonPickable: Bool
     /// Selected bone index (joint index). Used for debug highlight + gizmo.
     var debugSelectedSkeletonBone: Int?
+    /// Gizmo target joint index (may differ from `debugSelectedSkeletonBone`).
+    var debugSkeletonGizmoJointIndex: Int?
     /// When true and `debugSelectedSkeletonBone != nil`, draw a rotation gizmo overlay for that bone.
     var debugShowSkeletonRotationGizmo: Bool
     /// Gizmo axis currently hovered by the pointer (for highlighting).
@@ -94,6 +96,7 @@ struct RenderItem {
         debugSkeletonDepthMode: RenderLineDepthMode = .overlay,
         debugSkeletonPickable: Bool = false,
         debugSelectedSkeletonBone: Int? = nil,
+        debugSkeletonGizmoJointIndex: Int? = nil,
         debugShowSkeletonRotationGizmo: Bool = false,
         debugGizmoHotAxis: RenderGizmoAxis? = nil,
         debugGizmoActiveAxis: RenderGizmoAxis? = nil
@@ -109,6 +112,7 @@ struct RenderItem {
         self.debugSkeletonDepthMode = debugSkeletonDepthMode
         self.debugSkeletonPickable = debugSkeletonPickable
         self.debugSelectedSkeletonBone = debugSelectedSkeletonBone
+        self.debugSkeletonGizmoJointIndex = debugSkeletonGizmoJointIndex
         self.debugShowSkeletonRotationGizmo = debugShowSkeletonRotationGizmo
         self.debugGizmoHotAxis = debugGizmoHotAxis
         self.debugGizmoActiveAxis = debugGizmoActiveAxis
@@ -1649,10 +1653,11 @@ final class Renderer {
                     if !useOverlaySolidsPass,
                        item.debugShowSkeletonRotationGizmo,
                        let selected = item.debugSelectedSkeletonBone {
+                        let gizmoJoint = item.debugSkeletonGizmoJointIndex ?? selected
                         let gizmoVerts = Self.makeSkeletonRotationGizmoRingTriangleVertices(
                             skeleton: skel,
                             jointMatricesModel: skinMats,
-                            jointIndex: selected,
+                            jointIndex: gizmoJoint,
                             hotAxis: item.debugGizmoHotAxis,
                             activeAxis: item.debugGizmoActiveAxis
                         )
@@ -1921,13 +1926,14 @@ final class Renderer {
                             return nil
                         }()
 
+                        let gizmoJoint = item.debugSkeletonGizmoJointIndex ?? selected
                         let viewModel = passCamera.viewMatrix * item.modelMatrix
                         let mvp = proj * viewModel
 
                         let gizmoVerts = Self.makeSkeletonRotationGizmoRingTriangleVertices(
                             skeleton: skel,
                             jointMatricesModel: skinMats,
-                            jointIndex: selected,
+                            jointIndex: gizmoJoint,
                             hotAxis: item.debugGizmoHotAxis,
                             activeAxis: item.debugGizmoActiveAxis
                         )

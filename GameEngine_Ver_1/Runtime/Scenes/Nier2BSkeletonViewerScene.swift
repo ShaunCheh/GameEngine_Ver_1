@@ -39,6 +39,12 @@ final class Nier2BSkeletonViewerScene: GameScene {
     }
 
     private var gizmoDragMode: GizmoDragMode = .delta
+    enum GizmoTargetJoint: String, Equatable {
+        case parent
+        case child
+    }
+
+    private var gizmoTargetJoint: GizmoTargetJoint = .parent
     private var gizmoSnapStepDeg: Float = 15.0
 
     private var orbitRig: OrbitCameraRig {
@@ -148,6 +154,17 @@ final class Nier2BSkeletonViewerScene: GameScene {
         let hasPointer = input.hasPointerPositionPx
         let pointerPx = input.pointerPositionPx
 
+        // Resolve gizmo anchor joint index from the selected bone segment (child joint index).
+        // Default: parent joint, so selecting an upper-arm segment edits the shoulder joint.
+        let selectedChild = world.renderables[ownerEntity]?.debugSelectedSkeletonBone
+        let gizmoJoint: Int? = {
+            guard let selectedChild else { return nil }
+            // Ensure skeleton debug data is present so parent lookup + gizmo frame work even in GPU picking mode.
+            _ = ensureSkeletonDebugLoadedIfNeeded()
+            return resolveGizmoJointIndex(selectedChild: selectedChild)
+        }()
+        writeGizmoJointIndexToWorld(gizmoJoint)
+
         if var st = gizmoDragState {
             // Release ends dragging.
             if leftReleasedEdge {
@@ -209,18 +226,18 @@ final class Nier2BSkeletonViewerScene: GameScene {
         } else {
             // Press edge: try to start gizmo drag if a joint is selected.
             if leftPressedEdge, hasPointer {
-                if let selected = world.renderables[ownerEntity]?.debugSelectedSkeletonBone,
+                if let gizmoJoint,
                    let axis = gizmoHitTestAxis(pointerPx,
                                                viewportRectPxTopLeft: viewportRectPxTopLeft,
-                                               jointIndex: selected) {
+                                               jointIndex: gizmoJoint) {
                     ensureEditPoseCaches()
-                    let startExtra = cachedExtraLocalRot?[selected] ?? simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
+                    let startExtra = cachedExtraLocalRot?[gizmoJoint] ?? simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
                     if let startAngle = gizmoAngleAtPointerPx(pointerPx,
                                                               viewportRectPxTopLeft: viewportRectPxTopLeft,
-                                                              jointIndex: selected,
+                                                              jointIndex: gizmoJoint,
                                                               axis: axis) {
                         gizmoDragState = GizmoDragState(
-                            jointIndex: selected,
+                            jointIndex: gizmoJoint,
                             axis: axis,
                             startAngleRad: startAngle,
                             prevAngleRad: startAngle,
@@ -235,8 +252,8 @@ final class Nier2BSkeletonViewerScene: GameScene {
             }
 
             // Hover highlight (when not dragging): update hot axis under the pointer.
-            if hasPointer, let selected = world.renderables[ownerEntity]?.debugSelectedSkeletonBone {
-                let nextHot = gizmoHitTestAxis(pointerPx, viewportRectPxTopLeft: viewportRectPxTopLeft, jointIndex: selected)
+            if hasPointer, let gizmoJoint {
+                let nextHot = gizmoHitTestAxis(pointerPx, viewportRectPxTopLeft: viewportRectPxTopLeft, jointIndex: gizmoJoint)
                 if nextHot != gizmoHotAxis {
                     gizmoHotAxis = nextHot
                     writeGizmoAxisHighlight(hot: nextHot, active: nil)
@@ -327,6 +344,29 @@ final class Nier2BSkeletonViewerScene: GameScene {
                                 guard let self else { return }
                                 if let v = GizmoDragMode(rawValue: newValue) {
                                     self.gizmoDragMode = v
+                                }
+                            }
+                        ),
+                        .selectOne(
+                            id: "viewer.nier2b.skeleton.gizmoTargetJoint",
+                            title: "Gizmo 作用关节 / Gizmo Target Joint",
+                            options: [
+                                DebugMenuOption(id: "parent", title: "Parent（推荐 / 默认）"),
+                                DebugMenuOption(id: "child", title: "Child（段的远端关节）"),
+                            ],
+                            get: { [weak self] in
+                                guard let self else { return "parent" }
+                                return self.gizmoTargetJoint.rawValue
+                            },
+                            set: { [weak self] newValue in
+                                guard let self else { return }
+                                if let v = GizmoTargetJoint(rawValue: newValue) {
+                                    self.gizmoTargetJoint = v
+                                    // Update renderer gizmo anchor immediately.
+                                    let selectedChild = self.world.renderables[self.ownerEntity]?.debugSelectedSkeletonBone
+                                    _ = self.ensureSkeletonDebugLoadedIfNeeded()
+                                    let gizmoJoint = selectedChild.map { self.resolveGizmoJointIndex(selectedChild: $0) }
+                                    self.writeGizmoJointIndexToWorld(gizmoJoint)
                                 }
                             }
                         ),
@@ -431,6 +471,36 @@ extension Nier2BSkeletonViewerScene {
     }
 
     // MARK: - Gizmo interaction (CPU)
+
+    @discardableResult
+    private func ensureSkeletonDebugLoadedIfNeeded() -> GltfSkeletonDebugLoader.SkeletonDebugData? {
+        if cachedSkeletonDebugData == nil {
+            if let r = world.renderables[ownerEntity], case .glb(let name) = r.mesh {
+                cachedSkeletonDebugData = GltfSkeletonDebugLoader.loadSkeletonDebugDataFromGlb(resourceName: name)
+            }
+        }
+        return cachedSkeletonDebugData
+    }
+
+    private func resolveGizmoJointIndex(selectedChild: Int) -> Int {
+        switch gizmoTargetJoint {
+        case .child:
+            return selectedChild
+        case .parent:
+            guard let skel = cachedSkeletonDebugData else { return selectedChild }
+            let parents = skel.jointParents
+            if selectedChild < 0 || selectedChild >= parents.count { return selectedChild }
+            let p = parents[selectedChild]
+            if p >= 0 && p < parents.count { return p }
+            return selectedChild
+        }
+    }
+
+    private func writeGizmoJointIndexToWorld(_ jointIndex: Int?) {
+        guard var r = world.renderables[ownerEntity] else { return }
+        r.debugSkeletonGizmoJointIndex = jointIndex
+        world.renderables[ownerEntity] = r
+    }
 
     private func ensureEditPoseCaches() {
         guard let skel = cachedSkeletonDebugData else { return }
@@ -1068,6 +1138,13 @@ extension Nier2BSkeletonViewerScene {
     func setSelectedSkeletonBone(_ jointIndex: Int?) {
         guard var r = world.renderables[ownerEntity] else { return }
         r.debugSelectedSkeletonBone = jointIndex
+        // Keep renderer gizmo anchor joint in sync with selection + current target mode.
+        if let j = jointIndex {
+            _ = ensureSkeletonDebugLoadedIfNeeded()
+            r.debugSkeletonGizmoJointIndex = resolveGizmoJointIndex(selectedChild: j)
+        } else {
+            r.debugSkeletonGizmoJointIndex = nil
+        }
         world.renderables[ownerEntity] = r
 #if DEBUG
         print("[Pick] viewer setSelectedSkeletonBone=\(jointIndex.map(String.init) ?? "nil")")
