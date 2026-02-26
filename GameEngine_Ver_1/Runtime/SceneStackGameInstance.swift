@@ -19,6 +19,7 @@ final class SceneStackGameInstance: GameInstance {
 
 #if os(macOS)
     private var prevPressedKeys: Set<InputSystem.KeyCode> = []
+    private var prevPressedMouseButtons: Set<InputSystem.MouseButton> = []
 #endif
 
     init(
@@ -38,6 +39,26 @@ final class SceneStackGameInstance: GameInstance {
 
         let windowSizePx = layout.windowPixelSize
         let mainViewportRectPx: CGRect = layout.viewports.first?.rectPxTopLeft ?? .zero
+
+        // Consume completed pick results (async from the renderer).
+        if let pick = ctx.takeLatestPickResult() {
+            // Only apply picks to the current top gameplay scene (not the menu overlay).
+            if let viewer = sceneStack.topNonMenu as? Nier2BSkeletonViewerScene {
+                if viewer.acceptsPick(mesh: pick.mesh) {
+                    viewer.setSelectedSkeletonBone(pick.jointIndex)
+                }
+            }
+        }
+
+#if os(macOS)
+        // Track mouse button edges (for click-release triggers).
+        let leftWasDown = prevPressedMouseButtons.contains(.left)
+        let leftIsDown = rawInput.pressedMouseButtons.contains(.left)
+        let leftReleasedThisFrame = leftWasDown && !leftIsDown
+        prevPressedMouseButtons = rawInput.pressedMouseButtons
+#else
+        let leftReleasedThisFrame = false
+#endif
 
 #if os(macOS)
         // Mouse unlock modifier (hold Option to release cursor).
@@ -91,6 +112,28 @@ final class SceneStackGameInstance: GameInstance {
 
         var isMenuOnTopNow = (sceneStack.top.sceneId == MenuScene.sceneIdStatic)
         var sceneOverlayDrawList = sceneStack.top.buildOverlayUI(ctx: makeOverlayCtx()) ?? RenderUIDrawList()
+
+        // Click release -> request a skeleton pick (GPU picking, async).
+        //
+        // Rule:
+        // - Only pick when menu is NOT on top.
+        // - Hit test is against skeleton entities only (renderer-side).
+        if !isMenuOnTopNow, let viewer = sceneStack.topNonMenu as? Nier2BSkeletonViewerScene {
+            // iOS: touch ended
+            let endedTouchPos: CGPoint? = rawInput.touches.first(where: { $0.phase == .ended })?.positionPx
+
+#if os(macOS)
+            let mouseReleasePos: CGPoint? = (leftReleasedThisFrame && rawInput.hasPointerPositionPx) ? rawInput.pointerPositionPx : nil
+#else
+            let mouseReleasePos: CGPoint? = nil
+#endif
+
+            if let p = endedTouchPos ?? mouseReleasePos {
+                // Clear selection immediately; if a hit happens, it will be applied when the pick result arrives.
+                viewer.setSelectedSkeletonBone(nil)
+                ctx.requestPick(RenderPickRequest(positionPxTopLeft: p))
+            }
+        }
 
         // Top-left menu button (HUD). Only shown when the menu is NOT visible.
         let s = max(1.0, display.scale)

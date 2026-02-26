@@ -65,7 +65,10 @@ final class Nier2BSkeletonViewerScene: GameScene {
             skinningMode: .restPose,
             debugDrawAxes: false,
             debugDrawSkeleton: true,
-            debugSkeletonStyle: .rods3D(radiusModel: 0.03, sides: 10, capped: true)
+            debugSkeletonStyle: .rods3D(radiusModel: 0.03, sides: 10, capped: true),
+            debugSkeletonPickable: true,
+            debugSelectedSkeletonBone: nil,
+            debugShowSkeletonRotationGizmo: true
         )
 
         self.world = w
@@ -177,6 +180,19 @@ final class Nier2BSkeletonViewerScene: GameScene {
                 }
             )
         ]
+    }
+}
+
+extension Nier2BSkeletonViewerScene {
+    func acceptsPick(mesh: RenderMeshResource) -> Bool {
+        guard let r = world.renderables[ownerEntity] else { return false }
+        return r.mesh == mesh
+    }
+
+    func setSelectedSkeletonBone(_ jointIndex: Int?) {
+        guard var r = world.renderables[ownerEntity] else { return }
+        r.debugSelectedSkeletonBone = jointIndex
+        world.renderables[ownerEntity] = r
     }
 }
 

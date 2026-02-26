@@ -132,6 +132,14 @@ final class EngineRuntime {
                 guard let self else { return }
                 self.presentation.enqueuePointerCapture(mode)
                 self.presentation.flushControlCommands()
+            },
+            requestPick: { [weak self] req in
+                guard let self else { return }
+                self.renderer.requestPick(req)
+            },
+            takeLatestPickResult: { [weak self] in
+                guard let self else { return nil }
+                return self.renderer.takeLatestPickResult()
             }
         )
 

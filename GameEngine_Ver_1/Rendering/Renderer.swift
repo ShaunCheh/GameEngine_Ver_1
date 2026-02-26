@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import MetalKit
 import simd
 
@@ -63,6 +64,12 @@ struct RenderItem {
     var debugSkeletonStyle: RenderDebugSkeletonStyle
     /// Debug skeleton depth behavior (only used when `debugDrawSkeleton == true`).
     var debugSkeletonDepthMode: RenderLineDepthMode
+    /// When true, this item's debug skeleton geometry participates in GPU picking.
+    var debugSkeletonPickable: Bool
+    /// Selected bone index (joint index). Used for debug highlight + gizmo.
+    var debugSelectedSkeletonBone: Int?
+    /// When true and `debugSelectedSkeletonBone != nil`, draw a rotation gizmo overlay for that bone.
+    var debugShowSkeletonRotationGizmo: Bool
 
     init(
         mesh: RenderMeshResource,
@@ -73,7 +80,10 @@ struct RenderItem {
         debugDrawAxes: Bool = false,
         debugDrawSkeleton: Bool = false,
         debugSkeletonStyle: RenderDebugSkeletonStyle = .lines,
-        debugSkeletonDepthMode: RenderLineDepthMode = .overlay
+        debugSkeletonDepthMode: RenderLineDepthMode = .overlay,
+        debugSkeletonPickable: Bool = false,
+        debugSelectedSkeletonBone: Int? = nil,
+        debugShowSkeletonRotationGizmo: Bool = false
     ) {
         self.mesh = mesh
         self.shading = shading
@@ -84,7 +94,21 @@ struct RenderItem {
         self.debugDrawSkeleton = debugDrawSkeleton
         self.debugSkeletonStyle = debugSkeletonStyle
         self.debugSkeletonDepthMode = debugSkeletonDepthMode
+        self.debugSkeletonPickable = debugSkeletonPickable
+        self.debugSelectedSkeletonBone = debugSelectedSkeletonBone
+        self.debugShowSkeletonRotationGizmo = debugShowSkeletonRotationGizmo
     }
+}
+
+/// A request to pick a renderer entity at a given window pixel position (top-left origin).
+struct RenderPickRequest: Equatable {
+    var positionPxTopLeft: CGPoint
+}
+
+/// Result of a completed pick request.
+struct RenderPickResult: Equatable {
+    var mesh: RenderMeshResource
+    var jointIndex: Int
 }
 
 final class Renderer {
@@ -152,6 +176,7 @@ final class Renderer {
     /// Used for overlays that need their own depth buffer (e.g. 3D skeleton rods that must be
     /// visible through meshes yet self-occlude correctly).
     private let pipelineLit1x: MTLRenderPipelineState
+    private let pipelineUnlit1x: MTLRenderPipelineState
     private let pipelineUI1x: MTLRenderPipelineState
     private let samplerUI: MTLSamplerState
     private let depthStateMesh: MTLDepthStencilState
@@ -169,6 +194,19 @@ final class Renderer {
     private var overlayDepthTexture1x: MTLTexture? = nil
     private var overlayDepthTexture1xWidth: Int = 0
     private var overlayDepthTexture1xHeight: Int = 0
+
+    // MARK: - GPU picking (skeleton)
+
+    private let pipelinePickId: MTLRenderPipelineState
+    private let depthStatePick: MTLDepthStencilState
+    private var pickIdTexture: MTLTexture? = nil
+    private var pickDepthTexture: MTLTexture? = nil
+    private var pickTexWidth: Int = 0
+    private var pickTexHeight: Int = 0
+    private var pickReadbackBuffer: MTLBuffer? = nil
+    private var pendingPickRequest: RenderPickRequest? = nil
+    private let pickResultLock = NSLock()
+    private var latestPickResult: RenderPickResult? = nil
 
     private struct MeshGPU {
         let vertexBuffer: MTLBuffer
@@ -295,6 +333,15 @@ final class Renderer {
         )
 
         // Single-sample overlay pipelines (render directly into drawable).
+        self.pipelineUnlit1x = Self.makePipeline(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_main",
+            fragmentFnName: "fragment_main",
+            vertexDescriptor: vdPCN,
+            label: "Pipeline.UnlitVertexColor.Overlay1x",
+            sampleCount: 1
+        )
         self.pipelineLit1x = Self.makePipeline(
             device: device,
             view: mtkView,
@@ -313,6 +360,19 @@ final class Renderer {
             label: "Pipeline.UI.Overlay1x",
             sampleCount: 1
         )
+
+        // GPU picking: ID buffer (RGBA8) + depth (single-sample).
+        self.pipelinePickId = Self.makePipelineExplicit(
+            device: device,
+            vertexFnName: "vertex_main",
+            fragmentFnName: "fragment_main",
+            vertexDescriptor: vdPCN,
+            colorPixelFormat: .rgba8Unorm,
+            depthPixelFormat: .depth32Float,
+            sampleCount: 1,
+            label: "Pipeline.PickId.RGBA8"
+        )
+        self.depthStatePick = Self.makeDepthState(device: device, compare: .lessEqual, writeEnabled: true)
 
         let sampDesc = MTLSamplerDescriptor()
         sampDesc.minFilter = .linear
@@ -350,6 +410,20 @@ final class Renderer {
         dynamicSkinWriteHeadBytes = 0
     }
 
+    // MARK: - GPU picking API
+
+    func requestPick(_ req: RenderPickRequest) {
+        pendingPickRequest = req
+    }
+
+    func takeLatestPickResult() -> RenderPickResult? {
+        pickResultLock.lock()
+        defer { pickResultLock.unlock() }
+        let r = latestPickResult
+        latestPickResult = nil
+        return r
+    }
+
     private func getOrCreateOverlayDepthTexture1x(width: Int, height: Int, pixelFormat: MTLPixelFormat) -> MTLTexture? {
         guard width > 1, height > 1 else { return nil }
         guard pixelFormat != .invalid else { return nil }
@@ -374,6 +448,46 @@ final class Renderer {
         overlayDepthTexture1xWidth = width
         overlayDepthTexture1xHeight = height
         return t
+    }
+
+    private func getOrCreatePickTargets(width: Int, height: Int) -> (idTex: MTLTexture, depthTex: MTLTexture)? {
+        guard width > 1, height > 1 else { return nil }
+
+        if let id = pickIdTexture,
+           let d = pickDepthTexture,
+           pickTexWidth == width,
+           pickTexHeight == height
+        {
+            return (id, d)
+        }
+
+        let idDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
+                                                              width: width,
+                                                              height: height,
+                                                              mipmapped: false)
+        idDesc.usage = [.renderTarget, .shaderRead]
+        idDesc.storageMode = .private
+
+        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float,
+                                                                 width: width,
+                                                                 height: height,
+                                                                 mipmapped: false)
+        depthDesc.usage = [.renderTarget]
+        depthDesc.storageMode = .private
+
+        guard let idTex = device.makeTexture(descriptor: idDesc),
+              let depthTex = device.makeTexture(descriptor: depthDesc) else {
+            return nil
+        }
+        idTex.label = "Pick.Id.RGBA8"
+        depthTex.label = "Pick.Depth.32F"
+
+        pickIdTexture = idTex
+        pickDepthTexture = depthTex
+        pickTexWidth = width
+        pickTexHeight = height
+
+        return (idTex, depthTex)
     }
 
     /// Uploads lighting uniforms into a per-frame ring buffer and binds it as a fragment buffer.
@@ -744,16 +858,15 @@ final class Renderer {
 #endif
             return
         }
-        guard let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else {
-#if DEBUG
-            if renderDebugLogRemaining > 0 {
-                renderDebugLogRemaining -= 1
-                print("[Renderer] drawFrame early-exit: makeRenderCommandEncoder failed")
-            }
-#endif
-            return
-        }
-        
+
+        // Render target (actual) pixel size. This is the ground truth for viewport/scissor validation.
+        let rtW: CGFloat = CGFloat(drawable.texture.width)
+        let rtH: CGFloat = CGFloat(drawable.texture.height)
+        let rtBoundsPxTopLeft = CGRect(x: 0, y: 0, width: rtW, height: rtH)
+
+        let layout = viewports.layout
+        let windowPxH = rtH
+
         beginDynamicLineStreamFrame()
         beginDynamicSkinPaletteFrame()
 
@@ -764,6 +877,195 @@ final class Renderer {
         }
 #endif
 
+        // GPU picking (async): render skeleton IDs into an offscreen buffer and read back 1 pixel.
+        if let pickReq = pendingPickRequest {
+            pendingPickRequest = nil
+
+            let W = Int(rtW)
+            let H = Int(rtH)
+
+            if let targets = getOrCreatePickTargets(width: W, height: H) {
+                let p = pickReq.positionPxTopLeft
+                let x = Int(floor(p.x))
+                let yTop = Int(floor(p.y))
+                let yMetal = H - 1 - yTop
+
+                if x >= 0, x < W, yMetal >= 0, yMetal < H {
+                    let targetRect: CGRect = {
+                        // Prefer the viewport that contains the click.
+                        for vp in layout.viewports {
+                            if vp.rectPxTopLeft.contains(p) { return vp.rectPxTopLeft }
+                        }
+                        return rtBoundsPxTopLeft
+                    }()
+
+                    let r = targetRect.intersection(rtBoundsPxTopLeft)
+                    if r.size.width > 0, r.size.height > 0 {
+                        let pickDesc = MTLRenderPassDescriptor()
+                        pickDesc.colorAttachments[0].texture = targets.idTex
+                        pickDesc.colorAttachments[0].loadAction = .clear
+                        pickDesc.colorAttachments[0].storeAction = .store
+                        pickDesc.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+                        pickDesc.depthAttachment.texture = targets.depthTex
+                        pickDesc.depthAttachment.loadAction = .clear
+                        pickDesc.depthAttachment.storeAction = .dontCare
+                        pickDesc.depthAttachment.clearDepth = 1.0
+
+                        if let pickEnc = cmd.makeRenderCommandEncoder(descriptor: pickDesc) {
+                            pickEnc.label = "PickEncoder"
+                            pickEnc.setCullMode(.none)
+                            pickEnc.setFrontFacing(.counterClockwise)
+
+                            let metalY = Double(windowPxH - (r.origin.y + r.size.height))
+                            pickEnc.setViewport(MTLViewport(
+                                originX: Double(r.origin.x),
+                                originY: metalY,
+                                width: Double(r.size.width),
+                                height: Double(r.size.height),
+                                znear: 0,
+                                zfar: 1
+                            ))
+
+                            let aspect = Float(r.size.width / r.size.height)
+                            let proj = camera.projectionMatrix(aspect: aspect)
+
+                            var pickMeshes: [RenderMeshResource] = []
+                            pickMeshes.reserveCapacity(items.count)
+
+                            pickEnc.setRenderPipelineState(pipelinePickId)
+                            pickEnc.setDepthStencilState(depthStatePick)
+
+                            for item in items {
+                                guard item.debugDrawSkeleton, item.debugSkeletonPickable else { continue }
+                                guard let skel = getOrLoadSkeletonDebugData(item.mesh) else { continue }
+
+                                let itemPickIndex = pickMeshes.count
+                                pickMeshes.append(item.mesh)
+
+                                let viewModel = camera.viewMatrix * item.modelMatrix
+                                let mvp = proj * viewModel
+
+                                let skinMats: [simd_float4x4]? = {
+                                    if let explicit = item.jointMatricesModel { return explicit }
+                                    if item.skinningMode == .restPose { return getOrLoadRestPoseJointMatrices(item.mesh) }
+                                    return nil
+                                }()
+
+                                let skelLines = GltfSkeletonLoader.SkeletonLines(
+                                    jointParents: skel.jointParents,
+                                    jointPositionsModel: skel.jointBindPositionsModel
+                                )
+
+                                let pickRadiusModel: Float = {
+                                    let minR: Float = 0.02
+                                    switch item.debugSkeletonStyle {
+                                    case .lines:
+                                        return minR
+                                    case .rods3D(let radiusModel, _, _):
+                                        return max(minR, radiusModel)
+                                    case .octahedral3D(let radiusModel):
+                                        return max(minR, radiusModel)
+                                    }
+                                }()
+
+                                // ID encoding: 24-bit packed into RGB (RGBA8). Layout:
+                                // - 12 bits: itemPickIndex
+                                // - 12 bits: jointIndex
+                                @inline(__always)
+                                func idColor(itemIndex: Int, jointIndex: Int) -> SIMD3<Float> {
+                                    let ii = UInt32(itemIndex) & 0xFFF
+                                    let ji = UInt32(jointIndex) & 0xFFF
+                                    let packed = UInt32(1) + (ii << 12) | ji
+                                    @inline(__always)
+                                    func u8(_ v: UInt32) -> Float {
+                                        // Bias by half LSB to make the RGBA8 quantization round to the intended byte.
+                                        return min(1.0, (Float(v) + 0.5) / 255.0)
+                                    }
+                                    let r = u8(packed & 0xFF)
+                                    let g = u8((packed >> 8) & 0xFF)
+                                    let b = u8((packed >> 16) & 0xFF)
+                                    return SIMD3<Float>(r, g, b)
+                                }
+
+                                let pickVertices = Self.makeSkeletonRodTriangleVerticesPicking(
+                                    skeleton: skelLines,
+                                    jointMatricesModel: skinMats,
+                                    radiusModel: pickRadiusModel,
+                                    sides: 10,
+                                    capped: true,
+                                    colorForChildJoint: { jointIndex in
+                                        idColor(itemIndex: itemPickIndex, jointIndex: jointIndex)
+                                    }
+                                )
+                                if pickVertices.isEmpty { continue }
+
+                                var uniformsPick = Uniforms(mvp: mvp)
+                                pickEnc.setVertexBytes(&uniformsPick, length: MemoryLayout<Uniforms>.stride, index: 1)
+                                let vc = bindDynamicLineVertices(pickVertices, encoder: pickEnc, at: 0)
+                                if vc > 0 {
+                                    pickEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vc)
+                                }
+                            }
+
+                            pickEnc.endEncoding()
+
+                            if pickReadbackBuffer == nil {
+                                pickReadbackBuffer = device.makeBuffer(length: 256, options: [.storageModeShared])
+                                pickReadbackBuffer?.label = "Pick.Readback"
+                            }
+
+                            if let buf = pickReadbackBuffer,
+                               let blit = cmd.makeBlitCommandEncoder() {
+                                blit.label = "PickBlit"
+                                blit.copy(from: targets.idTex,
+                                          sourceSlice: 0,
+                                          sourceLevel: 0,
+                                          sourceOrigin: MTLOrigin(x: x, y: yMetal, z: 0),
+                                          sourceSize: MTLSize(width: 1, height: 1, depth: 1),
+                                          to: buf,
+                                          destinationOffset: 0,
+                                          destinationBytesPerRow: 256,
+                                          destinationBytesPerImage: 256)
+                                blit.endEncoding()
+
+                                cmd.addCompletedHandler { [weak self] _ in
+                                    guard let self else { return }
+                                    let ptr = buf.contents().bindMemory(to: UInt8.self, capacity: 4)
+                                    let r0 = UInt32(ptr[0])
+                                    let g0 = UInt32(ptr[1])
+                                    let b0 = UInt32(ptr[2])
+                                    let packed = r0 | (g0 << 8) | (b0 << 16)
+                                    if packed == 0 {
+                                        return
+                                    }
+                                    let v = packed - 1
+                                    let itemIndex = Int((v >> 12) & 0xFFF)
+                                    let jointIndex = Int(v & 0xFFF)
+                                    if itemIndex < 0 || itemIndex >= pickMeshes.count { return }
+
+                                    let result = RenderPickResult(mesh: pickMeshes[itemIndex], jointIndex: jointIndex)
+                                    self.pickResultLock.lock()
+                                    self.latestPickResult = result
+                                    self.pickResultLock.unlock()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main render encoder (must start AFTER picking encoders are finished).
+        guard let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else {
+#if DEBUG
+            if renderDebugLogRemaining > 0 {
+                renderDebugLogRemaining -= 1
+                print("[Renderer] drawFrame early-exit: makeRenderCommandEncoder failed")
+            }
+#endif
+            return
+        }
+
         // Ensure depth is cleared when depth attachment is present.
         if let depth = rpd.depthAttachment {
             depth.loadAction = .clear
@@ -773,14 +1075,6 @@ final class Renderer {
 
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
-
-        // Render target (actual) pixel size. This is the ground truth for viewport/scissor validation.
-        let rtW: CGFloat = CGFloat(drawable.texture.width)
-        let rtH: CGFloat = CGFloat(drawable.texture.height)
-        let rtBoundsPxTopLeft = CGRect(x: 0, y: 0, width: rtW, height: rtH)
-
-        let layout = viewports.layout
-        let windowPxH = rtH
 
         // If any item requests overlay skeleton solids, we render them in a separate single-sample pass:
         // - Color: load from the resolved drawable (keeps the main MSAA scene)
@@ -1107,6 +1401,30 @@ final class Renderer {
                             enc.setCullMode(.back)
                         }
                     }
+
+                    // Rotation gizmo (overlay): three wire circles, always on top.
+                    //
+                    // Important:
+                    // - When overlay solids pass is enabled, we draw the gizmo there so it is above rods/oct.
+                    if !useOverlaySolidsPass,
+                       item.debugShowSkeletonRotationGizmo,
+                       let selected = item.debugSelectedSkeletonBone {
+                        let gizmoVerts = Self.makeSkeletonRotationGizmoLineVertices(
+                            skeleton: skel,
+                            jointMatricesModel: skinMats,
+                            jointIndex: selected
+                        )
+                        if !gizmoVerts.isEmpty {
+                            enc.setRenderPipelineState(pipelineUnlit)
+                            enc.setDepthStencilState(depthStateOverlayLines)
+                            var uniformsGizmo = Uniforms(mvp: mvp)
+                            enc.setVertexBytes(&uniformsGizmo, length: MemoryLayout<Uniforms>.stride, index: 1)
+                            let vc = bindDynamicLineVertices(gizmoVerts, encoder: enc, at: 0)
+                            if vc > 0 {
+                                enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1310,6 +1628,70 @@ final class Renderer {
                     }
                 }
 
+                func drawOverlayGizmoRectPass(
+                    rectPxTopLeft r: CGRect,
+                    camera passCamera: RenderCamera,
+                    items passItems: [RenderItem]
+                ) {
+                    // Only draw if any item requests gizmo.
+                    let hasGizmo = passItems.contains(where: { it in
+                        it.debugDrawSkeleton && it.debugShowSkeletonRotationGizmo && it.debugSelectedSkeletonBone != nil
+                    })
+                    if !hasGizmo { return }
+
+                    let r = r.intersection(rtBounds2)
+                    if r.size.width <= 0 || r.size.height <= 0 { return }
+
+                    let metalY = Double(windowPxH2 - (r.origin.y + r.size.height))
+                    enc2.setViewport(MTLViewport(
+                        originX: Double(r.origin.x),
+                        originY: metalY,
+                        width: Double(r.size.width),
+                        height: Double(r.size.height),
+                        znear: 0,
+                        zfar: 1
+                    ))
+
+                    let aspect = Float(r.size.width / r.size.height)
+                    let proj = passCamera.projectionMatrix(aspect: aspect)
+
+                    enc2.setRenderPipelineState(pipelineUnlit1x)
+                    enc2.setDepthStencilState(depthStateOverlayLines)
+                    enc2.setCullMode(.none)
+
+                    for item in passItems {
+                        guard item.debugDrawSkeleton,
+                              item.debugShowSkeletonRotationGizmo,
+                              let selected = item.debugSelectedSkeletonBone else { continue }
+                        guard let skel = getOrLoadSkeletonDebugData(item.mesh) else { continue }
+
+                        let skinMats: [simd_float4x4]? = {
+                            if let explicit = item.jointMatricesModel { return explicit }
+                            if item.skinningMode == .restPose { return getOrLoadRestPoseJointMatrices(item.mesh) }
+                            return nil
+                        }()
+
+                        let viewModel = passCamera.viewMatrix * item.modelMatrix
+                        let mvp = proj * viewModel
+
+                        let gizmoVerts = Self.makeSkeletonRotationGizmoLineVertices(
+                            skeleton: skel,
+                            jointMatricesModel: skinMats,
+                            jointIndex: selected
+                        )
+                        if gizmoVerts.isEmpty { continue }
+
+                        var uniformsGizmo = Uniforms(mvp: mvp)
+                        enc2.setVertexBytes(&uniformsGizmo, length: MemoryLayout<Uniforms>.stride, index: 1)
+                        let vc = bindDynamicLineVertices(gizmoVerts, encoder: enc2, at: 0)
+                        if vc > 0 {
+                            enc2.drawPrimitives(type: .line, vertexStart: 0, vertexCount: vc)
+                        }
+                    }
+
+                    enc2.setCullMode(.back)
+                }
+
                 for vp in layout.viewports {
                     drawOverlaySolidsRectPass(rectPxTopLeft: vp.rectPxTopLeft,
                                               camera: camera,
@@ -1322,6 +1704,18 @@ final class Renderer {
                                               camera: pass.camera,
                                               lighting: pass.lighting,
                                               items: pass.items)
+                }
+
+                for vp in layout.viewports {
+                    drawOverlayGizmoRectPass(rectPxTopLeft: vp.rectPxTopLeft,
+                                             camera: camera,
+                                             items: items)
+                }
+
+                for pass in extraPasses {
+                    drawOverlayGizmoRectPass(rectPxTopLeft: pass.rectPxTopLeft,
+                                             camera: pass.camera,
+                                             items: pass.items)
                 }
 
                 // UI overlay (optional): drawn once in full-window pixel space.
@@ -1478,6 +1872,40 @@ final class Renderer {
         desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
         desc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         desc.sampleCount = sampleCount ?? view.sampleCount
+
+        do {
+            return try device.makeRenderPipelineState(descriptor: desc)
+        } catch {
+            fatalError("Failed to create render pipeline state: \(error)")
+        }
+    }
+
+    private static func makePipelineExplicit(
+        device: MTLDevice,
+        vertexFnName: String,
+        fragmentFnName: String,
+        vertexDescriptor: MTLVertexDescriptor,
+        colorPixelFormat: MTLPixelFormat,
+        depthPixelFormat: MTLPixelFormat,
+        sampleCount: Int,
+        label: String
+    ) -> MTLRenderPipelineState {
+        guard let library = device.makeDefaultLibrary() else {
+            fatalError("Failed to create default Metal library (missing .metal sources?)")
+        }
+        guard let vertexFn = library.makeFunction(name: vertexFnName),
+              let fragFn = library.makeFunction(name: fragmentFnName) else {
+            fatalError("Failed to find Metal shader functions (\(vertexFnName) / \(fragmentFnName))")
+        }
+
+        let desc = MTLRenderPipelineDescriptor()
+        desc.label = label
+        desc.vertexFunction = vertexFn
+        desc.fragmentFunction = fragFn
+        desc.vertexDescriptor = vertexDescriptor
+        desc.colorAttachments[0].pixelFormat = colorPixelFormat
+        desc.depthAttachmentPixelFormat = depthPixelFormat
+        desc.sampleCount = sampleCount
 
         do {
             return try device.makeRenderPipelineState(descriptor: desc)
@@ -1809,6 +2237,97 @@ final class Renderer {
         return out
     }
 
+    private static func makeSkeletonRotationGizmoLineVertices(
+        skeleton: GltfSkeletonDebugLoader.SkeletonDebugData,
+        /// Optional skinning palette in MODEL space.
+        jointMatricesModel: [simd_float4x4]?,
+        /// Selected joint index (child joint).
+        jointIndex: Int
+    ) -> [VertexPCN] {
+        let parents = skeleton.jointParents
+        let bindGlobals = skeleton.jointBindGlobalsModel
+        let invBind = skeleton.inverseBindMatrices
+        guard jointIndex >= 0,
+              jointIndex < parents.count,
+              parents.count == bindGlobals.count,
+              bindGlobals.count == invBind.count
+        else {
+            return []
+        }
+
+        @inline(__always)
+        func jointGlobalCurrent(_ j: Int) -> simd_float4x4 {
+            guard let jm = jointMatricesModel, jm.count == bindGlobals.count else {
+                return bindGlobals[j]
+            }
+            // jointMatrix = jointGlobal * inverseBind  =>  jointGlobal = jointMatrix * bindGlobal
+            return jm[j] * bindGlobals[j]
+        }
+
+        let j = jointIndex
+        let p = parents[j]
+
+        let gj = jointGlobalCurrent(j)
+        let gp: simd_float4x4? = (p >= 0 && p < parents.count) ? jointGlobalCurrent(p) : nil
+
+        let posJ = SIMD3<Float>(gj.columns.3.x, gj.columns.3.y, gj.columns.3.z)
+        let posP = gp.map { SIMD3<Float>($0.columns.3.x, $0.columns.3.y, $0.columns.3.z) } ?? posJ
+        let center = (posJ + posP) * 0.5
+
+        // Extract orthonormal basis from joint global (removes scale/shear).
+        var x = SIMD3<Float>(gj.columns.0.x, gj.columns.0.y, gj.columns.0.z)
+        var y = SIMD3<Float>(gj.columns.1.x, gj.columns.1.y, gj.columns.1.z)
+        let xLen2 = simd_length_squared(x)
+        if xLen2 > 1e-12 { x /= sqrt(xLen2) } else { x = SIMD3<Float>(1, 0, 0) }
+        y -= x * simd_dot(x, y)
+        let yLen2 = simd_length_squared(y)
+        if yLen2 > 1e-12 { y /= sqrt(yLen2) } else { y = SIMD3<Float>(0, 1, 0) }
+        var z = simd_cross(x, y)
+        let zLen2 = simd_length_squared(z)
+        if zLen2 > 1e-12 { z /= sqrt(zLen2) } else { z = SIMD3<Float>(0, 0, 1) }
+
+        let boneLen = simd_length(posJ - posP)
+        let radius: Float = {
+            let minR: Float = 0.06
+            let maxR: Float = 0.18
+            let r = boneLen * 0.35
+            return min(maxR, max(minR, r.isFinite ? r : minR))
+        }()
+
+        let segs = 48
+        let twoPi = Float.pi * 2
+
+        let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
+        let colX = SIMD3<Float>(1, 0, 0)
+        let colY = SIMD3<Float>(0, 1, 0)
+        let colZ = SIMD3<Float>(0, 0.5, 1)
+
+        var out: [VertexPCN] = []
+        out.reserveCapacity(segs * 2 * 3)
+
+        @inline(__always)
+        func addCircle(color: SIMD3<Float>, pointLocal: (Float) -> SIMD3<Float>) {
+            var prev = center + (x * (pointLocal(0).x * radius) + y * (pointLocal(0).y * radius) + z * (pointLocal(0).z * radius))
+            for s in 1...segs {
+                let t = (Float(s) / Float(segs)) * twoPi
+                let pl = pointLocal(t)
+                let cur = center + (x * (pl.x * radius) + y * (pl.y * radius) + z * (pl.z * radius))
+                out.append(VertexPCN(position: prev, color: color, normal: n))
+                out.append(VertexPCN(position: cur, color: color, normal: n))
+                prev = cur
+            }
+        }
+
+        // Rotation around local X: circle in YZ plane.
+        addCircle(color: colX) { t in SIMD3<Float>(0, cosf(t), sinf(t)) }
+        // Rotation around local Y: circle in XZ plane.
+        addCircle(color: colY) { t in SIMD3<Float>(cosf(t), 0, sinf(t)) }
+        // Rotation around local Z: circle in XY plane.
+        addCircle(color: colZ) { t in SIMD3<Float>(cosf(t), sinf(t), 0) }
+
+        return out
+    }
+
     private static func makeSkeletonRodTriangleVertices(
         skeleton: GltfSkeletonLoader.SkeletonLines,
         color: SIMD3<Float>,
@@ -1912,6 +2431,114 @@ final class Renderer {
                     out.append(VertexPCN(position: b, color: color, normal: nEnd))
                     out.append(VertexPCN(position: b0, color: color, normal: nEnd))
                     out.append(VertexPCN(position: b1, color: color, normal: nEnd))
+                }
+            }
+        }
+
+        return out
+    }
+
+    private static func makeSkeletonRodTriangleVerticesPicking(
+        skeleton: GltfSkeletonLoader.SkeletonLines,
+        /// Optional skinning palette in MODEL space.
+        jointMatricesModel: [simd_float4x4]?,
+        /// Rod radius in MODEL space.
+        radiusModel: Float,
+        /// Number of sides around the rod (>= 3).
+        sides: Int,
+        /// Whether to draw flat end caps.
+        capped: Bool,
+        /// Color is encoded as RGB bytes (RGBA8) and MUST be constant per child joint index.
+        colorForChildJoint: (Int) -> SIMD3<Float>
+    ) -> [VertexPCN] {
+        let parents = skeleton.jointParents
+        let bindPos = skeleton.jointPositionsModel
+        guard parents.count == bindPos.count, !bindPos.isEmpty else { return [] }
+
+        let pos: [SIMD3<Float>] = {
+            guard let jm = jointMatricesModel, jm.count == bindPos.count else { return bindPos }
+            var out: [SIMD3<Float>] = []
+            out.reserveCapacity(bindPos.count)
+            for i in 0..<bindPos.count {
+                let p = bindPos[i]
+                let hp = simd_mul(jm[i], SIMD4<Float>(p.x, p.y, p.z, 1))
+                out.append(SIMD3<Float>(hp.x, hp.y, hp.z))
+            }
+            return out
+        }()
+
+        let segs = max(3, sides)
+        let baseRadius = max(0, radiusModel)
+        if baseRadius <= 0 { return [] }
+
+        let twoPi: Float = Float.pi * 2
+        let n = SIMD3<Float>(0, 0, 1) // unused by unlit pick pipeline
+
+        var out: [VertexPCN] = []
+        out.reserveCapacity(pos.count * segs * (capped ? 12 : 6))
+
+        for i in 0..<pos.count {
+            let pIdx = parents[i]
+            if pIdx < 0 || pIdx >= pos.count { continue }
+
+            let a = pos[pIdx]
+            let b = pos[i]
+            let ab = b - a
+            let len2 = simd_length_squared(ab)
+            if len2 < 1e-10 { continue }
+            let len = sqrt(len2)
+            let w = ab / len // axis (unit)
+
+            let r = min(baseRadius, len * 0.45)
+            if r <= 0 { continue }
+
+            var ref = SIMD3<Float>(0, 0, 1)
+            if Swift.abs(w.z) > 0.999 { ref = SIMD3<Float>(0, 1, 0) }
+            var u = simd_cross(ref, w)
+            if simd_length_squared(u) < 1e-10 {
+                ref = SIMD3<Float>(1, 0, 0)
+                u = simd_cross(ref, w)
+            }
+            if simd_length_squared(u) < 1e-10 { continue }
+            u = simd_normalize(u)
+            let v = simd_cross(w, u)
+
+            let color = colorForChildJoint(i)
+
+            for s in 0..<segs {
+                let t0 = (Float(s) / Float(segs)) * twoPi
+                let t1 = (Float(s + 1) / Float(segs)) * twoPi
+
+                let c0 = cosf(t0), s0 = sinf(t0)
+                let c1 = cosf(t1), s1 = sinf(t1)
+
+                let n0 = u * c0 + v * s0 // unit (MODEL)
+                let n1 = u * c1 + v * s1 // unit (MODEL)
+
+                let o0 = n0 * r
+                let o1 = n1 * r
+
+                let a0 = a + o0
+                let a1 = a + o1
+                let b0 = b + o0
+                let b1 = b + o1
+
+                out.append(VertexPCN(position: a0, color: color, normal: n))
+                out.append(VertexPCN(position: b0, color: color, normal: n))
+                out.append(VertexPCN(position: b1, color: color, normal: n))
+
+                out.append(VertexPCN(position: a0, color: color, normal: n))
+                out.append(VertexPCN(position: b1, color: color, normal: n))
+                out.append(VertexPCN(position: a1, color: color, normal: n))
+
+                if capped {
+                    out.append(VertexPCN(position: a, color: color, normal: n))
+                    out.append(VertexPCN(position: a1, color: color, normal: n))
+                    out.append(VertexPCN(position: a0, color: color, normal: n))
+
+                    out.append(VertexPCN(position: b, color: color, normal: n))
+                    out.append(VertexPCN(position: b0, color: color, normal: n))
+                    out.append(VertexPCN(position: b1, color: color, normal: n))
                 }
             }
         }

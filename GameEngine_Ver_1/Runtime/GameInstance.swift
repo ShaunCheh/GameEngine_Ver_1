@@ -19,6 +19,14 @@ struct GameHostFrameContext {
 
     /// Platform request: pointer capture (immediate effect).
     let requestPointerCapture: (PresentationSystem.PointerCaptureMode) -> Void
+
+    /// Request a GPU-based pick on the next render submission.
+    ///
+    /// Note: result is delivered asynchronously and can be retrieved in a later frame via `takeLatestPickResult`.
+    let requestPick: (RenderPickRequest) -> Void
+
+    /// Retrieve and clear the latest completed pick result (if any).
+    let takeLatestPickResult: () -> RenderPickResult?
 }
 
 /// The root object that represents a concrete game built on the engine.
