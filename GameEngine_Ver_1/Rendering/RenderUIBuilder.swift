@@ -46,6 +46,32 @@ struct RenderUIBuilder {
         addFilledRect(CGRect(x: rect.maxX - t, y: rect.minY, width: t, height: rect.height), color: color)
     }
 
+    /// Draw a 2D line segment as a thin quad (screen-space).
+    mutating func addLineSegment(from a: CGPoint, to b: CGPoint, thickness: CGFloat, color: SIMD4<Float>) {
+        let t = max(1, thickness)
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let len2 = dx * dx + dy * dy
+        if len2 < 0.25 { return }
+        let len = sqrt(len2)
+        let nx = -dy / len
+        let ny = dx / len
+        let hx = nx * (t * 0.5)
+        let hy = ny * (t * 0.5)
+
+        let p0 = CGPoint(x: a.x - hx, y: a.y - hy)
+        let p1 = CGPoint(x: a.x + hx, y: a.y + hy)
+        let p2 = CGPoint(x: b.x + hx, y: b.y + hy)
+        let p3 = CGPoint(x: b.x - hx, y: b.y - hy)
+
+        let base = UInt32(vertices.count)
+        vertices.append(RenderUIVertex(posPx: SIMD2<Float>(Float(p0.x), Float(p0.y)), uv: solidUV, color: color))
+        vertices.append(RenderUIVertex(posPx: SIMD2<Float>(Float(p1.x), Float(p1.y)), uv: solidUV, color: color))
+        vertices.append(RenderUIVertex(posPx: SIMD2<Float>(Float(p2.x), Float(p2.y)), uv: solidUV, color: color))
+        vertices.append(RenderUIVertex(posPx: SIMD2<Float>(Float(p3.x), Float(p3.y)), uv: solidUV, color: color))
+        indices.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+    }
+
     mutating func addFilledCircle(centerPx c: CGPoint, radiusPx r: CGFloat, color: SIMD4<Float>, segments: Int = 28) {
         let seg = max(8, segments)
         let rr = max(0.5, r)

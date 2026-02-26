@@ -42,6 +42,8 @@ final class Nier2BSkeletonViewerScene: GameScene {
 
     // MARK: - Debug (joint index labels)
     private var debugShowJointIndices: Bool = false
+    private var debugHighlightPickedSegment: Bool = true
+    private var debugHoveredPickJointIndex: Int? = nil
     private var cachedIndexLabelScale: CGFloat = 0
     private var cachedIndexLabels: [(text: String, size: CGSize)] = []
     private var cachedSkeletonDebugData: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
@@ -135,6 +137,12 @@ final class Nier2BSkeletonViewerScene: GameScene {
                             set: { [weak self] v in self?.debugHoverPickEnabled = v }
                         ),
                         .toggleBool(
+                            id: "viewer.nier2b.skeleton.pickSegHighlight",
+                            title: "高亮命中骨骼段 / Highlight Picked Segment",
+                            get: { [weak self] in self?.debugHighlightPickedSegment ?? true },
+                            set: { [weak self] v in self?.debugHighlightPickedSegment = v }
+                        ),
+                        .toggleBool(
                             id: "viewer.nier2b.skeleton.jointIndices",
                             title: "显示骨骼编号 / Show Bone Indices",
                             get: { [weak self] in self?.debugShowJointIndices ?? false },
@@ -212,8 +220,14 @@ final class Nier2BSkeletonViewerScene: GameScene {
 }
 
 extension Nier2BSkeletonViewerScene {
+    func setHoveredPickJointIndex(_ jointIndex: Int?) {
+        debugHoveredPickJointIndex = jointIndex
+    }
+
     func buildOverlayUI(ctx: SceneOverlayUIContext) -> RenderUIDrawList? {
-        guard debugShowJointIndices else { return nil }
+        let selected = world.renderables[ownerEntity]?.debugSelectedSkeletonBone
+        let wantsSegmentHighlight = debugHighlightPickedSegment && (debugHoveredPickJointIndex != nil || selected != nil)
+        guard debugShowJointIndices || wantsSegmentHighlight else { return nil }
         guard let r = world.renderables[ownerEntity], r.debugDrawSkeleton else { return nil }
 
         // Load (and cache) skeleton debug data once.
@@ -268,22 +282,70 @@ extension Nier2BSkeletonViewerScene {
         }
 
         var b = RenderUIBuilder(fontAtlas: ctx.fontAtlas)
+        let highlightColorHover = SIMD4<Float>(0.10, 0.80, 1.0, 0.95)
+        let highlightColorSelected = SIMD4<Float>(1.0, 0.92, 0.10, 0.95)
+        let highlightShadow = SIMD4<Float>(0, 0, 0, 0.55)
         let textColor = SIMD4<Float>(1, 0.25, 0.15, 0.95)
         let bgColor = SIMD4<Float>(0, 0, 0, 0.55)
         let padPx: CGFloat = 2 * s
+        let lineThick: CGFloat = max(2, 4 * s)
+        let dotR: CGFloat = max(2, 4 * s)
+
+        // Highlight the picked segment (parent->child) in screen-space to make hit-testing intuitive.
+        if wantsSegmentHighlight {
+            let parents = skel.jointParents
+            let count = bindPos.count
+            if parents.count == count {
+                if let j = debugHoveredPickJointIndex ?? selected, j >= 0, j < count {
+                    let pIdx = parents[j]
+                    if pIdx >= 0, pIdx < count {
+                        let a = jointPosModel(pIdx)
+                        let c = jointPosModel(j)
+                        if let sa = projectToScreenPx(a), let sc = projectToScreenPx(c) {
+                            // Shadow + colored line.
+                            b.addLineSegment(from: sa, to: sc, thickness: lineThick + 2, color: highlightShadow)
+                            let col = (debugHoveredPickJointIndex != nil) ? highlightColorHover : highlightColorSelected
+                            b.addLineSegment(from: sa, to: sc, thickness: lineThick, color: col)
+                            b.addFilledCircle(centerPx: sa, radiusPx: dotR + 1, color: highlightShadow)
+                            b.addFilledCircle(centerPx: sc, radiusPx: dotR + 1, color: highlightShadow)
+                            b.addFilledCircle(centerPx: sa, radiusPx: dotR, color: col)
+                            b.addFilledCircle(centerPx: sc, radiusPx: dotR, color: col)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Draw indices at BONE SEGMENT centers (parent->child midpoint), not at joint points.
+        // This matches the user's visual expectation when clicking on rod-style bones.
+        guard debugShowJointIndices else {
+            let dl = b.finishDrawList()
+            return dl.isEmpty ? nil : dl
+        }
+
+        let parents = skel.jointParents
+        guard parents.count == bindPos.count else { return nil }
+
+        @inline(__always)
+        func jointPosModel(_ i: Int) -> SIMD3<Float> {
+            let p0 = bindPos[i]
+            if useJM {
+                let hp = simd_mul(jm[i], SIMD4<Float>(p0.x, p0.y, p0.z, 1))
+                return SIMD3<Float>(hp.x, hp.y, hp.z)
+            }
+            return p0
+        }
 
         for i in 0..<bindPos.count {
-            let p0 = bindPos[i]
-            let pModel: SIMD3<Float> = {
-                if useJM {
-                    let hp = simd_mul(jm[i], SIMD4<Float>(p0.x, p0.y, p0.z, 1))
-                    return SIMD3<Float>(hp.x, hp.y, hp.z)
-                }
-                return p0
-            }()
+            let pIdx = parents[i]
+            if pIdx < 0 || pIdx >= bindPos.count { continue } // root has no segment
 
-            guard let sp = projectToScreenPx(pModel) else { continue }
-            let label = cachedIndexLabels[i]
+            let a = jointPosModel(pIdx)
+            let c = jointPosModel(i)
+            let mid = (a + c) * 0.5
+
+            guard let sp = projectToScreenPx(mid) else { continue }
+            let label = cachedIndexLabels[i] // segment is identified by child joint index (i)
 
             // Background rect for readability.
             let rect = CGRect(

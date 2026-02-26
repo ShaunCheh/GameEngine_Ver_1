@@ -66,6 +66,7 @@ final class SceneStackGameInstance: GameInstance {
 #if os(macOS)
                         pickHudLastHover = pick
 #endif
+                        viewer.setHoveredPickJointIndex(pick.jointIndex)
                     }
                 } else {
 #if DEBUG
@@ -180,6 +181,7 @@ final class SceneStackGameInstance: GameInstance {
                 let rateOk = (pickHudFrameCounter % 3) == 0 // ~20Hz at 60fps
                 if movedEnough || rateOk {
                     pickHudLastHoverRequestPos = p
+                    viewer.setHoveredPickJointIndex(nil)
                     ctx.requestPick(RenderPickRequest(positionPxTopLeft: p, debugSerial: rawInput.serial, kind: .hover))
                 }
             }
