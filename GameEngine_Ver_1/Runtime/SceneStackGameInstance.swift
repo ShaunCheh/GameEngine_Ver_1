@@ -167,6 +167,10 @@ final class SceneStackGameInstance: GameInstance {
 #if DEBUG
                 print("[Pick] request at px=\(p) serial=\(rawInput.serial) scene=\(viewer.sceneId)")
 #endif
+                // If the user is manipulating the gizmo, do not treat mouse release as a skeleton pick.
+                if viewer.isGizmoDragging {
+                    // gizmoDragState will clear in scene.update() on release edge.
+                } else {
                 switch viewer.debugPickBackend {
                 case .gpu:
                     // Clear selection immediately; if a hit happens, it will be applied when the pick result arrives.
@@ -176,11 +180,12 @@ final class SceneStackGameInstance: GameInstance {
                     let j = viewer.cpuPickJointIndex(positionPxTopLeft: p, viewportRectPxTopLeft: mainViewportRectPx)
                     viewer.setSelectedSkeletonBone(j)
                 }
+                }
             }
 
 #if os(macOS)
             // Hover pick probe (for debugging cursor->bone mapping).
-            if viewer.debugHoverPickEnabled, rawInput.hasPointerPositionPx {
+            if viewer.debugHoverPickEnabled, rawInput.hasPointerPositionPx, !viewer.isGizmoDragging {
                 let p = rawInput.pointerPositionPx
                 let movedEnough: Bool = {
                     guard let prev = pickHudLastHoverRequestPos else { return true }

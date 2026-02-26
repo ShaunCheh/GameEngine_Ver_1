@@ -33,6 +33,14 @@ final class Nier2BSkeletonViewerScene: GameScene {
 
     var debugPickBackend: DebugPickBackend = .cpu
 
+    enum GizmoDragMode: String, Equatable {
+        case delta
+        case absolute
+    }
+
+    private var gizmoDragMode: GizmoDragMode = .delta
+    private var gizmoSnapStepDeg: Float = 15.0
+
     private var orbitRig: OrbitCameraRig {
         get { world.cameras.orbitRigs[cameraEntity] ?? OrbitCameraRig(target: SIMD3<Float>(0, 0, 1.0), distance: 3.2) }
         set { world.cameras.orbitRigs[cameraEntity] = newValue }
@@ -54,6 +62,33 @@ final class Nier2BSkeletonViewerScene: GameScene {
     private var cachedIndexLabelScale: CGFloat = 0
     private var cachedIndexLabels: [(text: String, size: CGSize)] = []
     private var cachedSkeletonDebugData: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
+
+#if os(macOS)
+    private var prevPressedMouseButtons: Set<InputSystem.MouseButton> = []
+#endif
+
+    private enum GizmoAxis: Equatable {
+        case x
+        case y
+        case z
+    }
+
+    private struct GizmoDragState {
+        var jointIndex: Int
+        var axis: GizmoAxis
+        var startAngleRad: Float
+        var prevAngleRad: Float
+        var accumAngleRad: Float
+        var appliedSnapAngleRad: Float
+        var startExtraRot: simd_quatf
+    }
+
+    private var gizmoDragState: GizmoDragState? = nil
+
+    // Skeleton edit state (bind locals + per-joint extra local rotations).
+    private var cachedBindLocalModel: [simd_float4x4]? = nil
+    private var cachedBindLocalTRS: [(t: SIMD3<Float>, r: simd_quatf, s: SIMD3<Float>)]? = nil
+    private var cachedExtraLocalRot: [simd_quatf]? = nil
 
     init() {
         var w = World()
@@ -100,9 +135,115 @@ final class Nier2BSkeletonViewerScene: GameScene {
         guard input.serial != lastConsumedInputSerial else { return }
         lastConsumedInputSerial = input.serial
 
+#if os(macOS)
+        // Gizmo drag state machine (macOS mouse).
+        let leftWasDown = prevPressedMouseButtons.contains(.left)
+        let leftIsDown = input.pressedMouseButtons.contains(.left)
+        let leftPressedEdge = (!leftWasDown && leftIsDown)
+        let leftReleasedEdge = (leftWasDown && !leftIsDown)
+        prevPressedMouseButtons = input.pressedMouseButtons
+
+        let shiftDown = input.pressedKeys.contains(56) || input.pressedKeys.contains(60) // L/R Shift
+        let hasPointer = input.hasPointerPositionPx
+        let pointerPx = input.pointerPositionPx
+
+        if var st = gizmoDragState {
+            // Release ends dragging.
+            if leftReleasedEdge {
+                gizmoDragState = nil
+            } else if leftIsDown, hasPointer {
+                if let angle = gizmoAngleAtPointerPx(pointerPx,
+                                                     viewportRectPxTopLeft: viewportRectPxTopLeft,
+                                                     jointIndex: st.jointIndex,
+                                                     axis: st.axis) {
+                    let twoPi = Float.pi * 2
+                    @inline(__always) func wrapDelta(_ d: Float) -> Float {
+                        var x = d
+                        while x > Float.pi { x -= twoPi }
+                        while x < -Float.pi { x += twoPi }
+                        return x
+                    }
+
+                    let delta = wrapDelta(angle - st.prevAngleRad)
+                    st.prevAngleRad = angle
+                    st.accumAngleRad += delta
+
+                    let snapStep = max(1e-6, gizmoSnapStepDeg * (.pi / 180))
+
+                    let targetAngle: Float = {
+                        switch gizmoDragMode {
+                        case .delta:
+                            if shiftDown {
+                                return round(st.accumAngleRad / snapStep) * snapStep
+                            }
+                            return st.accumAngleRad
+                        case .absolute:
+                            let absDelta = wrapDelta(angle - st.startAngleRad)
+                            if shiftDown {
+                                return round(absDelta / snapStep) * snapStep
+                            }
+                            return absDelta
+                        }
+                    }()
+
+                    switch gizmoDragMode {
+                    case .delta:
+                        let deltaApply = targetAngle - st.appliedSnapAngleRad
+                        if abs(deltaApply) > 1e-7 {
+                            applyGizmoRotationDelta(jointIndex: st.jointIndex, axis: st.axis, deltaAngleRad: deltaApply)
+                            st.appliedSnapAngleRad = targetAngle
+                        }
+                    case .absolute:
+                        if abs(targetAngle - st.appliedSnapAngleRad) > 1e-7 {
+                            applyGizmoRotationAbsolute(jointIndex: st.jointIndex, axis: st.axis, angleRad: targetAngle, startExtraRot: st.startExtraRot)
+                            st.appliedSnapAngleRad = targetAngle
+                        }
+                    }
+
+                    gizmoDragState = st
+                }
+            }
+        } else {
+            // Press edge: try to start gizmo drag if a joint is selected.
+            if leftPressedEdge, hasPointer {
+                if let selected = world.renderables[ownerEntity]?.debugSelectedSkeletonBone,
+                   let axis = gizmoHitTestAxis(pointerPx,
+                                               viewportRectPxTopLeft: viewportRectPxTopLeft,
+                                               jointIndex: selected) {
+                    ensureEditPoseCaches()
+                    let startExtra = cachedExtraLocalRot?[selected] ?? simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
+                    if let startAngle = gizmoAngleAtPointerPx(pointerPx,
+                                                              viewportRectPxTopLeft: viewportRectPxTopLeft,
+                                                              jointIndex: selected,
+                                                              axis: axis) {
+                        gizmoDragState = GizmoDragState(
+                            jointIndex: selected,
+                            axis: axis,
+                            startAngleRad: startAngle,
+                            prevAngleRad: startAngle,
+                            accumAngleRad: 0,
+                            appliedSnapAngleRad: 0,
+                            startExtraRot: startExtra
+                        )
+                    }
+                }
+            }
+        }
+#endif
+
+        // When dragging a gizmo ring, suppress camera orbit input (avoid interaction conflict).
+        var camInput = input
+#if os(macOS)
+        if gizmoDragState != nil {
+            camInput.pointerDeltaPx = .zero
+            camInput.scrollDelta = .zero
+            camInput.magnificationDelta = 0
+            camInput.rotationDeltaRad = 0
+        }
+#endif
         CameraControllerSystem.step(
             world: &world,
-            input: input,
+            input: camInput,
             viewportRectPxTopLeft: viewportRectPxTopLeft,
             orbitConfig: orbitConfig
         )
@@ -146,6 +287,24 @@ final class Nier2BSkeletonViewerScene: GameScene {
                                 guard let self else { return }
                                 if let v = DebugPickBackend(rawValue: newValue) {
                                     self.debugPickBackend = v
+                                }
+                            }
+                        ),
+                        .selectOne(
+                            id: "viewer.nier2b.skeleton.gizmoDragMode",
+                            title: "Gizmo 拖动模式 / Gizmo Drag Mode",
+                            options: [
+                                DebugMenuOption(id: "delta", title: "增量 / Delta"),
+                                DebugMenuOption(id: "absolute", title: "绝对 / Absolute"),
+                            ],
+                            get: { [weak self] in
+                                guard let self else { return "delta" }
+                                return self.gizmoDragMode.rawValue
+                            },
+                            set: { [weak self] newValue in
+                                guard let self else { return }
+                                if let v = GizmoDragMode(rawValue: newValue) {
+                                    self.gizmoDragMode = v
                                 }
                             }
                         ),
@@ -247,6 +406,311 @@ final class Nier2BSkeletonViewerScene: GameScene {
 extension Nier2BSkeletonViewerScene {
     func setHoveredPickJointIndex(_ jointIndex: Int?) {
         debugHoveredPickJointIndex = jointIndex
+    }
+
+    // MARK: - Gizmo interaction (CPU)
+
+    private func ensureEditPoseCaches() {
+        guard let skel = cachedSkeletonDebugData else { return }
+        let jointCount = skel.jointParents.count
+        guard jointCount > 0 else { return }
+
+        if cachedExtraLocalRot == nil || cachedExtraLocalRot?.count != jointCount {
+            cachedExtraLocalRot = Array(repeating: simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1)), count: jointCount)
+        }
+
+        if cachedBindLocalModel == nil || cachedBindLocalModel?.count != jointCount {
+            let parents = skel.jointParents
+            let bindGlobals = skel.jointBindGlobalsModel
+            guard parents.count == bindGlobals.count else { return }
+
+            var bindLocal: [simd_float4x4] = Array(repeating: matrix_identity_float4x4, count: jointCount)
+            for j in 0..<jointCount {
+                let p = parents[j]
+                if p >= 0 && p < jointCount {
+                    bindLocal[j] = simd_inverse(bindGlobals[p]) * bindGlobals[j]
+                } else {
+                    bindLocal[j] = bindGlobals[j]
+                }
+            }
+            cachedBindLocalModel = bindLocal
+
+            // Precompute TRS decomposition for stable edits.
+            cachedBindLocalTRS = bindLocal.map { decomposeTRS($0) }
+        }
+    }
+
+    private func decomposeTRS(_ m: simd_float4x4) -> (t: SIMD3<Float>, r: simd_quatf, s: SIMD3<Float>) {
+        let t = SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        var x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+        var y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+        var z = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+
+        let sx = max(1e-12, simd_length(x))
+        let sy = max(1e-12, simd_length(y))
+        let sz = max(1e-12, simd_length(z))
+        let s = SIMD3<Float>(sx, sy, sz)
+
+        x /= sx
+        y = y - x * simd_dot(x, y)
+        let yLen = max(1e-12, simd_length(y))
+        y /= yLen
+        z = simd_cross(x, y)
+
+        let r3 = simd_float3x3(columns: (x, y, z))
+        let r = simd_normalize(simd_quatf(r3))
+        return (t, r, s)
+    }
+
+    private func rebuildPaletteAndWriteToWorld() {
+        guard let skel = cachedSkeletonDebugData else { return }
+        let jointCount = skel.jointParents.count
+        guard jointCount > 0 else { return }
+        guard let bindTRS = cachedBindLocalTRS, bindTRS.count == jointCount else { return }
+        guard let extra = cachedExtraLocalRot, extra.count == jointCount else { return }
+
+        let parents = skel.jointParents
+        let invBind = skel.inverseBindMatrices
+        guard parents.count == invBind.count else { return }
+
+        var localAnimated: [simd_float4x4] = []
+        localAnimated.reserveCapacity(jointCount)
+        for j in 0..<jointCount {
+            let trs = bindTRS[j]
+            let rNew = simd_normalize(trs.r * extra[j])
+            let m = simd_float4x4.translation(trs.t) * simd_float4x4.rotation(rNew) * simd_float4x4.scale(trs.s)
+            localAnimated.append(m)
+        }
+
+        // Build children lists.
+        var children: [[Int]] = Array(repeating: [], count: jointCount)
+        children.reserveCapacity(jointCount)
+        for j in 0..<jointCount {
+            let p = parents[j]
+            if p >= 0 && p < jointCount {
+                children[p].append(j)
+            }
+        }
+
+        var globalAnimated: [simd_float4x4] = Array(repeating: matrix_identity_float4x4, count: jointCount)
+        var did = Array(repeating: false, count: jointCount)
+        var q: [Int] = []
+        q.reserveCapacity(jointCount)
+
+        for j in 0..<jointCount where parents[j] < 0 {
+            globalAnimated[j] = localAnimated[j]
+            did[j] = true
+            q.append(j)
+        }
+
+        var qi = 0
+        while qi < q.count {
+            let cur = q[qi]
+            qi += 1
+            let g = globalAnimated[cur]
+            for c in children[cur] {
+                globalAnimated[c] = g * localAnimated[c]
+                did[c] = true
+                q.append(c)
+            }
+        }
+
+        for j in 0..<jointCount where !did[j] {
+            globalAnimated[j] = localAnimated[j]
+        }
+
+        var palette: [simd_float4x4] = []
+        palette.reserveCapacity(jointCount)
+        for j in 0..<jointCount {
+            palette.append(globalAnimated[j] * invBind[j])
+        }
+
+        world.ragdolls.jointMatricesModel[ownerEntity] = palette
+    }
+
+    private func applyGizmoRotationDelta(jointIndex j: Int, axis: GizmoAxis, deltaAngleRad: Float) {
+        ensureEditPoseCaches()
+        guard var extra = cachedExtraLocalRot, j >= 0, j < extra.count else { return }
+        let axisLocal: SIMD3<Float> = {
+            switch axis {
+            case .x: return SIMD3<Float>(1, 0, 0)
+            case .y: return SIMD3<Float>(0, 1, 0)
+            case .z: return SIMD3<Float>(0, 0, 1)
+            }
+        }()
+        let dq = simd_quatf(angle: deltaAngleRad, axis: axisLocal)
+        extra[j] = simd_normalize(extra[j] * dq)
+        cachedExtraLocalRot = extra
+        rebuildPaletteAndWriteToWorld()
+    }
+
+    private func applyGizmoRotationAbsolute(jointIndex j: Int, axis: GizmoAxis, angleRad: Float, startExtraRot: simd_quatf) {
+        ensureEditPoseCaches()
+        guard var extra = cachedExtraLocalRot, j >= 0, j < extra.count else { return }
+        let axisLocal: SIMD3<Float> = {
+            switch axis {
+            case .x: return SIMD3<Float>(1, 0, 0)
+            case .y: return SIMD3<Float>(0, 1, 0)
+            case .z: return SIMD3<Float>(0, 0, 1)
+            }
+        }()
+        let dq = simd_quatf(angle: angleRad, axis: axisLocal)
+        extra[j] = simd_normalize(startExtraRot * dq)
+        cachedExtraLocalRot = extra
+        rebuildPaletteAndWriteToWorld()
+    }
+
+    private func gizmoFrameForJoint(_ jointIndex: Int) -> (center: SIMD3<Float>, x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>, radius: Float)? {
+        guard let skel = cachedSkeletonDebugData else { return nil }
+        let parents = skel.jointParents
+        let bindGlobals = skel.jointBindGlobalsModel
+        let invBind = skel.inverseBindMatrices
+        let jointCount = parents.count
+        guard jointIndex >= 0,
+              jointIndex < jointCount,
+              jointCount == bindGlobals.count,
+              bindGlobals.count == invBind.count
+        else { return nil }
+
+        // jointGlobalCurrent = (palette[j] * bindGlobals[j]) if palette exists; otherwise use bindGlobals (rest).
+        @inline(__always)
+        func jointGlobalCurrent(_ j: Int) -> simd_float4x4 {
+            if let palette = world.ragdolls.jointMatricesModel[ownerEntity], palette.count == jointCount {
+                return palette[j] * bindGlobals[j]
+            }
+            return bindGlobals[j]
+        }
+
+        let j = jointIndex
+        let p = parents[j]
+        let gj = jointGlobalCurrent(j)
+        let gp: simd_float4x4? = (p >= 0 && p < jointCount) ? jointGlobalCurrent(p) : nil
+
+        let posJ = SIMD3<Float>(gj.columns.3.x, gj.columns.3.y, gj.columns.3.z)
+        let posP = gp.map { SIMD3<Float>($0.columns.3.x, $0.columns.3.y, $0.columns.3.z) } ?? posJ
+        let center = (posJ + posP) * 0.5
+
+        // Orthonormal basis from gj (matches Renderer).
+        var x = SIMD3<Float>(gj.columns.0.x, gj.columns.0.y, gj.columns.0.z)
+        var y = SIMD3<Float>(gj.columns.1.x, gj.columns.1.y, gj.columns.1.z)
+        let xLen2 = simd_length_squared(x)
+        if xLen2 > 1e-12 { x /= sqrt(xLen2) } else { x = SIMD3<Float>(1, 0, 0) }
+        y -= x * simd_dot(x, y)
+        let yLen2 = simd_length_squared(y)
+        if yLen2 > 1e-12 { y /= sqrt(yLen2) } else { y = SIMD3<Float>(0, 1, 0) }
+        var z = simd_cross(x, y)
+        let zLen2 = simd_length_squared(z)
+        if zLen2 > 1e-12 { z /= sqrt(zLen2) } else { z = SIMD3<Float>(0, 0, 1) }
+
+        let boneLen = simd_length(posJ - posP)
+        let radius: Float = {
+            let minR: Float = 0.06
+            let maxR: Float = 0.18
+            let r = boneLen * 0.35
+            return min(maxR, max(minR, r.isFinite ? r : minR))
+        }()
+
+        return (center, x, y, z, radius)
+    }
+
+    private func gizmoRayModel(positionPxTopLeft p: CGPoint, viewportRectPxTopLeft vp: CGRect) -> (ro: SIMD3<Float>, rd: SIMD3<Float>)? {
+        guard vp.width > 1, vp.height > 1 else { return nil }
+        let aspect = Float(vp.width / vp.height)
+        let proj = lens.projectionMatrix(aspect: aspect)
+        let modelMatrix = (world.transforms[ownerEntity] ?? Transform.identity).matrix
+        let mvp = proj * orbitRig.viewMatrix * modelMatrix
+        let invMvp = simd_inverse(mvp)
+
+        let u = (p.x - vp.minX) / vp.width
+        let v = (p.y - vp.minY) / vp.height
+        let xNdc = Float(u * 2.0 - 1.0)
+        let yNdc = Float(1.0 - v * 2.0)
+        if !xNdc.isFinite || !yNdc.isFinite { return nil }
+
+        let nearClip = SIMD4<Float>(xNdc, yNdc, 0.0, 1.0)
+        let farClip = SIMD4<Float>(xNdc, yNdc, 1.0, 1.0)
+        let n4 = simd_mul(invMvp, nearClip)
+        let f4 = simd_mul(invMvp, farClip)
+        if abs(n4.w) < 1e-10 || abs(f4.w) < 1e-10 { return nil }
+        let n = SIMD3<Float>(n4.x / n4.w, n4.y / n4.w, n4.z / n4.w)
+        let f = SIMD3<Float>(f4.x / f4.w, f4.y / f4.w, f4.z / f4.w)
+        let d = f - n
+        let d2 = simd_length_squared(d)
+        if d2 < 1e-12 { return nil }
+        let rd = d / sqrt(d2)
+        return (n, rd)
+    }
+
+    private func gizmoHitTestAxis(_ p: CGPoint, viewportRectPxTopLeft vp: CGRect, jointIndex j: Int) -> GizmoAxis? {
+        guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp) else { return nil }
+        guard let frame = gizmoFrameForJoint(j) else { return nil }
+        let ro = ray.ro
+        let rd = ray.rd
+
+        let band: Float = max(0.01, frame.radius * 0.18)
+
+        func test(axis: GizmoAxis, normal: SIMD3<Float>) -> Float? {
+            let denom = simd_dot(normal, rd)
+            if abs(denom) < 1e-6 { return nil }
+            let t = simd_dot(normal, (frame.center - ro)) / denom
+            if t < 0 { return nil }
+            let hit = ro + rd * t
+            let v = hit - frame.center
+            let vPlane = v - normal * simd_dot(normal, v)
+            let rHit = simd_length(vPlane)
+            let diff = abs(rHit - frame.radius)
+            if diff <= band { return diff }
+            return nil
+        }
+
+        var best: (axis: GizmoAxis, score: Float)? = nil
+        if let s = test(axis: .x, normal: frame.x) { best = (axis: .x, score: s) }
+        if let s = test(axis: .y, normal: frame.y) {
+            if best == nil || s < best!.score { best = (axis: .y, score: s) }
+        }
+        if let s = test(axis: .z, normal: frame.z) {
+            if best == nil || s < best!.score { best = (axis: .z, score: s) }
+        }
+        return best?.axis
+    }
+
+    private func gizmoAngleAtPointerPx(_ p: CGPoint, viewportRectPxTopLeft vp: CGRect, jointIndex j: Int, axis: GizmoAxis) -> Float? {
+        guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp) else { return nil }
+        guard let frame = gizmoFrameForJoint(j) else { return nil }
+
+        let (ro, rd) = (ray.ro, ray.rd)
+        let normal: SIMD3<Float> = {
+            switch axis {
+            case .x: return frame.x
+            case .y: return frame.y
+            case .z: return frame.z
+            }
+        }()
+
+        let denom = simd_dot(normal, rd)
+        if abs(denom) < 1e-6 { return nil }
+        let t = simd_dot(normal, (frame.center - ro)) / denom
+        if t < 0 { return nil }
+        let hit = ro + rd * t
+        let v = hit - frame.center
+        let vPlane = v - normal * simd_dot(normal, v)
+        let len2 = simd_length_squared(vPlane)
+        if len2 < 1e-10 { return nil }
+
+        switch axis {
+        case .x:
+            let cy = simd_dot(vPlane, frame.y)
+            let cz = simd_dot(vPlane, frame.z)
+            return atan2f(cz, cy)
+        case .y:
+            let cx = simd_dot(vPlane, frame.x)
+            let cz = simd_dot(vPlane, frame.z)
+            return atan2f(cz, cx)
+        case .z:
+            let cx = simd_dot(vPlane, frame.x)
+            let cy = simd_dot(vPlane, frame.y)
+            return atan2f(cy, cx)
+        }
     }
 
     /// CPU picking: cast a ray from the given screen pixel into MODEL space and test against skeleton segments.
@@ -520,6 +984,8 @@ extension Nier2BSkeletonViewerScene {
 }
 
 extension Nier2BSkeletonViewerScene {
+    var isGizmoDragging: Bool { gizmoDragState != nil }
+
     func acceptsPick(mesh: RenderMeshResource) -> Bool {
         guard let r = world.renderables[ownerEntity] else { return false }
         return r.mesh == mesh
