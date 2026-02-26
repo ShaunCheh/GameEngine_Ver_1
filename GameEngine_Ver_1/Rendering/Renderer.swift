@@ -143,6 +143,12 @@ final class Renderer {
     private let pipelineUnlitSkinned: MTLRenderPipelineState
     private let pipelineLitSkinned: MTLRenderPipelineState
     private let pipelineUI: MTLRenderPipelineState
+    /// Single-sample overlay pipelines (draw directly into `drawable.texture`).
+    ///
+    /// Used for overlays that need their own depth buffer (e.g. 3D skeleton rods that must be
+    /// visible through meshes yet self-occlude correctly).
+    private let pipelineLit1x: MTLRenderPipelineState
+    private let pipelineUI1x: MTLRenderPipelineState
     private let samplerUI: MTLSamplerState
     private let depthStateMesh: MTLDepthStencilState
     private let depthStateLines: MTLDepthStencilState
@@ -151,6 +157,14 @@ final class Renderer {
     private let depthStateGrid: MTLDepthStencilState
     /// Debug overlay depth state: always draw on top, no depth writes.
     private let depthStateOverlayLines: MTLDepthStencilState
+    /// Debug overlay solids depth state: depth test enabled, depth writes enabled.
+    /// Used with a cleared overlay depth buffer so solids self-occlude.
+    private let depthStateOverlaySolids: MTLDepthStencilState
+
+    /// Single-sample depth texture for the overlay solids pass.
+    private var overlayDepthTexture1x: MTLTexture? = nil
+    private var overlayDepthTexture1xWidth: Int = 0
+    private var overlayDepthTexture1xHeight: Int = 0
 
     private struct MeshGPU {
         let vertexBuffer: MTLBuffer
@@ -228,6 +242,9 @@ final class Renderer {
         self.depthStateGrid = Self.makeDepthState(device: device, compare: .lessEqual, writeEnabled: false)
         // Debug overlay: always pass depth test, no depth writes.
         self.depthStateOverlayLines = Self.makeDepthState(device: device, compare: .always, writeEnabled: false)
+        // Debug overlay solids: normal depth testing + depth writes.
+        // Used with a separate cleared depth buffer so solids self-occlude.
+        self.depthStateOverlaySolids = Self.makeDepthState(device: device, compare: .lessEqual, writeEnabled: true)
         let vdPCN = Self.makeVertexDescriptorPCN()
         let vdSkinned = Self.makeVertexDescriptorSkinned()
         let vdUI = Self.makeVertexDescriptorUI()
@@ -274,6 +291,26 @@ final class Renderer {
             label: "Pipeline.UI.Overlay"
         )
 
+        // Single-sample overlay pipelines (render directly into drawable).
+        self.pipelineLit1x = Self.makePipeline(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_lit",
+            fragmentFnName: "fragment_lit",
+            vertexDescriptor: vdPCN,
+            label: "Pipeline.LitLambert.Overlay1x",
+            sampleCount: 1
+        )
+        self.pipelineUI1x = Self.makePipelineUI(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_ui",
+            fragmentFnName: "fragment_ui",
+            vertexDescriptor: vdUI,
+            label: "Pipeline.UI.Overlay1x",
+            sampleCount: 1
+        )
+
         let sampDesc = MTLSamplerDescriptor()
         sampDesc.minFilter = .linear
         sampDesc.magFilter = .linear
@@ -308,6 +345,32 @@ final class Renderer {
     private func beginDynamicSkinPaletteFrame() {
         // Uses the same 3-frame ring index as dynamic lines (`dynamicLineFrameIndex`).
         dynamicSkinWriteHeadBytes = 0
+    }
+
+    private func getOrCreateOverlayDepthTexture1x(width: Int, height: Int, pixelFormat: MTLPixelFormat) -> MTLTexture? {
+        guard width > 1, height > 1 else { return nil }
+        guard pixelFormat != .invalid else { return nil }
+
+        if let t = overlayDepthTexture1x,
+           overlayDepthTexture1xWidth == width,
+           overlayDepthTexture1xHeight == height
+        {
+            return t
+        }
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat,
+                                                            width: width,
+                                                            height: height,
+                                                            mipmapped: false)
+        desc.usage = [.renderTarget]
+        desc.storageMode = .private
+        guard let t = device.makeTexture(descriptor: desc) else { return nil }
+        t.label = "Depth.OverlaySolids.1x"
+
+        overlayDepthTexture1x = t
+        overlayDepthTexture1xWidth = width
+        overlayDepthTexture1xHeight = height
+        return t
     }
 
     /// Uploads lighting uniforms into a per-frame ring buffer and binds it as a fragment buffer.
@@ -722,6 +785,30 @@ final class Renderer {
         let layout = viewports.layout
         let windowPxH = rtH
 
+        // If any item requests overlay skeleton rods, we render them in a separate single-sample pass:
+        // - Color: load from the resolved drawable (keeps the main MSAA scene)
+        // - Depth: a cleared 1x depth texture (so rods are visible through meshes yet self-occlude correctly)
+        let wantsOverlaySkeletonRods: Bool = {
+            @inline(__always)
+            func hasOverlayRods(_ items: [RenderItem]) -> Bool {
+                for it in items {
+                    guard it.debugDrawSkeleton, it.debugSkeletonDepthMode == .overlay else { continue }
+                    if case .rods3D(_, _, _) = it.debugSkeletonStyle { return true }
+                }
+                return false
+            }
+            if hasOverlayRods(items) { return true }
+            for p in extraPasses {
+                if hasOverlayRods(p.items) { return true }
+            }
+            return false
+        }()
+
+        let overlayDepthTex1x: MTLTexture? = wantsOverlaySkeletonRods
+            ? getOrCreateOverlayDepthTexture1x(width: Int(rtW), height: Int(rtH), pixelFormat: v.depthStencilPixelFormat)
+            : nil
+        let useOverlaySolidsPass: Bool = (overlayDepthTex1x != nil)
+
 #if DEBUG
         if renderDebugLogRemaining > 0 {
             renderDebugLogRemaining -= 1
@@ -932,6 +1019,12 @@ final class Renderer {
                         }
 
                     case .rods3D(let radiusModel, let sides, let capped):
+                        // Overlay rods are drawn in a dedicated pass with a cleared depth buffer so they
+                        // remain visible through the mesh yet self-occlude correctly.
+                        if item.debugSkeletonDepthMode == .overlay, useOverlaySolidsPass {
+                            break
+                        }
+
                         let rodVertices = Self.makeSkeletonRodTriangleVertices(
                             skeleton: skel,
                             color: skelColor,
@@ -942,7 +1035,11 @@ final class Renderer {
                         )
 
                         enc.setRenderPipelineState(pipelineLit)
-                        enc.setDepthStencilState(skelDepthState)
+                        // 3D rods need depth writes for correct self-occlusion.
+                        // - depthTest: use the main depth buffer (occluded by mesh)
+                        // - overlay: fallback to the old overlay behavior if the overlay solids pass isn't available
+                        let rodDepthState = (item.debugSkeletonDepthMode == .depthTest) ? depthStateOverlaySolids : depthStateOverlayLines
+                        enc.setDepthStencilState(rodDepthState)
 
                         let mv3 = simd_float3x3(columns: (
                             SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
@@ -981,7 +1078,10 @@ final class Renderer {
         }
 
         // 4) UI overlay (optional): drawn once in full-window pixel space.
-        if let ui, !ui.drawList.isEmpty {
+        //
+        // If we're going to run an overlay solids pass (for 3D skeleton rods), we draw UI there so it
+        // remains the topmost layer.
+        if !useOverlaySolidsPass, let ui, !ui.drawList.isEmpty {
             let W = rtW
             let H = rtH
             if W > 1, H > 1 {
@@ -1037,6 +1137,180 @@ final class Renderer {
         }
 
         enc.endEncoding()
+
+        // 5) Overlay solids pass (optional): draw 3D skeleton rods with an isolated depth buffer.
+        if useOverlaySolidsPass, let depth1x = overlayDepthTex1x {
+            let rpd2 = MTLRenderPassDescriptor()
+            if let a = rpd2.colorAttachments[0] {
+                a.texture = drawable.texture
+                a.loadAction = .load
+                a.storeAction = .store
+            }
+            if let d = rpd2.depthAttachment {
+                d.texture = depth1x
+                d.loadAction = .clear
+                d.storeAction = .dontCare
+                d.clearDepth = 1.0
+            }
+
+            if let enc2 = cmd.makeRenderCommandEncoder(descriptor: rpd2) {
+                enc2.setCullMode(.back)
+                enc2.setFrontFacing(.counterClockwise)
+
+                let rtBounds2 = rtBoundsPxTopLeft
+                let windowPxH2 = windowPxH
+
+                func drawOverlaySolidsRectPass(
+                    rectPxTopLeft r: CGRect,
+                    camera passCamera: RenderCamera,
+                    lighting passLighting: RenderLightingRig,
+                    items passItems: [RenderItem]
+                ) {
+                    // Only draw if there are overlay rods in this pass.
+                    let hasOverlayRods = passItems.contains(where: { it in
+                        guard it.debugDrawSkeleton, it.debugSkeletonDepthMode == .overlay else { return false }
+                        if case .rods3D(_, _, _) = it.debugSkeletonStyle { return true }
+                        return false
+                    })
+                    if !hasOverlayRods { return }
+
+                    let r = r.intersection(rtBounds2)
+                    if r.size.width <= 0 || r.size.height <= 0 { return }
+
+                    let metalY = Double(windowPxH2 - (r.origin.y + r.size.height))
+                    enc2.setViewport(MTLViewport(
+                        originX: Double(r.origin.x),
+                        originY: metalY,
+                        width: Double(r.size.width),
+                        height: Double(r.size.height),
+                        znear: 0,
+                        zfar: 1
+                    ))
+
+                    let aspect = Float(r.size.width / r.size.height)
+                    let proj = passCamera.projectionMatrix(aspect: aspect)
+
+                    // Lit rods need lighting uniforms (VIEW space).
+                    bindDynamicLightingUniforms(rig: passLighting, viewMatrix: passCamera.viewMatrix, encoder: enc2, at: 2)
+
+                    for item in passItems {
+                        guard item.debugDrawSkeleton, item.debugSkeletonDepthMode == .overlay else { continue }
+                        guard case .rods3D(let radiusModel, let sides, let capped) = item.debugSkeletonStyle else { continue }
+                        guard let skel = getOrLoadSkeletonLines(item.mesh) else { continue }
+
+                        let viewModel = passCamera.viewMatrix * item.modelMatrix
+                        let mvp = proj * viewModel
+
+                        let skinMats: [simd_float4x4]? = {
+                            if let explicit = item.jointMatricesModel { return explicit }
+                            if item.skinningMode == .restPose { return getOrLoadRestPoseJointMatrices(item.mesh) }
+                            return nil
+                        }()
+
+                        let rodVertices = Self.makeSkeletonRodTriangleVertices(
+                            skeleton: skel,
+                            color: SIMD3<Float>(0, 1, 0),
+                            jointMatricesModel: skinMats,
+                            radiusModel: radiusModel,
+                            sides: sides,
+                            capped: capped
+                        )
+
+                        enc2.setRenderPipelineState(pipelineLit1x)
+                        enc2.setDepthStencilState(depthStateOverlaySolids)
+
+                        let mv3 = simd_float3x3(columns: (
+                            SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
+                            SIMD3<Float>(viewModel.columns.1.x, viewModel.columns.1.y, viewModel.columns.1.z),
+                            SIMD3<Float>(viewModel.columns.2.x, viewModel.columns.2.y, viewModel.columns.2.z)
+                        ))
+                        let normalMatrix = simd_transpose(simd_inverse(mv3))
+                        var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
+                        enc2.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
+
+                        let vc = bindDynamicLineVertices(rodVertices, encoder: enc2, at: 0)
+                        if vc > 0 {
+                            enc2.setCullMode(.none)
+                            enc2.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vc)
+                            enc2.setCullMode(.back)
+                        }
+                    }
+                }
+
+                for vp in layout.viewports {
+                    drawOverlaySolidsRectPass(rectPxTopLeft: vp.rectPxTopLeft,
+                                              camera: camera,
+                                              lighting: lighting,
+                                              items: items)
+                }
+
+                for pass in extraPasses {
+                    drawOverlaySolidsRectPass(rectPxTopLeft: pass.rectPxTopLeft,
+                                              camera: pass.camera,
+                                              lighting: pass.lighting,
+                                              items: pass.items)
+                }
+
+                // UI overlay (optional): drawn once in full-window pixel space.
+                if let ui, !ui.drawList.isEmpty {
+                    let W = rtW
+                    let H = rtH
+                    if W > 1, H > 1 {
+                        enc2.setViewport(MTLViewport(originX: 0,
+                                                     originY: 0,
+                                                     width: Double(W),
+                                                     height: Double(H),
+                                                     znear: 0,
+                                                     zfar: 1))
+
+                        enc2.setRenderPipelineState(pipelineUI1x)
+                        enc2.setDepthStencilState(depthStateOverlayLines)
+                        enc2.setCullMode(.none)
+
+                        var u = UIUniforms(viewportSizePx: SIMD2<Float>(Float(W), Float(H)))
+                        enc2.setVertexBytes(&u, length: MemoryLayout<UIUniforms>.stride, index: 1)
+
+                        _ = bindDynamicUIVertices(ui.drawList.vertices, encoder: enc2, at: 0)
+                        if let idx = bindDynamicUIIndices(ui.drawList.indices) {
+                            enc2.setFragmentTexture(ui.atlasTexture, index: 0)
+                            enc2.setFragmentSamplerState(samplerUI, index: 0)
+
+                            let fullScissor = MTLScissorRect(
+                                x: 0,
+                                y: 0,
+                                width: max(0, Int(W)),
+                                height: max(0, Int(H))
+                            )
+
+                            for cmd in ui.drawList.cmds {
+                                let scissor: MTLScissorRect = {
+                                    guard let r = cmd.scissorRectPxTopLeft else { return fullScissor }
+                                    let x0 = max(0, min(Int(floor(r.minX)), Int(W)))
+                                    let y0 = max(0, min(Int(floor(r.minY)), Int(H)))
+                                    let x1 = max(0, min(Int(ceil(r.maxX)), Int(W)))
+                                    let y1 = max(0, min(Int(ceil(r.maxY)), Int(H)))
+                                    let w = max(0, x1 - x0)
+                                    let h = max(0, y1 - y0)
+                                    if w == 0 || h == 0 { return MTLScissorRect(x: 0, y: 0, width: 0, height: 0) }
+                                    return MTLScissorRect(x: x0, y: y0, width: w, height: h)
+                                }()
+                                enc2.setScissorRect(scissor)
+
+                                let indexOffsetBytes = idx.offset + cmd.indexOffset * MemoryLayout<UInt32>.stride
+                                enc2.drawIndexedPrimitives(type: .triangle,
+                                                           indexCount: cmd.indexCount,
+                                                           indexType: .uint32,
+                                                           indexBuffer: idx.buffer,
+                                                           indexBufferOffset: indexOffsetBytes)
+                            }
+                        }
+                    }
+                }
+
+                enc2.endEncoding()
+            }
+        }
+
         cmd.present(drawable)
         cmd.commit()
     }
@@ -1111,7 +1385,9 @@ final class Renderer {
         vertexFnName: String,
         fragmentFnName: String,
         vertexDescriptor: MTLVertexDescriptor,
-        label: String
+        label: String,
+        /// Override MSAA sample count (defaults to `view.sampleCount`).
+        sampleCount: Int? = nil
     ) -> MTLRenderPipelineState {
         guard let library = device.makeDefaultLibrary() else {
             fatalError("Failed to create default Metal library (missing .metal sources?)")
@@ -1128,7 +1404,7 @@ final class Renderer {
         desc.vertexDescriptor = vertexDescriptor
         desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
         desc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
-        desc.sampleCount = view.sampleCount
+        desc.sampleCount = sampleCount ?? view.sampleCount
 
         do {
             return try device.makeRenderPipelineState(descriptor: desc)
@@ -1143,7 +1419,9 @@ final class Renderer {
         vertexFnName: String,
         fragmentFnName: String,
         vertexDescriptor: MTLVertexDescriptor,
-        label: String
+        label: String,
+        /// Override MSAA sample count (defaults to `view.sampleCount`).
+        sampleCount: Int? = nil
     ) -> MTLRenderPipelineState {
         guard let library = device.makeDefaultLibrary() else {
             fatalError("Failed to create default Metal library (missing .metal sources?)")
@@ -1160,7 +1438,7 @@ final class Renderer {
         desc.vertexDescriptor = vertexDescriptor
         desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
         desc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
-        desc.sampleCount = view.sampleCount
+        desc.sampleCount = sampleCount ?? view.sampleCount
 
         // Straight-alpha blending.
         if let a = desc.colorAttachments[0] {
