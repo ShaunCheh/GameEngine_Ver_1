@@ -47,7 +47,8 @@ final class SceneStackGameInstance: GameInstance {
         let windowSizePx = layout.windowPixelSize
         let mainViewportRectPx: CGRect = layout.viewports.first?.rectPxTopLeft ?? .zero
 
-        // Consume completed pick results (async from the renderer).
+        // Consume completed GPU pick results (async from the renderer).
+        // If the current viewer is in CPU picking mode, we ignore GPU results to avoid stale updates.
         let picks = ctx.takeLatestPickResults()
         if !picks.isEmpty {
             for pick in picks {
@@ -55,7 +56,10 @@ final class SceneStackGameInstance: GameInstance {
                 print("[Pick] consume result kind=\(pick.kind) serial=\(pick.debugSerial) mesh=\(pick.mesh) joint=\(pick.jointIndex) topNonMenu=\(sceneStack.topNonMenu.sceneId)")
 #endif
                 // Only apply picks to the current top gameplay scene (not the menu overlay).
-                if let viewer = sceneStack.topNonMenu as? Nier2BSkeletonViewerScene, viewer.acceptsPick(mesh: pick.mesh) {
+                if let viewer = sceneStack.topNonMenu as? Nier2BSkeletonViewerScene,
+                   viewer.debugPickBackend == .gpu,
+                   viewer.acceptsPick(mesh: pick.mesh)
+                {
                     switch pick.kind {
                     case .click:
 #if os(macOS)
@@ -144,7 +148,7 @@ final class SceneStackGameInstance: GameInstance {
         var isMenuOnTopNow = (sceneStack.top.sceneId == MenuScene.sceneIdStatic)
         var sceneOverlayDrawList = sceneStack.top.buildOverlayUI(ctx: makeOverlayCtx()) ?? RenderUIDrawList()
 
-        // Click release -> request a skeleton pick (GPU picking, async).
+        // Click release -> select a skeleton bone.
         //
         // Rule:
         // - Only pick when menu is NOT on top.
@@ -163,9 +167,15 @@ final class SceneStackGameInstance: GameInstance {
 #if DEBUG
                 print("[Pick] request at px=\(p) serial=\(rawInput.serial) scene=\(viewer.sceneId)")
 #endif
-                // Clear selection immediately; if a hit happens, it will be applied when the pick result arrives.
-                viewer.setSelectedSkeletonBone(nil)
-                ctx.requestPick(RenderPickRequest(positionPxTopLeft: p, debugSerial: rawInput.serial, kind: .click))
+                switch viewer.debugPickBackend {
+                case .gpu:
+                    // Clear selection immediately; if a hit happens, it will be applied when the pick result arrives.
+                    viewer.setSelectedSkeletonBone(nil)
+                    ctx.requestPick(RenderPickRequest(positionPxTopLeft: p, debugSerial: rawInput.serial, kind: .click))
+                case .cpu:
+                    let j = viewer.cpuPickJointIndex(positionPxTopLeft: p, viewportRectPxTopLeft: mainViewportRectPx)
+                    viewer.setSelectedSkeletonBone(j)
+                }
             }
 
 #if os(macOS)
@@ -181,8 +191,14 @@ final class SceneStackGameInstance: GameInstance {
                 let rateOk = (pickHudFrameCounter % 3) == 0 // ~20Hz at 60fps
                 if movedEnough || rateOk {
                     pickHudLastHoverRequestPos = p
-                    viewer.setHoveredPickJointIndex(nil)
-                    ctx.requestPick(RenderPickRequest(positionPxTopLeft: p, debugSerial: rawInput.serial, kind: .hover))
+                    switch viewer.debugPickBackend {
+                    case .gpu:
+                        viewer.setHoveredPickJointIndex(nil)
+                        ctx.requestPick(RenderPickRequest(positionPxTopLeft: p, debugSerial: rawInput.serial, kind: .hover))
+                    case .cpu:
+                        let j = viewer.cpuPickJointIndex(positionPxTopLeft: p, viewportRectPxTopLeft: mainViewportRectPx)
+                        viewer.setHoveredPickJointIndex(j)
+                    }
                 }
             }
 #endif

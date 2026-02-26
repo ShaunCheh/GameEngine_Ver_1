@@ -26,6 +26,13 @@ final class Nier2BSkeletonViewerScene: GameScene {
     var debugPickHudEnabled: Bool = false
     var debugHoverPickEnabled: Bool = false
 
+    enum DebugPickBackend: String, Equatable {
+        case gpu
+        case cpu
+    }
+
+    var debugPickBackend: DebugPickBackend = .gpu
+
     private var orbitRig: OrbitCameraRig {
         get { world.cameras.orbitRigs[cameraEntity] ?? OrbitCameraRig(target: SIMD3<Float>(0, 0, 1.0), distance: 3.2) }
         set { world.cameras.orbitRigs[cameraEntity] = newValue }
@@ -124,6 +131,24 @@ final class Nier2BSkeletonViewerScene: GameScene {
                 nodes: { [weak self] in
                     guard let self else { return [] }
                     return [
+                        .selectOne(
+                            id: "viewer.nier2b.skeleton.pickBackend",
+                            title: "Picking 后端 / Pick Backend",
+                            options: [
+                                DebugMenuOption(id: "gpu", title: "GPU (ID buffer)"),
+                                DebugMenuOption(id: "cpu", title: "CPU (ray test)"),
+                            ],
+                            get: { [weak self] in
+                                guard let self else { return "gpu" }
+                                return self.debugPickBackend.rawValue
+                            },
+                            set: { [weak self] newValue in
+                                guard let self else { return }
+                                if let v = DebugPickBackend(rawValue: newValue) {
+                                    self.debugPickBackend = v
+                                }
+                            }
+                        ),
                         .toggleBool(
                             id: "viewer.nier2b.skeleton.pickHud",
                             title: "Pick HUD（指针标注）",
@@ -222,6 +247,137 @@ final class Nier2BSkeletonViewerScene: GameScene {
 extension Nier2BSkeletonViewerScene {
     func setHoveredPickJointIndex(_ jointIndex: Int?) {
         debugHoveredPickJointIndex = jointIndex
+    }
+
+    /// CPU picking: cast a ray from the given screen pixel into MODEL space and test against skeleton segments.
+    ///
+    /// Returns:
+    /// - child joint index (i) for the hit bone segment (parent->child), matching the current GPU picking semantics.
+    func cpuPickJointIndex(positionPxTopLeft p: CGPoint, viewportRectPxTopLeft vp: CGRect) -> Int? {
+        guard let r = world.renderables[ownerEntity], r.debugDrawSkeleton else { return nil }
+        guard vp.width > 1, vp.height > 1 else { return nil }
+
+        if cachedSkeletonDebugData == nil {
+            if case .glb(let name) = r.mesh {
+                cachedSkeletonDebugData = GltfSkeletonDebugLoader.loadSkeletonDebugDataFromGlb(resourceName: name)
+            }
+        }
+        guard let skel = cachedSkeletonDebugData else { return nil }
+
+        let bindPos = skel.jointBindPositionsModel
+        let parents = skel.jointParents
+        guard bindPos.count == parents.count, !bindPos.isEmpty else { return nil }
+
+        let jm = skel.jointMatricesRestPose
+        let useJM = (jm.count == bindPos.count)
+
+        @inline(__always)
+        func jointPosModel(_ i: Int) -> SIMD3<Float> {
+            let p0 = bindPos[i]
+            if useJM {
+                let hp = simd_mul(jm[i], SIMD4<Float>(p0.x, p0.y, p0.z, 1))
+                return SIMD3<Float>(hp.x, hp.y, hp.z)
+            }
+            return p0
+        }
+
+        // Build a ray in MODEL space via unprojection with invMVP.
+        let aspect = Float(vp.width / vp.height)
+        let proj = lens.projectionMatrix(aspect: aspect)
+        let modelMatrix = (world.transforms[ownerEntity] ?? Transform.identity).matrix
+        let mvp = proj * orbitRig.viewMatrix * modelMatrix
+        let invMvp = simd_inverse(mvp)
+
+        let u = (p.x - vp.minX) / vp.width
+        let v = (p.y - vp.minY) / vp.height
+        let xNdc = Float(u * 2.0 - 1.0)
+        let yNdc = Float(1.0 - v * 2.0)
+        if !xNdc.isFinite || !yNdc.isFinite { return nil }
+
+        let nearClip = SIMD4<Float>(xNdc, yNdc, 0.0, 1.0)
+        let farClip = SIMD4<Float>(xNdc, yNdc, 1.0, 1.0)
+        let n4 = simd_mul(invMvp, nearClip)
+        let f4 = simd_mul(invMvp, farClip)
+        if abs(n4.w) < 1e-10 || abs(f4.w) < 1e-10 { return nil }
+        let n = SIMD3<Float>(n4.x / n4.w, n4.y / n4.w, n4.z / n4.w)
+        let f = SIMD3<Float>(f4.x / f4.w, f4.y / f4.w, f4.z / f4.w)
+        let d = f - n
+        let d2 = simd_length_squared(d)
+        if d2 < 1e-12 { return nil }
+        let rd = d / sqrt(d2)
+        let ro = n
+
+        // Pick radius in MODEL space (match GPU picking path).
+        let baseRadius: Float = {
+            let minR: Float = 0.02
+            switch r.debugSkeletonStyle {
+            case .lines:
+                return minR
+            case .rods3D(let radiusModel, _, _):
+                return max(minR, radiusModel)
+            case .octahedral3D(let radiusModel):
+                return max(minR, radiusModel)
+            }
+        }()
+
+        @inline(__always)
+        func clamp01(_ x: Float) -> Float { max(0, min(1, x)) }
+
+        // Returns minimal distance^2 between ray (t>=0) and segment (u in [0,1]) and the corresponding t,u.
+        @inline(__always)
+        func closestRaySegment(ro: SIMD3<Float>, rd: SIMD3<Float>, a: SIMD3<Float>, b: SIMD3<Float>) -> (t: Float, u: Float, dist2: Float) {
+            let d2 = b - a
+            let e = simd_dot(d2, d2)
+            if e < 1e-12 {
+                // Degenerate segment: point distance.
+                let w = a - ro
+                let t = max(0, simd_dot(rd, w))
+                let p = ro + rd * t
+                let diff = p - a
+                return (t, 0, simd_dot(diff, diff))
+            }
+
+            // Initial u from projecting ray origin onto segment.
+            var u = clamp01(simd_dot(d2, (ro - a)) / e)
+            var t: Float = 0
+
+            // Iterate a couple of times to satisfy both clamps (good enough for debug picking).
+            for _ in 0..<2 {
+                let q = a + d2 * u
+                t = max(0, simd_dot(rd, (q - ro)))
+                let p = ro + rd * t
+                u = clamp01(simd_dot(d2, (p - a)) / e)
+            }
+
+            let q = a + d2 * u
+            let p = ro + rd * t
+            let diff = p - q
+            return (t, u, simd_dot(diff, diff))
+        }
+
+        var bestT: Float = .greatestFiniteMagnitude
+        var bestJ: Int? = nil
+
+        for i in 0..<bindPos.count {
+            let pIdx = parents[i]
+            if pIdx < 0 || pIdx >= bindPos.count { continue }
+            let a = jointPosModel(pIdx)
+            let b = jointPosModel(i)
+            let ab = b - a
+            let len2 = simd_length_squared(ab)
+            if len2 < 1e-10 { continue }
+            let len = sqrt(len2)
+            let radius = min(baseRadius, len * 0.45)
+            if radius <= 0 { continue }
+
+            let c = closestRaySegment(ro: ro, rd: rd, a: a, b: b)
+            if c.dist2 <= radius * radius, c.t < bestT {
+                bestT = c.t
+                bestJ = i
+            }
+        }
+
+        return bestJ
     }
 
     func buildOverlayUI(ctx: SceneOverlayUIContext) -> RenderUIDrawList? {
