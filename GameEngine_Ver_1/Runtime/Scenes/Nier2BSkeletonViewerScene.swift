@@ -1020,6 +1020,46 @@ extension Nier2BSkeletonViewerScene {
 extension Nier2BSkeletonViewerScene {
     var isGizmoDragging: Bool { gizmoDragState != nil }
 
+    // MARK: - Debug HUD helpers (read-only)
+
+    var debugGizmoHotAxis: RenderGizmoAxis? {
+        world.renderables[ownerEntity]?.debugGizmoHotAxis
+    }
+
+    var debugGizmoActiveAxis: RenderGizmoAxis? {
+        world.renderables[ownerEntity]?.debugGizmoActiveAxis
+    }
+
+    var debugGizmoDragModeName: String { gizmoDragMode.rawValue }
+
+    var debugGizmoSnapStepDeg: Float { gizmoSnapStepDeg }
+
+    func debugGizmoAnglesDeg() -> (rawDeg: Float, snappedDeg: Float, appliedDeg: Float)? {
+        guard let st = gizmoDragState else { return nil }
+        let twoPi = Float.pi * 2
+        @inline(__always) func wrapDelta(_ d: Float) -> Float {
+            var x = d
+            while x > Float.pi { x -= twoPi }
+            while x < -Float.pi { x += twoPi }
+            return x
+        }
+
+        let snapStep = max(1e-6, gizmoSnapStepDeg * (.pi / 180))
+        let rawRad: Float = {
+            switch gizmoDragMode {
+            case .delta:
+                return st.accumAngleRad
+            case .absolute:
+                return wrapDelta(st.prevAngleRad - st.startAngleRad)
+            }
+        }()
+        let snappedRad = round(rawRad / snapStep) * snapStep
+        let appliedRad = st.appliedSnapAngleRad
+
+        let radToDeg = 180 / Float.pi
+        return (rawRad * radToDeg, snappedRad * radToDeg, appliedRad * radToDeg)
+    }
+
     func acceptsPick(mesh: RenderMeshResource) -> Bool {
         guard let r = world.renderables[ownerEntity] else { return false }
         return r.mesh == mesh

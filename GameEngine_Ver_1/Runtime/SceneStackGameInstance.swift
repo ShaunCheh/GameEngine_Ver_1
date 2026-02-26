@@ -309,6 +309,17 @@ final class SceneStackGameInstance: GameInstance {
                 lines.append("click: (none)")
             }
 
+            // Gizmo debug overlay (hot/active axis + raw/snap angles) for validating delta/absolute + Shift snapping.
+            let shiftDown = rawInput.pressedKeys.contains(56) || rawInput.pressedKeys.contains(60) // L/R Shift
+            let hotAxis = viewer.debugGizmoHotAxis?.rawValue ?? "nil"
+            let activeAxis = viewer.debugGizmoActiveAxis?.rawValue ?? "nil"
+            lines.append("gizmo: hot=\(hotAxis) active=\(activeAxis)")
+            if let a = viewer.debugGizmoAnglesDeg() {
+                @inline(__always) func f2(_ v: Float) -> String { String(format: "%.2f", v) }
+                let stepStr = String(format: "%.1f", viewer.debugGizmoSnapStepDeg)
+                lines.append("gizmoAngle(\(viewer.debugGizmoDragModeName)): raw=\(f2(a.rawDeg))° snap=\(f2(a.snappedDeg))° applied=\(f2(a.appliedDeg))° step=\(stepStr)° shift=\(shiftDown)")
+            }
+
             // Tooltip background.
             let lh = ctx.fontAtlas.lineHeightPx()
             var maxW: CGFloat = 0
