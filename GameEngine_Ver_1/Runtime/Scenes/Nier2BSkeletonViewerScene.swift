@@ -31,7 +31,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
         case cpu
     }
 
-    var debugPickBackend: DebugPickBackend = .gpu
+    var debugPickBackend: DebugPickBackend = .cpu
 
     private var orbitRig: OrbitCameraRig {
         get { world.cameras.orbitRigs[cameraEntity] ?? OrbitCameraRig(target: SIMD3<Float>(0, 0, 1.0), distance: 3.2) }
