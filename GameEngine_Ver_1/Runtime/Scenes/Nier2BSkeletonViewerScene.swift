@@ -1,0 +1,145 @@
+import CoreGraphics
+import Foundation
+import simd
+
+/// Full-screen viewer: render the Nier2B character mesh with skeleton debug lines.
+///
+/// Notes:
+/// - Uses an orbit camera (drag to rotate; pinch/wheel to zoom depending on platform input mapping).
+/// - Skeleton is drawn by `Renderer` as per-item debug lines (`debugDrawSkeleton`), using rest-pose joint matrices.
+final class Nier2BSkeletonViewerScene: GameScene {
+    let sceneId: String = "scene.viewer.nier2b.skeleton"
+    let sceneTitle: String = "角色骨架 / Character Skeleton"
+
+    var policy: SceneStackPolicy = .fullScreenViewerDefault()
+
+    // MARK: - World (ECS-lite)
+
+    private var world: World
+    private let cameraEntity: EntityId
+    private let ownerEntity: EntityId
+
+    private let orbitConfig = OrbitCameraControllerConfig()
+    private var lastConsumedInputSerial: UInt64 = 0
+
+    private var orbitRig: OrbitCameraRig {
+        get { world.cameras.orbitRigs[cameraEntity] ?? OrbitCameraRig(target: SIMD3<Float>(0, 0, 1.0), distance: 3.2) }
+        set { world.cameras.orbitRigs[cameraEntity] = newValue }
+    }
+
+    private var lens: PerspectiveLens {
+        get { world.cameras.lenses[cameraEntity] ?? PerspectiveLens() }
+        set { world.cameras.lenses[cameraEntity] = newValue }
+    }
+
+    // MARK: - GameScene
+
+    var wantsPointerLockedToCenter: Bool { false }
+
+    init() {
+        var w = World()
+
+        let cam = w.createEntity()
+        w.cameras.active = cam
+        w.cameras.modes[cam] = .orbit
+        w.cameras.pointerCaptureWantsLockedCenter[cam] = false
+        w.cameras.lenses[cam] = PerspectiveLens()
+        do {
+            var rig = OrbitCameraRig(target: SIMD3<Float>(0, 0, 1.0), distance: 3.2)
+            rig.rotate(yawRadians: 0, pitchRadians: -0.45)
+            w.cameras.orbitRigs[cam] = rig
+        }
+        w.cameras.orbitInput[cam] = OrbitCameraInputState()
+        w.cameras.flyCameras[cam] = FlyCamera()
+        w.cameras.thirdPersonRigs[cam] = ThirdPersonCameraRig()
+        w.cameras.headlights[cam] = HeadlightComponent.point()
+
+        let lightingEntity = w.createEntity()
+        w.lighting.ambients[lightingEntity] = AmbientComponent(intensity: 0.12)
+
+        let owner = w.createEntity()
+        w.transforms[owner] = Transform(position: SIMD3<Float>(0, 0, 0))
+        w.renderables[owner] = RenderableComponent(
+            mesh: .glb(name: "fbx-nier"),
+            shading: .litLambert,
+            skinningMode: .restPose,
+            debugDrawAxes: false,
+            debugDrawSkeleton: true
+        )
+
+        self.world = w
+        self.cameraEntity = cam
+        self.ownerEntity = owner
+    }
+
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect) {
+        // Important: InputSnapshot contains per-drain deltas; ensure we consume them once.
+        guard input.serial != lastConsumedInputSerial else { return }
+        lastConsumedInputSerial = input.serial
+
+        CameraControllerSystem.step(
+            world: &world,
+            input: input,
+            viewportRectPxTopLeft: viewportRectPxTopLeft,
+            orbitConfig: orbitConfig
+        )
+
+        WorldLightingSystem.step(world: &world)
+    }
+
+    func renderOutput(display: PresentationSystem.DisplayState, viewportLayout: ViewportSystem.ViewportLayout) -> SceneRenderOutput {
+        _ = display
+        _ = viewportLayout
+        return SceneRenderOutput(
+            mainCamera: RenderCamera(viewMatrix: orbitRig.viewMatrix, lens: lens),
+            mainLighting: world.lighting.renderRig,
+            mainItems: RenderGatherSystem.gatherRenderItems(from: world),
+            mainDebugLineBatches: [],
+            extraPasses: []
+        )
+    }
+
+    func debugMenuSections() -> [DebugMenuSection] {
+        [
+            DebugMenuSection(
+                id: "viewer.nier2b.skeleton",
+                title: "角色骨架 / Character Skeleton",
+                order: 10,
+                nodes: { [weak self] in
+                    guard let self else { return [] }
+                    return [
+                        .toggleBool(
+                            id: "viewer.nier2b.skeleton.drawSkeleton",
+                            title: "显示骨架 / Show Skeleton",
+                            get: { [weak self] in
+                                guard let self else { return true }
+                                return self.world.renderables[self.ownerEntity]?.debugDrawSkeleton ?? true
+                            },
+                            set: { [weak self] newValue in
+                                guard let self else { return }
+                                guard var r = self.world.renderables[self.ownerEntity] else { return }
+                                r.debugDrawSkeleton = newValue
+                                self.world.renderables[self.ownerEntity] = r
+                            }
+                        ),
+                        .toggleBool(
+                            id: "viewer.nier2b.skeleton.drawAxes",
+                            title: "显示坐标轴 / Show Axes",
+                            get: { [weak self] in
+                                guard let self else { return false }
+                                return self.world.renderables[self.ownerEntity]?.debugDrawAxes ?? false
+                            },
+                            set: { [weak self] newValue in
+                                guard let self else { return }
+                                guard var r = self.world.renderables[self.ownerEntity] else { return }
+                                r.debugDrawAxes = newValue
+                                self.world.renderables[self.ownerEntity] = r
+                            }
+                        ),
+                    ]
+                }
+            )
+        ]
+    }
+}
+

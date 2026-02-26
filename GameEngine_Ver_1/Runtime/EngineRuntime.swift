@@ -35,6 +35,13 @@ final class EngineRuntime {
             }
         ),
         SceneSwitchEntry(
+            sceneId: "scene.viewer.nier2b.skeleton",
+            title: "角色骨架 / Character Skeleton",
+            makeScene: {
+                Nier2BSkeletonViewerScene()
+            }
+        ),
+        SceneSwitchEntry(
             sceneId: "scene.viewer.weapon",
             title: "武器展示 / Weapon Viewer (占位)",
             makeScene: {
