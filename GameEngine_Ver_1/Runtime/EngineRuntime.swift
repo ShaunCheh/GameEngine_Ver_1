@@ -137,9 +137,9 @@ final class EngineRuntime {
                 guard let self else { return }
                 self.renderer.requestPick(req)
             },
-            takeLatestPickResult: { [weak self] in
-                guard let self else { return nil }
-                return self.renderer.takeLatestPickResult()
+            takeLatestPickResults: { [weak self] in
+                guard let self else { return [] }
+                return self.renderer.takeLatestPickResults()
             }
         )
 

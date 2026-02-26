@@ -22,11 +22,11 @@ struct GameHostFrameContext {
 
     /// Request a GPU-based pick on the next render submission.
     ///
-    /// Note: result is delivered asynchronously and can be retrieved in a later frame via `takeLatestPickResult`.
+    /// Note: results are delivered asynchronously and can be retrieved in a later frame via `takeLatestPickResults`.
     let requestPick: (RenderPickRequest) -> Void
 
-    /// Retrieve and clear the latest completed pick result (if any).
-    let takeLatestPickResult: () -> RenderPickResult?
+    /// Retrieve and clear all completed pick results (if any).
+    let takeLatestPickResults: () -> [RenderPickResult]
 }
 
 /// The root object that represents a concrete game built on the engine.

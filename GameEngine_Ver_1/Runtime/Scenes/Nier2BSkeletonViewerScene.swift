@@ -22,6 +22,10 @@ final class Nier2BSkeletonViewerScene: GameScene {
     private let orbitConfig = OrbitCameraControllerConfig()
     private var lastConsumedInputSerial: UInt64 = 0
 
+    // MARK: - Debug pick HUD (macOS)
+    var debugPickHudEnabled: Bool = false
+    var debugHoverPickEnabled: Bool = false
+
     private var orbitRig: OrbitCameraRig {
         get { world.cameras.orbitRigs[cameraEntity] ?? OrbitCameraRig(target: SIMD3<Float>(0, 0, 1.0), distance: 3.2) }
         set { world.cameras.orbitRigs[cameraEntity] = newValue }
@@ -112,6 +116,18 @@ final class Nier2BSkeletonViewerScene: GameScene {
                 nodes: { [weak self] in
                     guard let self else { return [] }
                     return [
+                        .toggleBool(
+                            id: "viewer.nier2b.skeleton.pickHud",
+                            title: "Pick HUD（指针标注）",
+                            get: { [weak self] in self?.debugPickHudEnabled ?? false },
+                            set: { [weak self] v in self?.debugPickHudEnabled = v }
+                        ),
+                        .toggleBool(
+                            id: "viewer.nier2b.skeleton.hoverPick",
+                            title: "Hover Pick（悬停取样）",
+                            get: { [weak self] in self?.debugHoverPickEnabled ?? false },
+                            set: { [weak self] v in self?.debugHoverPickEnabled = v }
+                        ),
                         .toggleBool(
                             id: "viewer.nier2b.skeleton.drawSkeleton",
                             title: "显示骨架 / Show Skeleton",

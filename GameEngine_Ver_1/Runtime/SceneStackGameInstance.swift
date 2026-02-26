@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import simd
 
 /// Default GameInstance implementation based on SceneStack.
 ///
@@ -20,6 +21,12 @@ final class SceneStackGameInstance: GameInstance {
 #if os(macOS)
     private var prevPressedKeys: Set<InputSystem.KeyCode> = []
     private var prevPressedMouseButtons: Set<InputSystem.MouseButton> = []
+
+    // Debug pick HUD state (macOS).
+    private var pickHudLastHover: RenderPickResult? = nil
+    private var pickHudLastClick: RenderPickResult? = nil
+    private var pickHudLastHoverRequestPos: CGPoint? = nil
+    private var pickHudFrameCounter: UInt64 = 0
 #endif
 
     init(
@@ -41,21 +48,36 @@ final class SceneStackGameInstance: GameInstance {
         let mainViewportRectPx: CGRect = layout.viewports.first?.rectPxTopLeft ?? .zero
 
         // Consume completed pick results (async from the renderer).
-        if let pick = ctx.takeLatestPickResult() {
+        let picks = ctx.takeLatestPickResults()
+        if !picks.isEmpty {
+            for pick in picks {
 #if DEBUG
-            print("[Pick] consume result mesh=\(pick.mesh) joint=\(pick.jointIndex) topNonMenu=\(sceneStack.topNonMenu.sceneId)")
+                print("[Pick] consume result kind=\(pick.kind) serial=\(pick.debugSerial) mesh=\(pick.mesh) joint=\(pick.jointIndex) topNonMenu=\(sceneStack.topNonMenu.sceneId)")
 #endif
-            // Only apply picks to the current top gameplay scene (not the menu overlay).
-            if let viewer = sceneStack.topNonMenu as? Nier2BSkeletonViewerScene {
-                if viewer.acceptsPick(mesh: pick.mesh) {
-                    viewer.setSelectedSkeletonBone(pick.jointIndex)
+                // Only apply picks to the current top gameplay scene (not the menu overlay).
+                if let viewer = sceneStack.topNonMenu as? Nier2BSkeletonViewerScene, viewer.acceptsPick(mesh: pick.mesh) {
+                    switch pick.kind {
+                    case .click:
+#if os(macOS)
+                        pickHudLastClick = pick
+#endif
+                        viewer.setSelectedSkeletonBone(pick.jointIndex)
+                    case .hover:
+#if os(macOS)
+                        pickHudLastHover = pick
+#endif
+                    }
                 } else {
 #if DEBUG
-                    print("[Pick] drop result: viewer.acceptsPick=false mesh=\(pick.mesh)")
+                    print("[Pick] drop result: topNonMenu not viewer or mesh mismatch (mesh=\(pick.mesh))")
 #endif
                 }
             }
         }
+
+#if os(macOS)
+        pickHudFrameCounter &+= 1
+#endif
 
 #if os(macOS)
         // Track mouse button edges (for click-release triggers).
@@ -141,8 +163,26 @@ final class SceneStackGameInstance: GameInstance {
 #endif
                 // Clear selection immediately; if a hit happens, it will be applied when the pick result arrives.
                 viewer.setSelectedSkeletonBone(nil)
-                ctx.requestPick(RenderPickRequest(positionPxTopLeft: p))
+                ctx.requestPick(RenderPickRequest(positionPxTopLeft: p, debugSerial: rawInput.serial, kind: .click))
             }
+
+#if os(macOS)
+            // Hover pick probe (for debugging cursor->bone mapping).
+            if viewer.debugHoverPickEnabled, rawInput.hasPointerPositionPx {
+                let p = rawInput.pointerPositionPx
+                let movedEnough: Bool = {
+                    guard let prev = pickHudLastHoverRequestPos else { return true }
+                    let dx = p.x - prev.x
+                    let dy = p.y - prev.y
+                    return (dx * dx + dy * dy) >= 1.0
+                }()
+                let rateOk = (pickHudFrameCounter % 3) == 0 // ~20Hz at 60fps
+                if movedEnough || rateOk {
+                    pickHudLastHoverRequestPos = p
+                    ctx.requestPick(RenderPickRequest(positionPxTopLeft: p, debugSerial: rawInput.serial, kind: .hover))
+                }
+            }
+#endif
         }
 
         // Top-left menu button (HUD). Only shown when the menu is NOT visible.
@@ -195,6 +235,76 @@ final class SceneStackGameInstance: GameInstance {
         if let vc = virtualControlsOut, !vc.drawList.isEmpty {
             mergedDrawList.append(vc.drawList)
         }
+
+#if os(macOS)
+        // Debug Pick HUD: draw cursor crosshair + picked bone info next to the pointer.
+        if let viewer = sceneStack.topNonMenu as? Nier2BSkeletonViewerScene,
+           viewer.debugPickHudEnabled,
+           rawInput.hasPointerPositionPx
+        {
+            let p = rawInput.pointerPositionPx
+
+            @inline(__always)
+            func decodeJoint(packed: UInt32, alpha: UInt8) -> Int? {
+                if alpha == 0 { return nil }
+                return Int(packed & 0xFFF)
+            }
+
+            let s = max(1.0, display.scale)
+            let crossHalf: CGFloat = 7 * s
+            let thick: CGFloat = max(1, 2 * s)
+            let pad: CGFloat = 6 * s
+            let tipOffset: CGFloat = 14 * s
+
+            var b = RenderUIBuilder(fontAtlas: ctx.fontAtlas)
+
+            // Crosshair at cursor.
+            b.addFilledRect(CGRect(x: p.x - crossHalf, y: p.y - thick * 0.5, width: crossHalf * 2, height: thick),
+                            color: SIMD4<Float>(1, 1, 0, 0.92))
+            b.addFilledRect(CGRect(x: p.x - thick * 0.5, y: p.y - crossHalf, width: thick, height: crossHalf * 2),
+                            color: SIMD4<Float>(1, 1, 0, 0.92))
+
+            let hover = pickHudLastHover
+            let click = pickHudLastClick
+
+            let hoverTop = hover.flatMap { decodeJoint(packed: $0.packedTopLeft, alpha: $0.alphaTopLeft) }
+            let hoverMetal = hover.flatMap { decodeJoint(packed: $0.packedMetalFlipped, alpha: $0.alphaMetalFlipped) }
+            let clickTop = click.flatMap { decodeJoint(packed: $0.packedTopLeft, alpha: $0.alphaTopLeft) }
+            let clickMetal = click.flatMap { decodeJoint(packed: $0.packedMetalFlipped, alpha: $0.alphaMetalFlipped) }
+
+            var lines: [String] = []
+            lines.append("pos=(\(Int(p.x)),\(Int(p.y))) serial=\(rawInput.serial)")
+            if let h = hover {
+                lines.append("hover: chosen=\(h.jointIndex) top=\(hoverTop.map(String.init) ?? "nil") metal=\(hoverMetal.map(String.init) ?? "nil") a(top=\(h.alphaTopLeft) metal=\(h.alphaMetalFlipped)) packed(top=\(h.packedTopLeft) metal=\(h.packedMetalFlipped))")
+            } else {
+                lines.append("hover: (none)")
+            }
+            if let c = click {
+                lines.append("click: chosen=\(c.jointIndex) top=\(clickTop.map(String.init) ?? "nil") metal=\(clickMetal.map(String.init) ?? "nil") a(top=\(c.alphaTopLeft) metal=\(c.alphaMetalFlipped)) serial=\(c.debugSerial)")
+            } else {
+                lines.append("click: (none)")
+            }
+
+            // Tooltip background.
+            let lh = ctx.fontAtlas.lineHeightPx()
+            var maxW: CGFloat = 0
+            for t in lines {
+                maxW = max(maxW, ctx.fontAtlas.measure(text: t).width)
+            }
+            let tipW = maxW + pad * 2
+            let tipH = CGFloat(lines.count) * lh + pad * 2
+            let tipRect = CGRect(x: p.x + tipOffset, y: p.y + tipOffset, width: tipW, height: tipH)
+            b.addFilledRect(tipRect, color: SIMD4<Float>(0, 0, 0, 0.65))
+            b.addStrokeRect(tipRect, color: SIMD4<Float>(1, 1, 1, 0.35), thickness: 1)
+            for (i, t) in lines.enumerated() {
+                let y = tipRect.minY + pad + CGFloat(i) * lh
+                b.addText(t, topLeftPx: CGPoint(x: tipRect.minX + pad, y: y), color: SIMD4<Float>(1, 1, 1, 0.95))
+            }
+
+            let hud = b.finishDrawList()
+            if !hud.isEmpty { mergedDrawList.append(hud) }
+        }
+#endif
 
         let uiFrame: RenderUIFrame? = {
             guard !mergedDrawList.isEmpty else { return nil }

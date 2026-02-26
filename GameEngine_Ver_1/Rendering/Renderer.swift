@@ -102,13 +102,43 @@ struct RenderItem {
 
 /// A request to pick a renderer entity at a given window pixel position (top-left origin).
 struct RenderPickRequest: Equatable {
+    enum Kind: Equatable {
+        case click
+        case hover
+    }
     var positionPxTopLeft: CGPoint
+    /// Debug-only correlation id (typically `RawInputSnapshot.serial`).
+    /// Used to diagnose async pick ordering / overwrite issues.
+    var debugSerial: UInt64
+    var kind: Kind
 }
 
 /// Result of a completed pick request.
 struct RenderPickResult: Equatable {
+    enum Kind: Equatable {
+        case click
+        case hover
+    }
     var mesh: RenderMeshResource
     var jointIndex: Int
+    /// Correlates back to the originating request.
+    var debugSerial: UInt64
+    var kind: Kind
+
+    // Debug: raw packed RGB (24-bit) and alpha values for center pixel.
+    // - `TopLeft`: read at yTop (no flip) which matches window top-left pixel coords.
+    // - `MetalFlipped`: read at yMetal (H-1-yTop), for debugging only.
+    // - `Chosen`: currently uses TopLeft convention.
+    //
+    // Miss/hit is encoded via ALPHA:
+    // - miss: cleared to (0,0,0,0) => alpha=0
+    // - hit: `fragment_main` outputs alpha=1 => alpha=255
+    var packedTopLeft: UInt32
+    var packedMetalFlipped: UInt32
+    var packedChosen: UInt32
+    var alphaTopLeft: UInt8
+    var alphaMetalFlipped: UInt8
+    var alphaChosen: UInt8
 }
 
 final class Renderer {
@@ -204,9 +234,11 @@ final class Renderer {
     private var pickTexWidth: Int = 0
     private var pickTexHeight: Int = 0
     private var pickReadbackBuffer: MTLBuffer? = nil
-    private var pendingPickRequest: RenderPickRequest? = nil
+    // Pending pick requests. We process at most 1 request per frame to limit GPU/CPU overhead.
+    // Hover requests are coalesced (latest wins). Click requests are kept (latest click wins).
+    private var pendingPickRequests: [RenderPickRequest] = []
     private let pickResultLock = NSLock()
-    private var latestPickResult: RenderPickResult? = nil
+    private var latestPickResults: [RenderPickResult] = []
 
 #if DEBUG
     private var pickDebugLogRemaining: Int = 40
@@ -418,21 +450,33 @@ final class Renderer {
     // MARK: - GPU picking API
 
     func requestPick(_ req: RenderPickRequest) {
-        pendingPickRequest = req
+        switch req.kind {
+        case .hover:
+            if let i = pendingPickRequests.lastIndex(where: { $0.kind == .hover }) {
+                pendingPickRequests[i] = req
+            } else {
+                pendingPickRequests.append(req)
+            }
+        case .click:
+            // Keep only the latest click to avoid applying stale clicks.
+            pendingPickRequests.removeAll(where: { $0.kind == .click })
+            pendingPickRequests.append(req)
+        }
 #if DEBUG
         if pickDebugLogRemaining > 0 {
             pickDebugLogRemaining -= 1
-            print("[Pick] renderer.requestPick posPxTopLeft=\(req.positionPxTopLeft)")
+            print("[Pick] renderer.requestPick kind=\(req.kind) posPxTopLeft=\(req.positionPxTopLeft) serial=\(req.debugSerial) pending=\(pendingPickRequests.count)")
         }
 #endif
     }
 
-    func takeLatestPickResult() -> RenderPickResult? {
+    func takeLatestPickResults() -> [RenderPickResult] {
         pickResultLock.lock()
         defer { pickResultLock.unlock() }
-        let r = latestPickResult
-        latestPickResult = nil
-        return r
+        if latestPickResults.isEmpty { return [] }
+        let out = latestPickResults
+        latestPickResults.removeAll(keepingCapacity: true)
+        return out
     }
 
     private func getOrCreateOverlayDepthTexture1x(width: Int, height: Int, pixelFormat: MTLPixelFormat) -> MTLTexture? {
@@ -888,9 +932,14 @@ final class Renderer {
         }
 #endif
 
-        // GPU picking (async): render skeleton IDs into an offscreen buffer and read back 1 pixel.
-        if let pickReq = pendingPickRequest {
-            pendingPickRequest = nil
+        // GPU picking (async): render skeleton IDs into an offscreen buffer and read back a neighborhood.
+        // Process at most one request per frame.
+        if !pendingPickRequests.isEmpty {
+            // Prioritize click over hover.
+            let pickIndex: Int = pendingPickRequests.lastIndex(where: { $0.kind == .click })
+                ?? pendingPickRequests.lastIndex(where: { $0.kind == .hover })
+                ?? 0
+            let pickReq = pendingPickRequests.remove(at: pickIndex)
 
             let W = Int(rtW)
             let H = Int(rtH)
@@ -988,7 +1037,16 @@ final class Renderer {
                                 func idColor(itemIndex: Int, jointIndex: Int) -> SIMD3<Float> {
                                     let ii = UInt32(itemIndex) & 0xFFF
                                     let ji = UInt32(jointIndex) & 0xFFF
-                                    let packed = UInt32(1) + (ii << 12) | ji
+                                    // ID encoding (24-bit in RGB):
+                                    // - 12 bits: itemPickIndex
+                                    // - 12 bits: jointIndex
+                                    //
+                                    // Miss/hit is encoded via ALPHA:
+                                    // - miss: render target is cleared to (0,0,0,0)
+                                    // - hit: `fragment_main` always outputs alpha=1
+                                    //
+                                    // Therefore, packed=0 is a valid hit (item=0,joint=0) and MUST be supported.
+                                    let packed = (ii << 12) | ji
                                     @inline(__always)
                                     func u8(_ v: UInt32) -> Float {
                                         // Bias by half LSB to make the RGBA8 quantization round to the intended byte.
@@ -1026,12 +1084,16 @@ final class Renderer {
 #if DEBUG
                             if pickDebugLogRemaining > 0 {
                                 pickDebugLogRemaining -= 1
-                                print("[Pick] pass done W=\(W) H=\(H) x=\(x) yTop=\(yTop) yMetal=\(yMetal) pickableItems=\(pickableItemCount)")
+                                print("[Pick] pass done serial=\(pickReq.debugSerial) W=\(W) H=\(H) x=\(x) yTop=\(yTop) yMetal=\(yMetal) pickableItems=\(pickableItemCount)")
                             }
 #endif
 
                             if pickReadbackBuffer == nil {
-                                pickReadbackBuffer = device.makeBuffer(length: 256, options: [.storageModeShared])
+                                // Need enough space for 2 blocks:
+                                // - Block A: 3x3 RGBA8 at yMetal
+                                // - Block B: 3x3 RGBA8 at yTop
+                                // Each row uses bytesPerRow=256 due to Metal's alignment requirement.
+                                pickReadbackBuffer = device.makeBuffer(length: 4096, options: [.storageModeShared])
                                 pickReadbackBuffer?.label = "Pick.Readback"
                             }
 
@@ -1040,32 +1102,47 @@ final class Renderer {
                                 blit.label = "PickBlit"
                                 // Readback strategy:
                                 // - We don't assume whether texture-space Y is top-left or bottom-left.
-                                // - Copy 2 candidate pixels into the buffer:
-                                //   - offset 0: yMetal (flipped)
-                                //   - offset 16: yTop (unflipped)
+                                // - Copy 2 candidate 3x3 neighborhoods into the buffer:
+                                //   - Block A: around (x, yMetal) (flipped)
+                                //   - Block B: around (x, yTop) (unflipped)
+                                //
+                                // Motivation: diagnose A/B bone ambiguity near boundaries.
+                                let bytesPerRow = 256
+                                let blockRows = 3
+                                let blockBytes = bytesPerRow * blockRows
                                 let offA = 0
-                                let offB = 16
+                                let offB = 1024 // keep some padding; must be >= blockBytes
+
+                                @inline(__always)
+                                func clampI(_ v: Int, _ lo: Int, _ hi: Int) -> Int { max(lo, min(hi, v)) }
+
+                                let x0 = clampI(x - 1, 0, W - 1)
+                                let yMetal0 = clampI(yMetal - 1, 0, H - 1)
+                                let w3 = min(3, W - x0)
+                                let h3Metal = min(3, H - yMetal0)
 
                                 blit.copy(from: targets.idTex,
                                           sourceSlice: 0,
                                           sourceLevel: 0,
-                                          sourceOrigin: MTLOrigin(x: x, y: yMetal, z: 0),
-                                          sourceSize: MTLSize(width: 1, height: 1, depth: 1),
+                                          sourceOrigin: MTLOrigin(x: x0, y: yMetal0, z: 0),
+                                          sourceSize: MTLSize(width: w3, height: h3Metal, depth: 1),
                                           to: buf,
                                           destinationOffset: offA,
-                                          destinationBytesPerRow: 256,
-                                          destinationBytesPerImage: 256)
+                                          destinationBytesPerRow: bytesPerRow,
+                                          destinationBytesPerImage: blockBytes)
 
                                 if yTop >= 0, yTop < H {
+                                    let yTop0 = clampI(yTop - 1, 0, H - 1)
+                                    let h3Top = min(3, H - yTop0)
                                     blit.copy(from: targets.idTex,
                                               sourceSlice: 0,
                                               sourceLevel: 0,
-                                              sourceOrigin: MTLOrigin(x: x, y: yTop, z: 0),
-                                              sourceSize: MTLSize(width: 1, height: 1, depth: 1),
+                                              sourceOrigin: MTLOrigin(x: x0, y: yTop0, z: 0),
+                                              sourceSize: MTLSize(width: w3, height: h3Top, depth: 1),
                                               to: buf,
                                               destinationOffset: offB,
-                                              destinationBytesPerRow: 256,
-                                              destinationBytesPerImage: 256)
+                                              destinationBytesPerRow: bytesPerRow,
+                                              destinationBytesPerImage: blockBytes)
                                 }
                                 blit.endEncoding()
 
@@ -1078,20 +1155,37 @@ final class Renderer {
 
                                 cmd.addCompletedHandler { [weak self] _ in
                                     guard let self else { return }
-                                    let base = buf.contents().bindMemory(to: UInt8.self, capacity: 64)
+                                    let base = buf.contents().bindMemory(to: UInt8.self, capacity: 4096)
 
                                     @inline(__always)
-                                    func readPacked(at offset: Int) -> UInt32 {
-                                        let p = base.advanced(by: offset)
+                                    func readPackedAndAlpha(blockOffset: Int, row: Int, col: Int) -> (packed24: UInt32, a: UInt8) {
+                                        let p = base.advanced(by: blockOffset + row * bytesPerRow + col * 4)
                                         let r0 = UInt32(p[0])
                                         let g0 = UInt32(p[1])
                                         let b0 = UInt32(p[2])
-                                        return r0 | (g0 << 8) | (b0 << 16)
+                                        let a0 = p[3]
+                                        return (r0 | (g0 << 8) | (b0 << 16), a0)
                                     }
 
-                                    let packedA = readPacked(at: offA) // yMetal (flipped)
-                                    let packedB = readPacked(at: offB) // yTop (unflipped)
-                                    let packed: UInt32 = (packedA != 0) ? packedA : packedB
+                                    // Center pixel in each 3x3 block is (row=1,col=1) in buffer space.
+                                    // Note: near edges where w3/h3<3, center may not exist; treat as 0.
+                                    let pa = (w3 >= 2 && h3Metal >= 2)
+                                        ? readPackedAndAlpha(blockOffset: offA, row: 1, col: 1)
+                                        : (packed24: 0, a: 0) // yMetal (flipped)
+                                    let pb = (w3 >= 2)
+                                        ? readPackedAndAlpha(blockOffset: offB, row: 1, col: 1)
+                                        : (packed24: 0, a: 0) // yTop (no flip)
+                                    let packedA = pa.packed24
+                                    let packedB = pb.packed24
+                                    let alphaA = pa.a
+                                    let alphaB = pb.a
+
+                                    // IMPORTANT:
+                                    // `MTLBlitCommandEncoder.copy(from:sourceOrigin:)` uses texture-space coordinates
+                                    // with origin at top-left for 2D textures. Therefore `yTop` is the correct Y convention
+                                    // for pointer/touch positions in top-left window pixel space.
+                                    let packed: UInt32 = packedB
+                                    let alphaChosen: UInt8 = alphaB
 
 #if DEBUG
                                     self.pickResultLock.lock()
@@ -1099,31 +1193,68 @@ final class Renderer {
                                     if shouldLogReadback { self.pickDebugLogRemaining -= 1 }
                                     self.pickResultLock.unlock()
                                     if shouldLogReadback {
-                                        print("[Pick] readback packedA(yMetal)=\(packedA) packedB(yTop)=\(packedB) chosen=\(packed)")
+                                        print("[Pick] readback3x3 serial=\(pickReq.debugSerial) center packedA(yMetal)=\(packedA) packedB(yTop)=\(packedB) chosen=\(packed)")
                                     }
 #endif
 
-                                    if packed == 0 {
+                                    if alphaChosen == 0 {
                                         return
                                     }
 
 #if DEBUG
-                                    self.pickResultLock.lock()
-                                    let shouldLogPacked = self.pickDebugLogRemaining > 0
-                                    if shouldLogPacked { self.pickDebugLogRemaining -= 1 }
-                                    self.pickResultLock.unlock()
-                                    if shouldLogPacked, packedA == 0, packedB != 0 {
-                                        print("[Pick] yConvention seems top-left (used yTop). packedA=0 packedB=\(packedB)")
+                                    // Neighborhood histogram: decode joints in 3x3 around the top-left convention.
+                                    // This is used to diagnose unstable selection near bone boundaries.
+                                    let useBlockOffset = offB
+                                    var jointCounts: [Int: Int] = [:]
+                                    var invalidItemCount: Int = 0
+                                    var nonZeroCount: Int = 0
+                                    for rr in 0..<3 {
+                                        for cc in 0..<3 {
+                                            let px = readPackedAndAlpha(blockOffset: useBlockOffset, row: rr, col: cc)
+                                            if px.a == 0 { continue }
+                                            let pk = px.packed24
+                                            nonZeroCount += 1
+                                            let ii = Int((pk >> 12) & 0xFFF)
+                                            let jj = Int(pk & 0xFFF)
+                                            if ii < 0 || ii >= pickMeshes.count {
+                                                invalidItemCount += 1
+                                                continue
+                                            }
+                                            jointCounts[jj, default: 0] += 1
+                                        }
+                                    }
+                                    // Print top-3 joints by count.
+                                    let top = jointCounts.sorted(by: { a, b in
+                                        if a.value != b.value { return a.value > b.value }
+                                        return a.key < b.key
+                                    }).prefix(3)
+                                    if pickDebugLogRemaining > 0 {
+                                        pickDebugLogRemaining -= 1
+                                        let topStr = top.map { "j\($0.key)=\($0.value)" }.joined(separator: " ")
+                                        print("[Pick] neigh3x3 serial=\(pickReq.debugSerial) nonZero=\(nonZeroCount) invalidItem=\(invalidItemCount) uniqueJoints=\(jointCounts.count) top={\(topStr)}")
                                     }
 #endif
-                                    let v = packed - 1
-                                    let itemIndex = Int((v >> 12) & 0xFFF)
-                                    let jointIndex = Int(v & 0xFFF)
+                                    let itemIndex = Int((packed >> 12) & 0xFFF)
+                                    let jointIndex = Int(packed & 0xFFF)
                                     if itemIndex < 0 || itemIndex >= pickMeshes.count { return }
 
-                                    let result = RenderPickResult(mesh: pickMeshes[itemIndex], jointIndex: jointIndex)
+                                    let result = RenderPickResult(
+                                        mesh: pickMeshes[itemIndex],
+                                        jointIndex: jointIndex,
+                                        debugSerial: pickReq.debugSerial,
+                                        kind: (pickReq.kind == .click) ? .click : .hover,
+                                        packedTopLeft: packedB,
+                                        packedMetalFlipped: packedA,
+                                        packedChosen: packed,
+                                        alphaTopLeft: alphaB,
+                                        alphaMetalFlipped: alphaA,
+                                        alphaChosen: alphaChosen
+                                    )
                                     self.pickResultLock.lock()
-                                    self.latestPickResult = result
+                                    self.latestPickResults.append(result)
+                                    if self.latestPickResults.count > 32 {
+                                        self.latestPickResults.removeFirst(self.latestPickResults.count - 32)
+                                    }
 #if DEBUG
                                     let shouldLog = self.pickDebugLogRemaining > 0
                                     if shouldLog { self.pickDebugLogRemaining -= 1 }
@@ -1131,7 +1262,7 @@ final class Renderer {
                                     self.pickResultLock.unlock()
 #if DEBUG
                                     if shouldLog {
-                                        print("[Pick] hit packed=\(packed) itemIndex=\(itemIndex) jointIndex=\(jointIndex) mesh=\(result.mesh)")
+                                        print("[Pick] hit serial=\(pickReq.debugSerial) packed=\(packed) itemIndex=\(itemIndex) jointIndex=\(jointIndex) mesh=\(result.mesh)")
                                     }
 #endif
                                 }
