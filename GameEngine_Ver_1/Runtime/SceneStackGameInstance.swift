@@ -42,10 +42,17 @@ final class SceneStackGameInstance: GameInstance {
 
         // Consume completed pick results (async from the renderer).
         if let pick = ctx.takeLatestPickResult() {
+#if DEBUG
+            print("[Pick] consume result mesh=\(pick.mesh) joint=\(pick.jointIndex) topNonMenu=\(sceneStack.topNonMenu.sceneId)")
+#endif
             // Only apply picks to the current top gameplay scene (not the menu overlay).
             if let viewer = sceneStack.topNonMenu as? Nier2BSkeletonViewerScene {
                 if viewer.acceptsPick(mesh: pick.mesh) {
                     viewer.setSelectedSkeletonBone(pick.jointIndex)
+                } else {
+#if DEBUG
+                    print("[Pick] drop result: viewer.acceptsPick=false mesh=\(pick.mesh)")
+#endif
                 }
             }
         }
@@ -129,6 +136,9 @@ final class SceneStackGameInstance: GameInstance {
 #endif
 
             if let p = endedTouchPos ?? mouseReleasePos {
+#if DEBUG
+                print("[Pick] request at px=\(p) serial=\(rawInput.serial) scene=\(viewer.sceneId)")
+#endif
                 // Clear selection immediately; if a hit happens, it will be applied when the pick result arrives.
                 viewer.setSelectedSkeletonBone(nil)
                 ctx.requestPick(RenderPickRequest(positionPxTopLeft: p))

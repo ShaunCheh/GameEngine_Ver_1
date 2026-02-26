@@ -193,6 +193,9 @@ extension Nier2BSkeletonViewerScene {
         guard var r = world.renderables[ownerEntity] else { return }
         r.debugSelectedSkeletonBone = jointIndex
         world.renderables[ownerEntity] = r
+#if DEBUG
+        print("[Pick] viewer setSelectedSkeletonBone=\(jointIndex.map(String.init) ?? "nil")")
+#endif
     }
 }
 

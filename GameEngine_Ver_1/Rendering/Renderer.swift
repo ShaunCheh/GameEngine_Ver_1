@@ -208,6 +208,11 @@ final class Renderer {
     private let pickResultLock = NSLock()
     private var latestPickResult: RenderPickResult? = nil
 
+#if DEBUG
+    private var pickDebugLogRemaining: Int = 40
+    private var gizmoDebugLogRemaining: Int = 40
+#endif
+
     private struct MeshGPU {
         let vertexBuffer: MTLBuffer
         let indexBuffer: MTLBuffer
@@ -414,6 +419,12 @@ final class Renderer {
 
     func requestPick(_ req: RenderPickRequest) {
         pendingPickRequest = req
+#if DEBUG
+        if pickDebugLogRemaining > 0 {
+            pickDebugLogRemaining -= 1
+            print("[Pick] renderer.requestPick posPxTopLeft=\(req.positionPxTopLeft)")
+        }
+#endif
     }
 
     func takeLatestPickResult() -> RenderPickResult? {
@@ -935,9 +946,11 @@ final class Renderer {
                             pickEnc.setRenderPipelineState(pipelinePickId)
                             pickEnc.setDepthStencilState(depthStatePick)
 
+                            var pickableItemCount: Int = 0
                             for item in items {
                                 guard item.debugDrawSkeleton, item.debugSkeletonPickable else { continue }
                                 guard let skel = getOrLoadSkeletonDebugData(item.mesh) else { continue }
+                                pickableItemCount += 1
 
                                 let itemPickIndex = pickMeshes.count
                                 pickMeshes.append(item.mesh)
@@ -979,6 +992,7 @@ final class Renderer {
                                     @inline(__always)
                                     func u8(_ v: UInt32) -> Float {
                                         // Bias by half LSB to make the RGBA8 quantization round to the intended byte.
+                                        if v == 0 { return 0.0 }
                                         return min(1.0, (Float(v) + 0.5) / 255.0)
                                     }
                                     let r = u8(packed & 0xFF)
@@ -1009,6 +1023,13 @@ final class Renderer {
 
                             pickEnc.endEncoding()
 
+#if DEBUG
+                            if pickDebugLogRemaining > 0 {
+                                pickDebugLogRemaining -= 1
+                                print("[Pick] pass done W=\(W) H=\(H) x=\(x) yTop=\(yTop) yMetal=\(yMetal) pickableItems=\(pickableItemCount)")
+                            }
+#endif
+
                             if pickReadbackBuffer == nil {
                                 pickReadbackBuffer = device.makeBuffer(length: 256, options: [.storageModeShared])
                                 pickReadbackBuffer?.label = "Pick.Readback"
@@ -1017,27 +1038,84 @@ final class Renderer {
                             if let buf = pickReadbackBuffer,
                                let blit = cmd.makeBlitCommandEncoder() {
                                 blit.label = "PickBlit"
+                                // Readback strategy:
+                                // - We don't assume whether texture-space Y is top-left or bottom-left.
+                                // - Copy 2 candidate pixels into the buffer:
+                                //   - offset 0: yMetal (flipped)
+                                //   - offset 16: yTop (unflipped)
+                                let offA = 0
+                                let offB = 16
+
                                 blit.copy(from: targets.idTex,
                                           sourceSlice: 0,
                                           sourceLevel: 0,
                                           sourceOrigin: MTLOrigin(x: x, y: yMetal, z: 0),
                                           sourceSize: MTLSize(width: 1, height: 1, depth: 1),
                                           to: buf,
-                                          destinationOffset: 0,
+                                          destinationOffset: offA,
                                           destinationBytesPerRow: 256,
                                           destinationBytesPerImage: 256)
+
+                                if yTop >= 0, yTop < H {
+                                    blit.copy(from: targets.idTex,
+                                              sourceSlice: 0,
+                                              sourceLevel: 0,
+                                              sourceOrigin: MTLOrigin(x: x, y: yTop, z: 0),
+                                              sourceSize: MTLSize(width: 1, height: 1, depth: 1),
+                                              to: buf,
+                                              destinationOffset: offB,
+                                              destinationBytesPerRow: 256,
+                                              destinationBytesPerImage: 256)
+                                }
                                 blit.endEncoding()
+
+#if DEBUG
+                                if pickDebugLogRemaining > 0 {
+                                    pickDebugLogRemaining -= 1
+                                    print("[Pick] blit scheduled offA(yMetal)=\(offA) offB(yTop)=\(offB)")
+                                }
+#endif
 
                                 cmd.addCompletedHandler { [weak self] _ in
                                     guard let self else { return }
-                                    let ptr = buf.contents().bindMemory(to: UInt8.self, capacity: 4)
-                                    let r0 = UInt32(ptr[0])
-                                    let g0 = UInt32(ptr[1])
-                                    let b0 = UInt32(ptr[2])
-                                    let packed = r0 | (g0 << 8) | (b0 << 16)
+                                    let base = buf.contents().bindMemory(to: UInt8.self, capacity: 64)
+
+                                    @inline(__always)
+                                    func readPacked(at offset: Int) -> UInt32 {
+                                        let p = base.advanced(by: offset)
+                                        let r0 = UInt32(p[0])
+                                        let g0 = UInt32(p[1])
+                                        let b0 = UInt32(p[2])
+                                        return r0 | (g0 << 8) | (b0 << 16)
+                                    }
+
+                                    let packedA = readPacked(at: offA) // yMetal (flipped)
+                                    let packedB = readPacked(at: offB) // yTop (unflipped)
+                                    let packed: UInt32 = (packedA != 0) ? packedA : packedB
+
+#if DEBUG
+                                    self.pickResultLock.lock()
+                                    let shouldLogReadback = self.pickDebugLogRemaining > 0
+                                    if shouldLogReadback { self.pickDebugLogRemaining -= 1 }
+                                    self.pickResultLock.unlock()
+                                    if shouldLogReadback {
+                                        print("[Pick] readback packedA(yMetal)=\(packedA) packedB(yTop)=\(packedB) chosen=\(packed)")
+                                    }
+#endif
+
                                     if packed == 0 {
                                         return
                                     }
+
+#if DEBUG
+                                    self.pickResultLock.lock()
+                                    let shouldLogPacked = self.pickDebugLogRemaining > 0
+                                    if shouldLogPacked { self.pickDebugLogRemaining -= 1 }
+                                    self.pickResultLock.unlock()
+                                    if shouldLogPacked, packedA == 0, packedB != 0 {
+                                        print("[Pick] yConvention seems top-left (used yTop). packedA=0 packedB=\(packedB)")
+                                    }
+#endif
                                     let v = packed - 1
                                     let itemIndex = Int((v >> 12) & 0xFFF)
                                     let jointIndex = Int(v & 0xFFF)
@@ -1046,8 +1124,24 @@ final class Renderer {
                                     let result = RenderPickResult(mesh: pickMeshes[itemIndex], jointIndex: jointIndex)
                                     self.pickResultLock.lock()
                                     self.latestPickResult = result
+#if DEBUG
+                                    let shouldLog = self.pickDebugLogRemaining > 0
+                                    if shouldLog { self.pickDebugLogRemaining -= 1 }
+#endif
                                     self.pickResultLock.unlock()
+#if DEBUG
+                                    if shouldLog {
+                                        print("[Pick] hit packed=\(packed) itemIndex=\(itemIndex) jointIndex=\(jointIndex) mesh=\(result.mesh)")
+                                    }
+#endif
                                 }
+                            } else {
+#if DEBUG
+                                if pickDebugLogRemaining > 0 {
+                                    pickDebugLogRemaining -= 1
+                                    print("[Pick] blit encoder unavailable (buf=\(pickReadbackBuffer != nil))")
+                                }
+#endif
                             }
                         }
                     }
@@ -1414,6 +1508,12 @@ final class Renderer {
                             jointMatricesModel: skinMats,
                             jointIndex: selected
                         )
+#if DEBUG
+                        if gizmoDebugLogRemaining > 0 {
+                            gizmoDebugLogRemaining -= 1
+                            print("[Gizmo] mainpass enter mesh=\(item.mesh) selectedJoint=\(selected) verts=\(gizmoVerts.count)")
+                        }
+#endif
                         if !gizmoVerts.isEmpty {
                             enc.setRenderPipelineState(pipelineUnlit)
                             enc.setDepthStencilState(depthStateOverlayLines)
@@ -1679,6 +1779,12 @@ final class Renderer {
                             jointMatricesModel: skinMats,
                             jointIndex: selected
                         )
+#if DEBUG
+                        if gizmoDebugLogRemaining > 0 {
+                            gizmoDebugLogRemaining -= 1
+                            print("[Gizmo] overlaypass enter mesh=\(item.mesh) selectedJoint=\(selected) verts=\(gizmoVerts.count)")
+                        }
+#endif
                         if gizmoVerts.isEmpty { continue }
 
                         var uniformsGizmo = Uniforms(mvp: mvp)
