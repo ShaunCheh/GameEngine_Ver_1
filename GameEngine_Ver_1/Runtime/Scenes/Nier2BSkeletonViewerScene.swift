@@ -47,6 +47,11 @@ final class Nier2BSkeletonViewerScene: GameScene {
     private var gizmoTargetJoint: GizmoTargetJoint = .parent
     private var gizmoSnapStepDeg: Float = 15.0
 
+#if DEBUG
+    // Drag diagnostics: dump a limited number of frames while dragging to investigate jitter.
+    private var debugGizmoDragLogRemaining: Int = 0
+#endif
+
     private var orbitRig: OrbitCameraRig {
         get { world.cameras.orbitRigs[cameraEntity] ?? OrbitCameraRig(target: SIMD3<Float>(0, 0, 1.0), distance: 3.2) }
         set { world.cameras.orbitRigs[cameraEntity] = newValue }
@@ -79,9 +84,23 @@ final class Nier2BSkeletonViewerScene: GameScene {
         case z
     }
 
+    private struct GizmoFrame {
+        var center: SIMD3<Float>
+        var x: SIMD3<Float>
+        var y: SIMD3<Float>
+        var z: SIMD3<Float>
+        var radius: Float
+    }
+
     private struct GizmoDragState {
         var jointIndex: Int
         var axis: GizmoAxis
+        /// Locked gizmo frame captured at drag start.
+        ///
+        /// Important: During dragging we must NOT recompute the frame from the current joint global,
+        /// otherwise the frame rotates along with the joint and forms a feedback loop that can cause
+        /// visible jitter (bone toggling between poses).
+        var frame: GizmoFrame
         var startAngleRad: Float
         var prevAngleRad: Float
         var accumAngleRad: Float
@@ -172,7 +191,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
             } else if leftIsDown, hasPointer {
                 if let angle = gizmoAngleAtPointerPx(pointerPx,
                                                      viewportRectPxTopLeft: viewportRectPxTopLeft,
-                                                     jointIndex: st.jointIndex,
+                                                     frame: st.frame,
                                                      axis: st.axis) {
                     let twoPi = Float.pi * 2
                     @inline(__always) func wrapDelta(_ d: Float) -> Float {
@@ -182,11 +201,18 @@ final class Nier2BSkeletonViewerScene: GameScene {
                         return x
                     }
 
+                    let prevAngleBefore = st.prevAngleRad
+                    let accumBefore = st.accumAngleRad
                     let delta = wrapDelta(angle - st.prevAngleRad)
                     st.prevAngleRad = angle
                     st.accumAngleRad += delta
 
                     let snapStep = max(1e-6, gizmoSnapStepDeg * (.pi / 180))
+
+                    // NOTE: In absolute mode, `wrapDelta(angle - startAngleRad)` can flip sign near ±π,
+                    // causing visible jitter. We log both the wrapped abs delta and the continuous accum delta.
+                    let absDeltaWrapped = wrapDelta(angle - st.startAngleRad)
+                    let absDeltaContinuous = st.accumAngleRad
 
                     let targetAngle: Float = {
                         switch gizmoDragMode {
@@ -196,11 +222,10 @@ final class Nier2BSkeletonViewerScene: GameScene {
                             }
                             return st.accumAngleRad
                         case .absolute:
-                            let absDelta = wrapDelta(angle - st.startAngleRad)
                             if shiftDown {
-                                return round(absDelta / snapStep) * snapStep
+                                return round(absDeltaWrapped / snapStep) * snapStep
                             }
-                            return absDelta
+                            return absDeltaWrapped
                         }
                     }()
 
@@ -218,6 +243,34 @@ final class Nier2BSkeletonViewerScene: GameScene {
                         }
                     }
 
+#if DEBUG
+                    if debugGizmoDragLogRemaining > 0 {
+                        debugGizmoDragLogRemaining -= 1
+                        let selChild = world.renderables[ownerEntity]?.debugSelectedSkeletonBone
+                        let gJoint = world.renderables[ownerEntity]?.debugSkeletonGizmoJointIndex
+                        let paletteCount = world.ragdolls.jointMatricesModel[ownerEntity]?.count ?? 0
+                        func f3(_ x: Float) -> String { String(format: "%.3f", x) }
+                        func deg(_ r: Float) -> String { String(format: "%.2f", r * 180 / .pi) }
+                        print(
+                            "[GizmoDrag]"
+                                + " mode=\(gizmoDragMode.rawValue)"
+                                + " targetJoint=\(gizmoTargetJoint.rawValue)"
+                                + " selChild=\(selChild.map(String.init) ?? "nil")"
+                                + " gizmoJoint=\(gJoint.map(String.init) ?? "nil")"
+                                + " dragJoint=\(st.jointIndex)"
+                                + " axis=\(st.axis)"
+                                + " shift=\(shiftDown)"
+                                + " angleRad=\(f3(angle))(\(deg(angle))°)"
+                                + " prevRad=\(f3(prevAngleBefore))"
+                                + " deltaRad=\(f3(delta))"
+                                + " accumBefore=\(f3(accumBefore)) accumNow=\(f3(st.accumAngleRad))"
+                                + " absWrapped=\(f3(absDeltaWrapped)) absCont=\(f3(absDeltaContinuous))"
+                                + " target=\(f3(targetAngle)) applied=\(f3(st.appliedSnapAngleRad))"
+                                + " paletteCount=\(paletteCount)"
+                        )
+                    }
+#endif
+
                     gizmoDragState = st
                     // Keep renderer highlight in sync.
                     writeGizmoAxisHighlight(hot: nil, active: st.axis)
@@ -227,18 +280,21 @@ final class Nier2BSkeletonViewerScene: GameScene {
             // Press edge: try to start gizmo drag if a joint is selected.
             if leftPressedEdge, hasPointer {
                 if let gizmoJoint,
+                   let frame = gizmoFrameForJoint(gizmoJoint),
                    let axis = gizmoHitTestAxis(pointerPx,
                                                viewportRectPxTopLeft: viewportRectPxTopLeft,
-                                               jointIndex: gizmoJoint) {
+                                               frame: GizmoFrame(center: frame.center, x: frame.x, y: frame.y, z: frame.z, radius: frame.radius)) {
                     ensureEditPoseCaches()
                     let startExtra = cachedExtraLocalRot?[gizmoJoint] ?? simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
+                    let lockedFrame = GizmoFrame(center: frame.center, x: frame.x, y: frame.y, z: frame.z, radius: frame.radius)
                     if let startAngle = gizmoAngleAtPointerPx(pointerPx,
                                                               viewportRectPxTopLeft: viewportRectPxTopLeft,
-                                                              jointIndex: gizmoJoint,
+                                                              frame: lockedFrame,
                                                               axis: axis) {
                         gizmoDragState = GizmoDragState(
                             jointIndex: gizmoJoint,
                             axis: axis,
+                            frame: lockedFrame,
                             startAngleRad: startAngle,
                             prevAngleRad: startAngle,
                             accumAngleRad: 0,
@@ -310,6 +366,23 @@ final class Nier2BSkeletonViewerScene: GameScene {
                 order: 10,
                 nodes: { [weak self] in
                     guard let self else { return [] }
+
+                    let debugGizmoNodes: [DebugMenuNode] = {
+#if DEBUG
+                        return [
+                            .action(
+                                id: "viewer.nier2b.skeleton.gizmoDragLog",
+                                title: "打印 Gizmo 拖拽日志（120 帧）/ Dump Gizmo Drag Log (120 frames)",
+                                run: { [weak self] in
+                                    self?.debugGizmoDragLogRemaining = 120
+                                }
+                            ),
+                        ]
+#else
+                        return []
+#endif
+                    }()
+
                     return [
                         .selectOne(
                             id: "viewer.nier2b.skeleton.pickBackend",
@@ -370,6 +443,9 @@ final class Nier2BSkeletonViewerScene: GameScene {
                                 }
                             }
                         ),
+                    ]
+                    + debugGizmoNodes
+                    + [
                         .toggleBool(
                             id: "viewer.nier2b.skeleton.pickHud",
                             title: "Pick HUD（指针标注）",
@@ -751,6 +827,17 @@ extension Nier2BSkeletonViewerScene {
     private func gizmoHitTestAxis(_ p: CGPoint, viewportRectPxTopLeft vp: CGRect, jointIndex j: Int) -> GizmoAxis? {
         guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp) else { return nil }
         guard let frame = gizmoFrameForJoint(j) else { return nil }
+        return gizmoHitTestAxis(p, viewportRectPxTopLeft: vp, ray: ray, frame: GizmoFrame(center: frame.center, x: frame.x, y: frame.y, z: frame.z, radius: frame.radius))
+    }
+
+    private func gizmoHitTestAxis(_ p: CGPoint, viewportRectPxTopLeft vp: CGRect, frame: GizmoFrame) -> GizmoAxis? {
+        guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp) else { return nil }
+        return gizmoHitTestAxis(p, viewportRectPxTopLeft: vp, ray: ray, frame: frame)
+    }
+
+    private func gizmoHitTestAxis(_ p: CGPoint, viewportRectPxTopLeft vp: CGRect, ray: (ro: SIMD3<Float>, rd: SIMD3<Float>), frame: GizmoFrame) -> GizmoAxis? {
+        _ = p
+        _ = vp
         let ro = ray.ro
         let rd = ray.rd
 
@@ -783,8 +870,27 @@ extension Nier2BSkeletonViewerScene {
     private func gizmoAngleAtPointerPx(_ p: CGPoint, viewportRectPxTopLeft vp: CGRect, jointIndex j: Int, axis: GizmoAxis) -> Float? {
         guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp) else { return nil }
         guard let frame = gizmoFrameForJoint(j) else { return nil }
+        return gizmoAngleAtPointerPx(p, viewportRectPxTopLeft: vp, ray: ray, frame: GizmoFrame(center: frame.center, x: frame.x, y: frame.y, z: frame.z, radius: frame.radius), axis: axis)
+    }
 
-        let (ro, rd) = (ray.ro, ray.rd)
+    private func gizmoAngleAtPointerPx(_ p: CGPoint, viewportRectPxTopLeft vp: CGRect, frame: GizmoFrame, axis: GizmoAxis) -> Float? {
+        guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp) else { return nil }
+        return gizmoAngleAtPointerPx(p, viewportRectPxTopLeft: vp, ray: ray, frame: frame, axis: axis)
+    }
+
+    private func gizmoAngleAtPointerPx(
+        _ p: CGPoint,
+        viewportRectPxTopLeft vp: CGRect,
+        ray: (ro: SIMD3<Float>, rd: SIMD3<Float>),
+        frame: GizmoFrame,
+        axis: GizmoAxis
+    ) -> Float? {
+        _ = p
+        _ = vp
+
+        let ro = ray.ro
+        let rd = ray.rd
+
         let normal: SIMD3<Float> = {
             switch axis {
             case .x: return frame.x
