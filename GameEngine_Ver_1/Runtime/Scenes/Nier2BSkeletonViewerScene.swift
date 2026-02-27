@@ -130,6 +130,15 @@ final class Nier2BSkeletonViewerScene: GameScene {
     private var gizmoPanelValueDegX: Float = 0
     private var gizmoPanelValueDegY: Float = 0
     private var gizmoPanelValueDegZ: Float = 0
+    // Panel-derived highlight intent (computed during UI build).
+    private var gizmoPanelHotAxis: GizmoAxis? = nil
+    private var gizmoPanelActiveAxis: GizmoAxis? = nil
+
+#if DEBUG
+    private var debugGizmoHighlightLogRemaining: Int = 0
+    private var debugLastWorldGizmoHotAxis: RenderGizmoAxis? = nil
+    private var debugLastWorldGizmoActiveAxis: RenderGizmoAxis? = nil
+#endif
 
     // Skeleton edit state (bind locals + per-joint extra local rotations).
     private var cachedBindLocalModel: [simd_float4x4]? = nil
@@ -391,6 +400,27 @@ final class Nier2BSkeletonViewerScene: GameScene {
             writeGizmoAxisHighlight(hot: gizmoHotAxis, active: nil)
         }
 #endif
+
+        // Panel highlight (final authority):
+        // On desktop, we want slider hover to drive gizmo ring highlight even if the ring hover state machine
+        // is also running. Apply panel intent AFTER the macOS gizmo hover logic above.
+        if input.hasPointerPositionPx, gizmoPanelRectPxTopLeft.contains(input.pointerPositionPx) {
+            if let a = gizmoPanelActiveAxis {
+                gizmoHotAxis = nil
+                writeGizmoAxisHighlight(hot: nil, active: a)
+#if DEBUG
+                debugGizmoHighlightLogRemaining = max(debugGizmoHighlightLogRemaining, 10)
+                print("[Gizmo.Highlight] panelApply active=\(a) ptr=\(input.pointerPositionPx)")
+#endif
+            } else if let h = gizmoPanelHotAxis {
+                gizmoHotAxis = h
+                writeGizmoAxisHighlight(hot: h, active: nil)
+#if DEBUG
+                debugGizmoHighlightLogRemaining = max(debugGizmoHighlightLogRemaining, 10)
+                print("[Gizmo.Highlight] panelApply hot=\(h) ptr=\(input.pointerPositionPx)")
+#endif
+            }
+        }
 
         // When dragging a gizmo ring, suppress camera orbit input (avoid interaction conflict).
         var camInput = input
@@ -971,6 +1001,18 @@ extension Nier2BSkeletonViewerScene {
         r.debugGizmoHotAxis = map(hot)
         r.debugGizmoActiveAxis = map(active)
         world.renderables[ownerEntity] = r
+
+#if DEBUG
+        let nextHot = r.debugGizmoHotAxis
+        let nextActive = r.debugGizmoActiveAxis
+        let changed = (nextHot != debugLastWorldGizmoHotAxis) || (nextActive != debugLastWorldGizmoActiveAxis)
+        if changed || debugGizmoHighlightLogRemaining > 0 {
+            if debugGizmoHighlightLogRemaining > 0 { debugGizmoHighlightLogRemaining -= 1 }
+            debugLastWorldGizmoHotAxis = nextHot
+            debugLastWorldGizmoActiveAxis = nextActive
+            print("[Gizmo.Highlight] worldWrite hot=\(nextHot?.rawValue ?? "nil") active=\(nextActive?.rawValue ?? "nil")")
+        }
+#endif
     }
 
     private func gizmoHitTestAxis(_ p: CGPoint, viewportRectPxTopLeft vp: CGRect, jointIndex j: Int) -> GizmoAxis? {
@@ -1221,6 +1263,8 @@ extension Nier2BSkeletonViewerScene {
 
         // Floating gizmo panel (interactive, uses ImmediateUI).
         gizmoPanelRectPxTopLeft = .zero
+        gizmoPanelHotAxis = nil
+        gizmoPanelActiveAxis = nil
         if r.debugShowSkeletonRotationGizmo, let selectedChild = selected {
             let gizmoJoint = resolveGizmoJointIndex(selectedChild: selectedChild)
             if let frame = gizmoFrameForJoint(gizmoJoint) {
@@ -1385,6 +1429,8 @@ extension Nier2BSkeletonViewerScene {
                         if rz.hovered { return .z }
                         return nil
                     }()
+                    gizmoPanelActiveAxis = panelActiveAxis
+                    gizmoPanelHotAxis = panelHotAxis
 
                     if let a = panelActiveAxis {
                         gizmoHotAxis = nil
@@ -1396,6 +1442,13 @@ extension Nier2BSkeletonViewerScene {
                         gizmoHotAxis = nil
                         writeGizmoAxisHighlight(hot: nil, active: nil)
                     }
+
+#if DEBUG
+                    if panelActiveAxis != nil || panelHotAxis != nil {
+                        debugGizmoHighlightLogRemaining = max(debugGizmoHighlightLogRemaining, 20)
+                        print("[Gizmo.Highlight] panelUI rx(hov=\(rx.hovered) act=\(rx.active)) ry(hov=\(ry.hovered) act=\(ry.active)) rz(hov=\(rz.hovered) act=\(rz.active)) -> hot=\(panelHotAxis.map(String.init(describing:)) ?? "nil") active=\(panelActiveAxis.map(String.init(describing:)) ?? "nil")")
+                    }
+#endif
 
                     ui.endPanel()
                 }
