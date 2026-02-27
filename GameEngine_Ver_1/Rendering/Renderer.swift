@@ -1693,7 +1693,7 @@ final class Renderer {
 #if DEBUG
                         if gizmoDebugLogRemaining > 0 {
                             gizmoDebugLogRemaining -= 1
-                            print("[Gizmo] mainpass enter mesh=\(item.mesh) selectedJoint=\(selected) gizmoJoint=\(gizmoJoint) hot=\(item.debugGizmoHotAxis?.rawValue ?? "nil") active=\(item.debugGizmoActiveAxis?.rawValue ?? "nil") verts=\(gizmoVerts.count)")
+                            print("[Gizmo] mainpass enter mesh=\(item.mesh) selectedJoint=\(selected) verts=\(gizmoVerts.count)")
                         }
 #endif
                         if !gizmoVerts.isEmpty {
@@ -1985,7 +1985,7 @@ final class Renderer {
 #if DEBUG
                         if gizmoDebugLogRemaining > 0 {
                             gizmoDebugLogRemaining -= 1
-                            print("[Gizmo] overlaypass enter mesh=\(item.mesh) selectedJoint=\(selected) gizmoJoint=\(gizmoJoint) hot=\(item.debugGizmoHotAxis?.rawValue ?? "nil") active=\(item.debugGizmoActiveAxis?.rawValue ?? "nil") verts=\(gizmoVerts.count)")
+                            print("[Gizmo] overlaypass enter mesh=\(item.mesh) selectedJoint=\(selected) verts=\(gizmoVerts.count)")
                         }
 #endif
                         if gizmoVerts.isEmpty { continue }
