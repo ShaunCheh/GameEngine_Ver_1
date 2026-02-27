@@ -558,6 +558,23 @@ extension Nier2BSkeletonViewerScene {
         return cachedSkeletonDebugData
     }
 
+    /// Ensure an explicit skinning palette exists for the current skeleton.
+    ///
+    /// Requirement (this change set):
+    /// - CPU picking + overlay highlight must use ONLY the current palette (no restPose fallback).
+    /// - Therefore we initialize the palette to an equivalent rest pose if missing.
+    private func ensureEditPaletteInitializedIfNeeded() {
+        _ = ensureSkeletonDebugLoadedIfNeeded()
+        guard let skel = cachedSkeletonDebugData else { return }
+        let jointCount = skel.jointParents.count
+        if let palette = world.ragdolls.jointMatricesModel[ownerEntity], palette.count == jointCount {
+            return
+        }
+        // Build an initial palette from bind-local TRS + identity extra rotations.
+        ensureEditPoseCaches()
+        rebuildPaletteAndWriteToWorld()
+    }
+
     private func resolveGizmoJointIndex(selectedChild: Int) -> Int {
         switch gizmoTargetJoint {
         case .child:
@@ -942,17 +959,17 @@ extension Nier2BSkeletonViewerScene {
         let parents = skel.jointParents
         guard bindPos.count == parents.count, !bindPos.isEmpty else { return nil }
 
-        let jm = skel.jointMatricesRestPose
-        let useJM = (jm.count == bindPos.count)
+        // Only use the current palette (explicit skinning matrices in MODEL space).
+        ensureEditPaletteInitializedIfNeeded()
+        guard let palette = world.ragdolls.jointMatricesModel[ownerEntity], palette.count == bindPos.count else {
+            return nil
+        }
 
         @inline(__always)
         func jointPosModel(_ i: Int) -> SIMD3<Float> {
             let p0 = bindPos[i]
-            if useJM {
-                let hp = simd_mul(jm[i], SIMD4<Float>(p0.x, p0.y, p0.z, 1))
-                return SIMD3<Float>(hp.x, hp.y, hp.z)
-            }
-            return p0
+            let hp = simd_mul(palette[i], SIMD4<Float>(p0.x, p0.y, p0.z, 1))
+            return SIMD3<Float>(hp.x, hp.y, hp.z)
         }
 
         // Build a ray in MODEL space via unprojection with invMVP.
@@ -1089,12 +1106,14 @@ extension Nier2BSkeletonViewerScene {
         let modelMatrix = (world.transforms[ownerEntity] ?? Transform.identity).matrix
         let mvp = proj * orbitRig.viewMatrix * modelMatrix
 
-        // Compute joint positions in MODEL space, matching Renderer picking path:
+        // Compute joint positions in MODEL space, matching Renderer rod + GPU picking path:
         // - Start from bind positions.
-        // - Apply rest-pose joint matrices (MODEL space) when available.
+        // - Apply ONLY the current palette matrices (MODEL space).
         let bindPos = skel.jointBindPositionsModel
-        let jm = skel.jointMatricesRestPose
-        let useJM = (jm.count == bindPos.count)
+        ensureEditPaletteInitializedIfNeeded()
+        guard let palette = world.ragdolls.jointMatricesModel[ownerEntity], palette.count == bindPos.count else {
+            return nil
+        }
 
         @inline(__always)
         func projectToScreenPx(_ pModel: SIMD3<Float>) -> CGPoint? {
@@ -1159,11 +1178,8 @@ extension Nier2BSkeletonViewerScene {
         @inline(__always)
         func jointPosModel(_ i: Int) -> SIMD3<Float> {
             let p0 = bindPos[i]
-            if useJM {
-                let hp = simd_mul(jm[i], SIMD4<Float>(p0.x, p0.y, p0.z, 1))
-                return SIMD3<Float>(hp.x, hp.y, hp.z)
-            }
-            return p0
+            let hp = simd_mul(palette[i], SIMD4<Float>(p0.x, p0.y, p0.z, 1))
+            return SIMD3<Float>(hp.x, hp.y, hp.z)
         }
 
         for i in 0..<bindPos.count {
