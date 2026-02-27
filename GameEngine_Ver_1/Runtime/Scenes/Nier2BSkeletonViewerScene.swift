@@ -1369,6 +1369,34 @@ extension Nier2BSkeletonViewerScene {
                     if rz.changed { applyPanelValueDeg(axis: .z, valueDeg: z) }
                     endPanelDragIfNeeded(axis: .z, ended: rz.ended)
 
+                    // Panel hover highlight:
+                    // - Active slider takes priority (dragging).
+                    // - Otherwise, hovered slider sets "hot" axis.
+                    // - If pointer is inside the panel but not on any slider, clear highlight.
+                    let panelActiveAxis: GizmoAxis? = {
+                        if rx.active { return .x }
+                        if ry.active { return .y }
+                        if rz.active { return .z }
+                        return nil
+                    }()
+                    let panelHotAxis: GizmoAxis? = {
+                        if rx.hovered { return .x }
+                        if ry.hovered { return .y }
+                        if rz.hovered { return .z }
+                        return nil
+                    }()
+
+                    if let a = panelActiveAxis {
+                        gizmoHotAxis = nil
+                        writeGizmoAxisHighlight(hot: nil, active: a)
+                    } else if let h = panelHotAxis {
+                        gizmoHotAxis = h
+                        writeGizmoAxisHighlight(hot: h, active: nil)
+                    } else if ctx.rawInput.hasPointerPositionPx, panel.contains(ctx.rawInput.pointerPositionPx) {
+                        gizmoHotAxis = nil
+                        writeGizmoAxisHighlight(hot: nil, active: nil)
+                    }
+
                     ui.endPanel()
                 }
             }

@@ -208,6 +208,7 @@ final class ImmediateUI {
         var started: Bool
         var ended: Bool
         var active: Bool
+        var hovered: Bool
     }
 
     private func splitLabel(_ label: String) -> (display: String, idSeed: String) {
@@ -507,7 +508,7 @@ final class ImmediateUI {
             }
         }
 
-        return SliderResult(changed: changed, started: started, ended: ended, active: isActive)
+        return SliderResult(changed: changed, started: started, ended: ended, active: isActive, hovered: hovered)
     }
 
     // MARK: - Scroll region (overflow: scroll)
