@@ -398,7 +398,8 @@ final class ImmediateUI {
         min minValue: Float,
         max maxValue: Float,
         step: Float? = nil,
-        widthPx: CGFloat? = nil
+        widthPx: CGFloat? = nil,
+        labelColor: SIMD4<Float>? = nil
     ) -> SliderResult {
         let (display, idSeed) = splitLabel(label)
         let id = makeId(idSeed)
@@ -463,7 +464,7 @@ final class ImmediateUI {
         let labelWUsed = fontAtlas?.measure(text: labelText).width ?? 0
         drawText(labelText,
                  topLeftPx: CGPoint(x: r.minX + padX, y: textY),
-                 color: style.text)
+                 color: labelColor ?? style.text)
         drawText(valueText,
                  topLeftPx: CGPoint(x: max(valueAreaMinX, r.maxX - padX - valueW), y: textY),
                  color: style.textMuted)

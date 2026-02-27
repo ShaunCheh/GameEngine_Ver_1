@@ -1369,21 +1369,45 @@ extension Nier2BSkeletonViewerScene {
                     ui.beginMenuPanel(title: "Gizmo##viewer.gizmoPanel", rectPx: panel)
 
                     var x = gizmoPanelValueDegX
-                    let rx = ui.sliderFloat("X (deg)##viewer.gizmoPanel.x", value: &x, min: -180, max: 180, step: 0.25, widthPx: panelW - ui.style.padding * 2)
+                    let rx = ui.sliderFloat(
+                        "X (deg)##viewer.gizmoPanel.x",
+                        value: &x,
+                        min: -180,
+                        max: 180,
+                        step: 0.25,
+                        widthPx: panelW - ui.style.padding * 2,
+                        labelColor: SIMD4<Float>(1, 0, 0, 1)
+                    )
                     gizmoPanelValueDegX = x
                     if rx.started { startPanelDrag(axis: .x) }
                     if rx.changed { applyPanelValueDeg(axis: .x, valueDeg: x) }
                     endPanelDragIfNeeded(axis: .x, ended: rx.ended)
 
                     var y = gizmoPanelValueDegY
-                    let ry = ui.sliderFloat("Y (deg)##viewer.gizmoPanel.y", value: &y, min: -180, max: 180, step: 0.25, widthPx: panelW - ui.style.padding * 2)
+                    let ry = ui.sliderFloat(
+                        "Y (deg)##viewer.gizmoPanel.y",
+                        value: &y,
+                        min: -180,
+                        max: 180,
+                        step: 0.25,
+                        widthPx: panelW - ui.style.padding * 2,
+                        labelColor: SIMD4<Float>(0, 1, 0, 1)
+                    )
                     gizmoPanelValueDegY = y
                     if ry.started { startPanelDrag(axis: .y) }
                     if ry.changed { applyPanelValueDeg(axis: .y, valueDeg: y) }
                     endPanelDragIfNeeded(axis: .y, ended: ry.ended)
 
                     var z = gizmoPanelValueDegZ
-                    let rz = ui.sliderFloat("Z (deg)##viewer.gizmoPanel.z", value: &z, min: -180, max: 180, step: 0.25, widthPx: panelW - ui.style.padding * 2)
+                    let rz = ui.sliderFloat(
+                        "Z (deg)##viewer.gizmoPanel.z",
+                        value: &z,
+                        min: -180,
+                        max: 180,
+                        step: 0.25,
+                        widthPx: panelW - ui.style.padding * 2,
+                        labelColor: SIMD4<Float>(0, 0.5, 1, 1)
+                    )
                     gizmoPanelValueDegZ = z
                     if rz.started { startPanelDrag(axis: .z) }
                     if rz.changed { applyPanelValueDeg(axis: .z, valueDeg: z) }
