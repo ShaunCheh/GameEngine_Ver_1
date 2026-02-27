@@ -114,6 +114,23 @@ final class Nier2BSkeletonViewerScene: GameScene {
     private var gizmoDragState: GizmoDragState? = nil
     private var gizmoHotAxis: GizmoAxis? = nil
 
+    // Floating gizmo panel (screen-space sliders).
+    private struct GizmoPanelDragState {
+        var jointIndex: Int
+        var axis: GizmoAxis
+        var axisLocal: SIMD3<Float>
+        var startExtraRot: simd_quatf
+        var appliedAngleRad: Float
+    }
+
+    private var gizmoPanelDragState: GizmoPanelDragState? = nil
+    /// One-frame flag to prevent click/touch release from becoming a bone pick.
+    private var gizmoPanelReleasePending: Bool = false
+    private var gizmoPanelRectPxTopLeft: CGRect = .zero
+    private var gizmoPanelValueDegX: Float = 0
+    private var gizmoPanelValueDegY: Float = 0
+    private var gizmoPanelValueDegZ: Float = 0
+
     // Skeleton edit state (bind locals + per-joint extra local rotations).
     private var cachedBindLocalModel: [simd_float4x4]? = nil
     private var cachedBindLocalTRS: [(t: SIMD3<Float>, r: simd_quatf, s: SIMD3<Float>)]? = nil
@@ -165,6 +182,26 @@ final class Nier2BSkeletonViewerScene: GameScene {
         guard input.serial != lastConsumedInputSerial else { return }
         lastConsumedInputSerial = input.serial
 
+        // Clear one-frame release guard for the floating gizmo panel.
+        if gizmoPanelReleasePending {
+            gizmoPanelReleasePending = false
+            gizmoPanelDragState = nil
+            gizmoPanelValueDegX = 0
+            gizmoPanelValueDegY = 0
+            gizmoPanelValueDegZ = 0
+            writeGizmoAxisHighlight(hot: gizmoHotAxis, active: nil)
+        }
+
+        // Keep renderer-facing gizmo anchor + facing mode in sync across ALL platforms.
+        let selectedChild = world.renderables[ownerEntity]?.debugSelectedSkeletonBone
+        let gizmoJoint: Int? = {
+            guard let selectedChild else { return nil }
+            _ = ensureSkeletonDebugLoadedIfNeeded()
+            return resolveGizmoJointIndex(selectedChild: selectedChild)
+        }()
+        writeGizmoJointIndexToWorld(gizmoJoint)
+        writeGizmoFacingModeToWorld(gizmoFacingMode)
+
 #if os(macOS)
         // Gizmo drag state machine (macOS mouse).
         let leftWasDown = prevPressedMouseButtons.contains(.left)
@@ -177,17 +214,8 @@ final class Nier2BSkeletonViewerScene: GameScene {
         let hasPointer = input.hasPointerPositionPx
         let pointerPx = input.pointerPositionPx
 
-        // Resolve gizmo anchor joint index from the selected bone segment (child joint index).
-        // Default: parent joint, so selecting an upper-arm segment edits the shoulder joint.
-        let selectedChild = world.renderables[ownerEntity]?.debugSelectedSkeletonBone
-        let gizmoJoint: Int? = {
-            guard let selectedChild else { return nil }
-            // Ensure skeleton debug data is present so parent lookup + gizmo frame work even in GPU picking mode.
-            _ = ensureSkeletonDebugLoadedIfNeeded()
-            return resolveGizmoJointIndex(selectedChild: selectedChild)
-        }()
-        writeGizmoJointIndexToWorld(gizmoJoint)
-        writeGizmoFacingModeToWorld(gizmoFacingMode)
+        // If pointer is over the floating panel, do not start/hover gizmo ring interactions.
+        let pointerInPanel = hasPointer && gizmoPanelRectPxTopLeft.contains(pointerPx)
 
         if var st = gizmoDragState {
             // Release ends dragging.
@@ -283,7 +311,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
             }
         } else {
             // Press edge: try to start gizmo drag if a joint is selected.
-            if leftPressedEdge, hasPointer {
+            if leftPressedEdge, hasPointer, !pointerInPanel {
                 if let gizmoJoint,
                    let frame = gizmoFrameForJoint(gizmoJoint),
                    let axis = gizmoHitTestAxis(pointerPx,
@@ -346,7 +374,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
             }
 
             // Hover highlight (when not dragging): update hot axis under the pointer.
-            if hasPointer, let gizmoJoint {
+            if hasPointer, !pointerInPanel, gizmoPanelDragState == nil, let gizmoJoint {
                 let nextHot = gizmoHitTestAxis(pointerPx, viewportRectPxTopLeft: viewportRectPxTopLeft, jointIndex: gizmoJoint)
                 if nextHot != gizmoHotAxis {
                     gizmoHotAxis = nextHot
@@ -366,14 +394,13 @@ final class Nier2BSkeletonViewerScene: GameScene {
 
         // When dragging a gizmo ring, suppress camera orbit input (avoid interaction conflict).
         var camInput = input
-#if os(macOS)
-        if gizmoDragState != nil {
+        if gizmoDragState != nil || gizmoPanelDragState != nil {
             camInput.pointerDeltaPx = .zero
             camInput.scrollDelta = .zero
             camInput.magnificationDelta = 0
             camInput.rotationDeltaRad = 0
+            camInput.touches = []
         }
-#endif
         CameraControllerSystem.step(
             world: &world,
             input: camInput,
@@ -1179,7 +1206,6 @@ extension Nier2BSkeletonViewerScene {
     func buildOverlayUI(ctx: SceneOverlayUIContext) -> RenderUIDrawList? {
         let selected = world.renderables[ownerEntity]?.debugSelectedSkeletonBone
         let wantsSegmentHighlight = debugHighlightPickedSegment && (debugHoveredPickJointIndex != nil || selected != nil)
-        guard debugShowJointIndices || wantsSegmentHighlight else { return nil }
         guard let r = world.renderables[ownerEntity], r.debugDrawSkeleton else { return nil }
 
         // Load (and cache) skeleton debug data once.
@@ -1193,6 +1219,161 @@ extension Nier2BSkeletonViewerScene {
         let vp = ctx.mainViewportRectPxTopLeft
         if vp.width <= 1 || vp.height <= 1 { return nil }
 
+        // Floating gizmo panel (interactive, uses ImmediateUI).
+        gizmoPanelRectPxTopLeft = .zero
+        if r.debugShowSkeletonRotationGizmo, let selectedChild = selected {
+            let gizmoJoint = resolveGizmoJointIndex(selectedChild: selectedChild)
+            if let frame = gizmoFrameForJoint(gizmoJoint) {
+                let aspect = Float(vp.width / vp.height)
+                let proj = lens.projectionMatrix(aspect: aspect)
+                let modelMatrix = (world.transforms[ownerEntity] ?? Transform.identity).matrix
+                let mvp = proj * orbitRig.viewMatrix * modelMatrix
+
+                @inline(__always)
+                func projectToScreenPx(_ pModel: SIMD3<Float>) -> CGPoint? {
+                    let hp = simd_mul(mvp, SIMD4<Float>(pModel.x, pModel.y, pModel.z, 1))
+                    if hp.w <= 1e-6 { return nil }
+                    let ndc = hp / hp.w
+                    if !ndc.x.isFinite || !ndc.y.isFinite { return nil }
+                    let x01 = CGFloat(ndc.x * 0.5 + 0.5)
+                    let y01 = CGFloat(ndc.y * 0.5 + 0.5)
+                    let px = vp.minX + x01 * vp.width
+                    let py = vp.minY + (1.0 - y01) * vp.height
+                    if !px.isFinite || !py.isFinite { return nil }
+                    return CGPoint(x: px, y: py)
+                }
+
+                if let centerPx = projectToScreenPx(frame.center) {
+                    let s = max(1.0, ctx.display.scale)
+                    let ui = ctx.ui
+
+                    let panelW = min(max(260 * s, 1), vp.width * 0.55)
+                    let contentH = ui.style.padding * 2
+                        + (ui.style.widgetHeight + ui.style.itemSpacing) * 3
+                    let panelH = ui.style.panelTitleHeight + contentH
+                    let offsetX = (16 * s)
+                    let offsetY = (-panelH * 0.5)
+                    var panelX = centerPx.x + offsetX
+                    var panelY = centerPx.y + offsetY
+
+                    // Clamp into viewport region.
+                    panelX = min(max(panelX, vp.minX + 8 * s), vp.maxX - panelW - 8 * s)
+                    panelY = min(max(panelY, vp.minY + 8 * s), vp.maxY - panelH - 8 * s)
+                    let panel = CGRect(x: panelX, y: panelY, width: panelW, height: panelH)
+                    gizmoPanelRectPxTopLeft = panel
+
+                    let shiftDown = ctx.rawInput.pressedKeys.contains(56) || ctx.rawInput.pressedKeys.contains(60)
+                    let snapStepRad = max(1e-6, gizmoSnapStepDeg * (.pi / 180))
+
+                    func axisLocalForStart(axis: GizmoAxis, lockedFrame: GizmoFrame, jointIndex: Int) -> SIMD3<Float> {
+                        let axisModel: SIMD3<Float> = {
+                            switch axis {
+                            case .x: return lockedFrame.x
+                            case .y: return lockedFrame.y
+                            case .z: return lockedFrame.z
+                            }
+                        }()
+                        guard let jb = jointBasisModelForJoint(jointIndex) else {
+                            switch axis {
+                            case .x: return SIMD3<Float>(1, 0, 0)
+                            case .y: return SIMD3<Float>(0, 1, 0)
+                            case .z: return SIMD3<Float>(0, 0, 1)
+                            }
+                        }
+                        var a = SIMD3<Float>(simd_dot(axisModel, jb.x),
+                                             simd_dot(axisModel, jb.y),
+                                             simd_dot(axisModel, jb.z))
+                        let a2 = simd_length_squared(a)
+                        if a2 > 1e-12 {
+                            a /= sqrt(a2)
+                            return a
+                        }
+                        switch axis {
+                        case .x: return SIMD3<Float>(1, 0, 0)
+                        case .y: return SIMD3<Float>(0, 1, 0)
+                        case .z: return SIMD3<Float>(0, 0, 1)
+                        }
+                    }
+
+                    func startPanelDrag(axis: GizmoAxis) {
+                        ensureEditPoseCaches()
+                        let startExtra = cachedExtraLocalRot?[gizmoJoint] ?? simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
+                        let locked = GizmoFrame(center: frame.center, x: frame.x, y: frame.y, z: frame.z, radius: frame.radius)
+                        let axisLocal = axisLocalForStart(axis: axis, lockedFrame: locked, jointIndex: gizmoJoint)
+                        gizmoPanelDragState = GizmoPanelDragState(
+                            jointIndex: gizmoJoint,
+                            axis: axis,
+                            axisLocal: axisLocal,
+                            startExtraRot: startExtra,
+                            appliedAngleRad: 0
+                        )
+                        gizmoPanelValueDegX = 0
+                        gizmoPanelValueDegY = 0
+                        gizmoPanelValueDegZ = 0
+                        writeGizmoAxisHighlight(hot: nil, active: axis)
+                    }
+
+                    func applyPanelValueDeg(axis: GizmoAxis, valueDeg: Float) {
+                        guard var st = gizmoPanelDragState, st.axis == axis else { return }
+                        let rawRad = valueDeg * (.pi / 180)
+                        let targetRad: Float = {
+                            if shiftDown {
+                                return round(rawRad / snapStepRad) * snapStepRad
+                            }
+                            return rawRad
+                        }()
+
+                        switch gizmoDragMode {
+                        case .delta:
+                            let deltaApply = targetRad - st.appliedAngleRad
+                            if abs(deltaApply) > 1e-7 {
+                                applyGizmoRotationDelta(jointIndex: st.jointIndex, axisLocal: st.axisLocal, deltaAngleRad: deltaApply)
+                                st.appliedAngleRad = targetRad
+                            }
+                        case .absolute:
+                            if abs(targetRad - st.appliedAngleRad) > 1e-7 {
+                                applyGizmoRotationAbsolute(jointIndex: st.jointIndex, axisLocal: st.axisLocal, angleRad: targetRad, startExtraRot: st.startExtraRot)
+                                st.appliedAngleRad = targetRad
+                            }
+                        }
+
+                        gizmoPanelDragState = st
+                    }
+
+                    func endPanelDragIfNeeded(axis: GizmoAxis, ended: Bool) {
+                        guard ended, let st = gizmoPanelDragState, st.axis == axis else { return }
+                        _ = st
+                        gizmoPanelReleasePending = true
+                    }
+
+                    ui.beginMenuPanel(title: "Gizmo##viewer.gizmoPanel", rectPx: panel)
+
+                    var x = gizmoPanelValueDegX
+                    let rx = ui.sliderFloat("X (deg)##viewer.gizmoPanel.x", value: &x, min: -180, max: 180, step: 0.25, widthPx: panelW - ui.style.padding * 2)
+                    gizmoPanelValueDegX = x
+                    if rx.started { startPanelDrag(axis: .x) }
+                    if rx.changed { applyPanelValueDeg(axis: .x, valueDeg: x) }
+                    endPanelDragIfNeeded(axis: .x, ended: rx.ended)
+
+                    var y = gizmoPanelValueDegY
+                    let ry = ui.sliderFloat("Y (deg)##viewer.gizmoPanel.y", value: &y, min: -180, max: 180, step: 0.25, widthPx: panelW - ui.style.padding * 2)
+                    gizmoPanelValueDegY = y
+                    if ry.started { startPanelDrag(axis: .y) }
+                    if ry.changed { applyPanelValueDeg(axis: .y, valueDeg: y) }
+                    endPanelDragIfNeeded(axis: .y, ended: ry.ended)
+
+                    var z = gizmoPanelValueDegZ
+                    let rz = ui.sliderFloat("Z (deg)##viewer.gizmoPanel.z", value: &z, min: -180, max: 180, step: 0.25, widthPx: panelW - ui.style.padding * 2)
+                    gizmoPanelValueDegZ = z
+                    if rz.started { startPanelDrag(axis: .z) }
+                    if rz.changed { applyPanelValueDeg(axis: .z, valueDeg: z) }
+                    endPanelDragIfNeeded(axis: .z, ended: rz.ended)
+
+                    ui.endPanel()
+                }
+            }
+        }
+
         // Cache label sizes per UI scale to avoid measuring every frame.
         let s = max(1.0, ctx.display.scale)
         if abs(s - cachedIndexLabelScale) > 0.01 || cachedIndexLabels.count != skel.jointParents.count {
@@ -1205,6 +1386,8 @@ extension Nier2BSkeletonViewerScene {
                 cachedIndexLabels.append((t, sz))
             }
         }
+
+        guard debugShowJointIndices || wantsSegmentHighlight else { return nil }
 
         let aspect = Float(vp.width / vp.height)
         let proj = lens.projectionMatrix(aspect: aspect)
@@ -1315,7 +1498,7 @@ extension Nier2BSkeletonViewerScene {
 }
 
 extension Nier2BSkeletonViewerScene {
-    var isGizmoDragging: Bool { gizmoDragState != nil }
+    var isGizmoDragging: Bool { gizmoDragState != nil || gizmoPanelDragState != nil || gizmoPanelReleasePending }
 
     // MARK: - Debug HUD helpers (read-only)
 

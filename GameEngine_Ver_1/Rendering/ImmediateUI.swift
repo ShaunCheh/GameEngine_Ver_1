@@ -134,6 +134,10 @@ final class ImmediateUI {
         scrollDeltaPx = input.scrollDelta
 
         // Treat touch as mouse if available (iOS).
+        //
+        // Important:
+        // - Even when the touch phase is `.ended`, we still want a valid pointer position in this frame
+        //   so widgets can correctly detect "release inside" behavior.
         var down = input.pressedMouseButtons.contains(.left)
         if !down, let firstTouch = input.touches.first {
             down = (firstTouch.phase == .began || firstTouch.phase == .moved)
@@ -175,6 +179,13 @@ final class ImmediateUI {
     }
 
     // MARK: - Public widgets
+
+    struct SliderResult: Equatable {
+        var changed: Bool
+        var started: Bool
+        var ended: Bool
+        var active: Bool
+    }
 
     private func splitLabel(_ label: String) -> (display: String, idSeed: String) {
         guard let r = label.range(of: "##") else {
@@ -350,6 +361,121 @@ final class ImmediateUI {
                  color: style.text)
 
         return changed
+    }
+
+    /// Horizontal float slider.
+    ///
+    /// - Returns `SliderResult` to let the caller build higher-level behaviors (e.g. lock drag state on start).
+    /// - Value updates while active (mouse/touch held down).
+    @discardableResult
+    func sliderFloat(
+        _ label: String,
+        value: inout Float,
+        min minValue: Float,
+        max maxValue: Float,
+        step: Float? = nil,
+        widthPx: CGFloat? = nil
+    ) -> SliderResult {
+        let (display, idSeed) = splitLabel(label)
+        let id = makeId(idSeed)
+
+        var lo = minValue
+        var hi = maxValue
+        if lo > hi { swap(&lo, &hi) }
+        let range = max(1e-12, hi - lo)
+
+        let h = style.widgetHeight
+        let availableW = max(0, contentMaxX - cursor.x)
+        let w: CGFloat = {
+            if let widthPx {
+                return min(widthPx, availableW)
+            }
+            let base = min(availableW, 520)
+            return (availableW >= 220) ? max(220, base) : availableW
+        }()
+        let r = CGRect(x: cursor.x, y: cursor.y, width: w, height: h)
+        cursor.y += h + style.itemSpacing
+
+        let hovered = hasPointerPos && r.contains(pointerPosPx)
+        if hovered { hotId = id }
+
+        var started = false
+        if hovered && mousePressedEdge {
+            activeId = id
+            started = true
+        }
+
+        var ended = false
+        if activeId == id && mouseReleasedEdge {
+            activeId = 0
+            ended = true
+        }
+
+        let isActive = (activeId == id)
+
+        let bg: SIMD4<Float> = {
+            if isActive { return style.widgetBgActive }
+            if hovered { return style.widgetBgHover }
+            return style.widgetBg
+        }()
+        fillRect(r, bg)
+        strokeRect(r, style.widgetBorder, thickness: 1)
+
+        // Text layout (label left, value right).
+        let padX: CGFloat = 10
+        let textY = r.minY + (h - fontLineHeightPx()) * 0.5
+        let valueText = String(format: "%.2f", value)
+        let valueW = fontAtlas?.measure(text: valueText).width ?? 0
+        let valueX = max(r.minX + padX, r.maxX - padX - valueW)
+        let labelMaxW = max(0, valueX - (r.minX + padX) - 10)
+        drawText(ellipsizeIfNeeded(display, maxWidthPx: labelMaxW),
+                 topLeftPx: CGPoint(x: r.minX + padX, y: textY),
+                 color: style.text)
+        drawText(valueText,
+                 topLeftPx: CGPoint(x: valueX, y: textY),
+                 color: style.textMuted)
+
+        // Slider track between label and value.
+        let trackMinX = r.minX + padX + labelMaxW + 10
+        let trackMaxX = valueX - 10
+        let trackW = max(0, trackMaxX - trackMinX)
+        let trackH: CGFloat = max(4, h * 0.20)
+        let trackY = r.midY - trackH * 0.5
+        let track = CGRect(x: trackMinX, y: trackY, width: trackW, height: trackH)
+        if trackW > 1 {
+            // Track
+            fillRect(track, SIMD4<Float>(0.08, 0.09, 0.11, 0.85))
+            strokeRect(track, style.widgetBorder, thickness: 1)
+
+            // Thumb
+            let t = CGFloat(min(max((value - lo) / range, 0), 1))
+            let thumbW: CGFloat = max(10, trackH * 1.6)
+            let thumbX = track.minX + (track.width - thumbW) * t
+            let thumb = CGRect(x: thumbX, y: track.minY - 2, width: thumbW, height: track.height + 4)
+            let thumbCol: SIMD4<Float> = isActive ? SIMD4<Float>(0.20, 0.68, 0.36, 0.92) : SIMD4<Float>(0.55, 0.60, 0.70, 0.70)
+            fillRect(thumb, thumbCol)
+            strokeRect(thumb, style.widgetBorder, thickness: 1)
+        }
+
+        // Interaction: while active, map pointer X to value.
+        var changed = false
+        if isActive, hasPointerPos, trackW > 1 {
+            let x = min(max(pointerPosPx.x, track.minX), track.maxX)
+            let t = Float((x - track.minX) / track.width)
+            var next = lo + (hi - lo) * min(max(t, 0), 1)
+            if let step, step > 0 {
+                next = round(next / step) * step
+            }
+            if next.isFinite {
+                next = min(hi, max(lo, next))
+                if next != value {
+                    value = next
+                    changed = true
+                }
+            }
+        }
+
+        return SliderResult(changed: changed, started: started, ended: ended, active: isActive)
     }
 
     // MARK: - Scroll region (overflow: scroll)
