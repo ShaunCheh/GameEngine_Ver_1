@@ -55,6 +55,11 @@ final class ImmediateUI {
     private var mouseReleasedEdge: Bool = false
     private var prevMouseDown: Bool = false
 
+    // Touch-as-mouse latch (iOS): keep "down" true across frames even if no move events arrive.
+    private var touchMouseDownLatched: Bool = false
+    private var touchMousePosPx: CGPoint = .zero
+    private var touchMouseHasPos: Bool = false
+
     private var hotId: UInt64 = 0
     private var activeId: UInt64 = 0
 
@@ -136,13 +141,31 @@ final class ImmediateUI {
         // Treat touch as mouse if available (iOS).
         //
         // Important:
-        // - Even when the touch phase is `.ended`, we still want a valid pointer position in this frame
+        // - Touch events may be sparse (only on movement/phase changes). If the finger is held still,
+        //   `input.touches` can be empty for many frames even though the finger is still down.
+        //   We latch a "touch mouse down" state so sliders/scrolling remain stable (no press/release jitter).
+        // - Even when a touch phase is `.ended`, we still want a valid pointer position in this frame
         //   so widgets can correctly detect "release inside" behavior.
         var down = input.pressedMouseButtons.contains(.left)
-        if !down, let firstTouch = input.touches.first {
-            down = (firstTouch.phase == .began || firstTouch.phase == .moved)
-            pointerPosPx = firstTouch.positionPx
-            hasPointerPos = true
+        if !down {
+            if !input.touches.isEmpty {
+                for t in input.touches {
+                    touchMousePosPx = t.positionPx
+                    touchMouseHasPos = true
+                    switch t.phase {
+                    case .began, .moved:
+                        touchMouseDownLatched = true
+                    case .ended, .cancelled:
+                        touchMouseDownLatched = false
+                    }
+                }
+            }
+
+            down = touchMouseDownLatched
+            if touchMouseHasPos {
+                pointerPosPx = touchMousePosPx
+                hasPointerPos = true
+            }
         }
 
         mouseDown = down
@@ -426,20 +449,27 @@ final class ImmediateUI {
         let textY = r.minY + (h - fontLineHeightPx()) * 0.5
         let valueText = String(format: "%.2f", value)
         let valueW = fontAtlas?.measure(text: valueText).width ?? 0
-        let valueX = max(r.minX + padX, r.maxX - padX - valueW)
-        let labelMaxW = max(0, valueX - (r.minX + padX) - 10)
+
+        // Reserve a stable value area width so the slider track does not "breathe" as text width changes,
+        // which can otherwise cause visible jitter (value and bone toggling around boundaries).
+        let valueWMin = fontAtlas?.measure(text: String(format: "%.2f", lo)).width ?? 0
+        let valueWMax = fontAtlas?.measure(text: String(format: "%.2f", hi)).width ?? 0
+        let reservedValueW = max(valueWMin, valueWMax)
+
+        let valueAreaMinX = max(r.minX + padX, r.maxX - padX - reservedValueW)
+        let labelMaxW = max(0, valueAreaMinX - (r.minX + padX) - 10)
         let labelText = ellipsizeIfNeeded(display, maxWidthPx: labelMaxW)
         let labelWUsed = fontAtlas?.measure(text: labelText).width ?? 0
         drawText(labelText,
                  topLeftPx: CGPoint(x: r.minX + padX, y: textY),
                  color: style.text)
         drawText(valueText,
-                 topLeftPx: CGPoint(x: valueX, y: textY),
+                 topLeftPx: CGPoint(x: max(valueAreaMinX, r.maxX - padX - valueW), y: textY),
                  color: style.textMuted)
 
         // Slider track between label and value.
         let trackMinX = r.minX + padX + labelWUsed + 10
-        let trackMaxX = valueX - 10
+        let trackMaxX = valueAreaMinX - 10
         let trackW = max(0, trackMaxX - trackMinX)
         let trackH: CGFloat = max(4, h * 0.20)
         let trackY = r.midY - trackH * 0.5
