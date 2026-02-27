@@ -428,7 +428,9 @@ final class ImmediateUI {
         let valueW = fontAtlas?.measure(text: valueText).width ?? 0
         let valueX = max(r.minX + padX, r.maxX - padX - valueW)
         let labelMaxW = max(0, valueX - (r.minX + padX) - 10)
-        drawText(ellipsizeIfNeeded(display, maxWidthPx: labelMaxW),
+        let labelText = ellipsizeIfNeeded(display, maxWidthPx: labelMaxW)
+        let labelWUsed = fontAtlas?.measure(text: labelText).width ?? 0
+        drawText(labelText,
                  topLeftPx: CGPoint(x: r.minX + padX, y: textY),
                  color: style.text)
         drawText(valueText,
@@ -436,7 +438,7 @@ final class ImmediateUI {
                  color: style.textMuted)
 
         // Slider track between label and value.
-        let trackMinX = r.minX + padX + labelMaxW + 10
+        let trackMinX = r.minX + padX + labelWUsed + 10
         let trackMaxX = valueX - 10
         let trackW = max(0, trackMaxX - trackMinX)
         let trackH: CGFloat = max(4, h * 0.20)
