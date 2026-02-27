@@ -773,7 +773,8 @@ extension Nier2BSkeletonViewerScene {
 
         let posJ = SIMD3<Float>(gj.columns.3.x, gj.columns.3.y, gj.columns.3.z)
         let posP = gp.map { SIMD3<Float>($0.columns.3.x, $0.columns.3.y, $0.columns.3.z) } ?? posJ
-        let center = (posJ + posP) * 0.5
+        // Gizmo anchor: joint connection point (not bone segment midpoint).
+        let center = posJ
 
         // Orthonormal basis from gj (matches Renderer).
         var x = SIMD3<Float>(gj.columns.0.x, gj.columns.0.y, gj.columns.0.z)
