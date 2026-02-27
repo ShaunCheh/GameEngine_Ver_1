@@ -35,6 +35,15 @@ enum RenderGizmoAxis: String, Equatable {
     case z
 }
 
+/// How the rotation gizmo should be oriented.
+///
+/// - local: oriented by the joint's local axes (from current joint global).
+/// - screen: oriented to face the camera (billboard), using camera basis in MODEL space.
+enum RenderGizmoFacingMode: String, Equatable {
+    case local
+    case screen
+}
+
 /// Debug skeleton rendering style for a render item.
 enum RenderDebugSkeletonStyle: Equatable {
     /// Classic parent->child line segments.
@@ -77,6 +86,8 @@ struct RenderItem {
     var debugSelectedSkeletonBone: Int?
     /// Gizmo target joint index (may differ from `debugSelectedSkeletonBone`).
     var debugSkeletonGizmoJointIndex: Int?
+    /// Gizmo facing mode (screen billboard vs joint-local axes).
+    var debugSkeletonGizmoFacingMode: RenderGizmoFacingMode
     /// When true and `debugSelectedSkeletonBone != nil`, draw a rotation gizmo overlay for that bone.
     var debugShowSkeletonRotationGizmo: Bool
     /// Gizmo axis currently hovered by the pointer (for highlighting).
@@ -97,6 +108,7 @@ struct RenderItem {
         debugSkeletonPickable: Bool = false,
         debugSelectedSkeletonBone: Int? = nil,
         debugSkeletonGizmoJointIndex: Int? = nil,
+        debugSkeletonGizmoFacingMode: RenderGizmoFacingMode = .local,
         debugShowSkeletonRotationGizmo: Bool = false,
         debugGizmoHotAxis: RenderGizmoAxis? = nil,
         debugGizmoActiveAxis: RenderGizmoAxis? = nil
@@ -113,6 +125,7 @@ struct RenderItem {
         self.debugSkeletonPickable = debugSkeletonPickable
         self.debugSelectedSkeletonBone = debugSelectedSkeletonBone
         self.debugSkeletonGizmoJointIndex = debugSkeletonGizmoJointIndex
+        self.debugSkeletonGizmoFacingMode = debugSkeletonGizmoFacingMode
         self.debugShowSkeletonRotationGizmo = debugShowSkeletonRotationGizmo
         self.debugGizmoHotAxis = debugGizmoHotAxis
         self.debugGizmoActiveAxis = debugGizmoActiveAxis
@@ -1654,12 +1667,28 @@ final class Renderer {
                        item.debugShowSkeletonRotationGizmo,
                        let selected = item.debugSelectedSkeletonBone {
                         let gizmoJoint = item.debugSkeletonGizmoJointIndex ?? selected
+                        let basisOverrideModel: (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>)? = {
+                            guard item.debugSkeletonGizmoFacingMode == .screen else { return nil }
+                            let invViewModel = simd_inverse(viewModel)
+                            var right = SIMD3<Float>(invViewModel.columns.0.x, invViewModel.columns.0.y, invViewModel.columns.0.z)
+                            var up = SIMD3<Float>(invViewModel.columns.1.x, invViewModel.columns.1.y, invViewModel.columns.1.z)
+                            let r2 = simd_length_squared(right)
+                            if r2 > 1e-12 { right /= sqrt(r2) } else { right = SIMD3<Float>(1, 0, 0) }
+                            up -= right * simd_dot(right, up)
+                            let u2 = simd_length_squared(up)
+                            if u2 > 1e-12 { up /= sqrt(u2) } else { up = SIMD3<Float>(0, 1, 0) }
+                            var forward = simd_cross(right, up)
+                            let f2 = simd_length_squared(forward)
+                            if f2 > 1e-12 { forward /= sqrt(f2) } else { forward = SIMD3<Float>(0, 0, 1) }
+                            return (right, up, forward)
+                        }()
                         let gizmoVerts = Self.makeSkeletonRotationGizmoRingTriangleVertices(
                             skeleton: skel,
                             jointMatricesModel: skinMats,
                             jointIndex: gizmoJoint,
                             hotAxis: item.debugGizmoHotAxis,
-                            activeAxis: item.debugGizmoActiveAxis
+                            activeAxis: item.debugGizmoActiveAxis,
+                            basisOverrideModel: basisOverrideModel
                         )
 #if DEBUG
                         if gizmoDebugLogRemaining > 0 {
@@ -1929,13 +1958,29 @@ final class Renderer {
                         let gizmoJoint = item.debugSkeletonGizmoJointIndex ?? selected
                         let viewModel = passCamera.viewMatrix * item.modelMatrix
                         let mvp = proj * viewModel
+                        let basisOverrideModel: (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>)? = {
+                            guard item.debugSkeletonGizmoFacingMode == .screen else { return nil }
+                            let invViewModel = simd_inverse(viewModel)
+                            var right = SIMD3<Float>(invViewModel.columns.0.x, invViewModel.columns.0.y, invViewModel.columns.0.z)
+                            var up = SIMD3<Float>(invViewModel.columns.1.x, invViewModel.columns.1.y, invViewModel.columns.1.z)
+                            let r2 = simd_length_squared(right)
+                            if r2 > 1e-12 { right /= sqrt(r2) } else { right = SIMD3<Float>(1, 0, 0) }
+                            up -= right * simd_dot(right, up)
+                            let u2 = simd_length_squared(up)
+                            if u2 > 1e-12 { up /= sqrt(u2) } else { up = SIMD3<Float>(0, 1, 0) }
+                            var forward = simd_cross(right, up)
+                            let f2 = simd_length_squared(forward)
+                            if f2 > 1e-12 { forward /= sqrt(f2) } else { forward = SIMD3<Float>(0, 0, 1) }
+                            return (right, up, forward)
+                        }()
 
                         let gizmoVerts = Self.makeSkeletonRotationGizmoRingTriangleVertices(
                             skeleton: skel,
                             jointMatricesModel: skinMats,
                             jointIndex: gizmoJoint,
                             hotAxis: item.debugGizmoHotAxis,
-                            activeAxis: item.debugGizmoActiveAxis
+                            activeAxis: item.debugGizmoActiveAxis,
+                            basisOverrideModel: basisOverrideModel
                         )
 #if DEBUG
                         if gizmoDebugLogRemaining > 0 {
@@ -2508,7 +2553,9 @@ final class Renderer {
         /// Selected joint index (child joint).
         jointIndex: Int,
         hotAxis: RenderGizmoAxis?,
-        activeAxis: RenderGizmoAxis?
+        activeAxis: RenderGizmoAxis?,
+        /// Optional override basis in MODEL space (used for screen-facing/billboard gizmo).
+        basisOverrideModel: (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>)? = nil
     ) -> [VertexPCN] {
         let parents = skeleton.jointParents
         let bindGlobals = skeleton.jointBindGlobalsModel
@@ -2552,6 +2599,20 @@ final class Renderer {
         var z = simd_cross(x, y)
         let zLen2 = simd_length_squared(z)
         if zLen2 > 1e-12 { z /= sqrt(zLen2) } else { z = SIMD3<Float>(0, 0, 1) }
+
+        if let b = basisOverrideModel {
+            // Orthonormalize override basis (removes scale/shear).
+            x = b.x
+            y = b.y
+            let xLen2 = simd_length_squared(x)
+            if xLen2 > 1e-12 { x /= sqrt(xLen2) } else { x = SIMD3<Float>(1, 0, 0) }
+            y -= x * simd_dot(x, y)
+            let yLen2 = simd_length_squared(y)
+            if yLen2 > 1e-12 { y /= sqrt(yLen2) } else { y = SIMD3<Float>(0, 1, 0) }
+            z = simd_cross(x, y)
+            let zLen2 = simd_length_squared(z)
+            if zLen2 > 1e-12 { z /= sqrt(zLen2) } else { z = SIMD3<Float>(0, 0, 1) }
+        }
 
         let boneLen = simd_length(posJ - posP)
         let radius: Float = {

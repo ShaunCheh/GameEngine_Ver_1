@@ -45,6 +45,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
     }
 
     private var gizmoTargetJoint: GizmoTargetJoint = .parent
+    private var gizmoFacingMode: RenderGizmoFacingMode = .screen
     private var gizmoSnapStepDeg: Float = 15.0
 
 #if DEBUG
@@ -101,6 +102,8 @@ final class Nier2BSkeletonViewerScene: GameScene {
         /// otherwise the frame rotates along with the joint and forms a feedback loop that can cause
         /// visible jitter (bone toggling between poses).
         var frame: GizmoFrame
+        /// Locked rotation axis in the JOINT's local space (unit), captured at drag start.
+        var axisLocal: SIMD3<Float>
         var startAngleRad: Float
         var prevAngleRad: Float
         var accumAngleRad: Float
@@ -148,6 +151,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
             debugSkeletonStyle: .rods3D(radiusModel: 0.03, sides: 10, capped: true),
             debugSkeletonPickable: true,
             debugSelectedSkeletonBone: nil,
+            debugSkeletonGizmoFacingMode: .screen,
             debugShowSkeletonRotationGizmo: true
         )
 
@@ -183,6 +187,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
             return resolveGizmoJointIndex(selectedChild: selectedChild)
         }()
         writeGizmoJointIndexToWorld(gizmoJoint)
+        writeGizmoFacingModeToWorld(gizmoFacingMode)
 
         if var st = gizmoDragState {
             // Release ends dragging.
@@ -233,12 +238,12 @@ final class Nier2BSkeletonViewerScene: GameScene {
                     case .delta:
                         let deltaApply = targetAngle - st.appliedSnapAngleRad
                         if abs(deltaApply) > 1e-7 {
-                            applyGizmoRotationDelta(jointIndex: st.jointIndex, axis: st.axis, deltaAngleRad: deltaApply)
+                            applyGizmoRotationDelta(jointIndex: st.jointIndex, axisLocal: st.axisLocal, deltaAngleRad: deltaApply)
                             st.appliedSnapAngleRad = targetAngle
                         }
                     case .absolute:
                         if abs(targetAngle - st.appliedSnapAngleRad) > 1e-7 {
-                            applyGizmoRotationAbsolute(jointIndex: st.jointIndex, axis: st.axis, angleRad: targetAngle, startExtraRot: st.startExtraRot)
+                            applyGizmoRotationAbsolute(jointIndex: st.jointIndex, axisLocal: st.axisLocal, angleRad: targetAngle, startExtraRot: st.startExtraRot)
                             st.appliedSnapAngleRad = targetAngle
                         }
                     }
@@ -287,6 +292,38 @@ final class Nier2BSkeletonViewerScene: GameScene {
                     ensureEditPoseCaches()
                     let startExtra = cachedExtraLocalRot?[gizmoJoint] ?? simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
                     let lockedFrame = GizmoFrame(center: frame.center, x: frame.x, y: frame.y, z: frame.z, radius: frame.radius)
+
+                    // Convert the chosen axis (MODEL space) into the joint's local space and lock it.
+                    let axisModel: SIMD3<Float> = {
+                        switch axis {
+                        case .x: return lockedFrame.x
+                        case .y: return lockedFrame.y
+                        case .z: return lockedFrame.z
+                        }
+                    }()
+                    let axisLocal: SIMD3<Float> = {
+                        guard let jb = jointBasisModelForJoint(gizmoJoint) else {
+                            switch axis {
+                            case .x: return SIMD3<Float>(1, 0, 0)
+                            case .y: return SIMD3<Float>(0, 1, 0)
+                            case .z: return SIMD3<Float>(0, 0, 1)
+                            }
+                        }
+                        var a = SIMD3<Float>(simd_dot(axisModel, jb.x),
+                                             simd_dot(axisModel, jb.y),
+                                             simd_dot(axisModel, jb.z))
+                        let a2 = simd_length_squared(a)
+                        if a2 > 1e-12 {
+                            a /= sqrt(a2)
+                            return a
+                        }
+                        switch axis {
+                        case .x: return SIMD3<Float>(1, 0, 0)
+                        case .y: return SIMD3<Float>(0, 1, 0)
+                        case .z: return SIMD3<Float>(0, 0, 1)
+                        }
+                    }()
+
                     if let startAngle = gizmoAngleAtPointerPx(pointerPx,
                                                               viewportRectPxTopLeft: viewportRectPxTopLeft,
                                                               frame: lockedFrame,
@@ -295,6 +332,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
                             jointIndex: gizmoJoint,
                             axis: axis,
                             frame: lockedFrame,
+                            axisLocal: axisLocal,
                             startAngleRad: startAngle,
                             prevAngleRad: startAngle,
                             accumAngleRad: 0,
@@ -440,6 +478,25 @@ final class Nier2BSkeletonViewerScene: GameScene {
                                     _ = self.ensureSkeletonDebugLoadedIfNeeded()
                                     let gizmoJoint = selectedChild.map { self.resolveGizmoJointIndex(selectedChild: $0) }
                                     self.writeGizmoJointIndexToWorld(gizmoJoint)
+                                }
+                            }
+                        ),
+                        .selectOne(
+                            id: "viewer.nier2b.skeleton.gizmoFacingMode",
+                            title: "Gizmo 朝向 / Gizmo Facing",
+                            options: [
+                                DebugMenuOption(id: "screen", title: "屏幕 / Screen (Billboard)"),
+                                DebugMenuOption(id: "local", title: "骨骼 / Local"),
+                            ],
+                            get: { [weak self] in
+                                guard let self else { return "screen" }
+                                return self.gizmoFacingMode.rawValue
+                            },
+                            set: { [weak self] newValue in
+                                guard let self else { return }
+                                if let v = RenderGizmoFacingMode(rawValue: newValue) {
+                                    self.gizmoFacingMode = v
+                                    self.writeGizmoFacingModeToWorld(v)
                                 }
                             }
                         ),
@@ -595,6 +652,12 @@ extension Nier2BSkeletonViewerScene {
         world.renderables[ownerEntity] = r
     }
 
+    private func writeGizmoFacingModeToWorld(_ mode: RenderGizmoFacingMode) {
+        guard var r = world.renderables[ownerEntity] else { return }
+        r.debugSkeletonGizmoFacingMode = mode
+        world.renderables[ownerEntity] = r
+    }
+
     private func ensureEditPoseCaches() {
         guard let skel = cachedSkeletonDebugData else { return }
         let jointCount = skel.jointParents.count
@@ -713,36 +776,54 @@ extension Nier2BSkeletonViewerScene {
         world.ragdolls.jointMatricesModel[ownerEntity] = palette
     }
 
-    private func applyGizmoRotationDelta(jointIndex j: Int, axis: GizmoAxis, deltaAngleRad: Float) {
+    private func applyGizmoRotationDelta(jointIndex j: Int, axisLocal: SIMD3<Float>, deltaAngleRad: Float) {
         ensureEditPoseCaches()
         guard var extra = cachedExtraLocalRot, j >= 0, j < extra.count else { return }
-        let axisLocal: SIMD3<Float> = {
-            switch axis {
-            case .x: return SIMD3<Float>(1, 0, 0)
-            case .y: return SIMD3<Float>(0, 1, 0)
-            case .z: return SIMD3<Float>(0, 0, 1)
-            }
-        }()
         let dq = simd_quatf(angle: deltaAngleRad, axis: axisLocal)
         extra[j] = simd_normalize(extra[j] * dq)
         cachedExtraLocalRot = extra
         rebuildPaletteAndWriteToWorld()
     }
 
-    private func applyGizmoRotationAbsolute(jointIndex j: Int, axis: GizmoAxis, angleRad: Float, startExtraRot: simd_quatf) {
+    private func applyGizmoRotationAbsolute(jointIndex j: Int, axisLocal: SIMD3<Float>, angleRad: Float, startExtraRot: simd_quatf) {
         ensureEditPoseCaches()
         guard var extra = cachedExtraLocalRot, j >= 0, j < extra.count else { return }
-        let axisLocal: SIMD3<Float> = {
-            switch axis {
-            case .x: return SIMD3<Float>(1, 0, 0)
-            case .y: return SIMD3<Float>(0, 1, 0)
-            case .z: return SIMD3<Float>(0, 0, 1)
-            }
-        }()
         let dq = simd_quatf(angle: angleRad, axis: axisLocal)
         extra[j] = simd_normalize(startExtraRot * dq)
         cachedExtraLocalRot = extra
         rebuildPaletteAndWriteToWorld()
+    }
+
+    private func jointBasisModelForJoint(_ jointIndex: Int) -> (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>)? {
+        guard let skel = cachedSkeletonDebugData else { return nil }
+        let parents = skel.jointParents
+        let bindGlobals = skel.jointBindGlobalsModel
+        let jointCount = parents.count
+        guard jointIndex >= 0,
+              jointIndex < jointCount,
+              jointCount == bindGlobals.count
+        else { return nil }
+
+        @inline(__always)
+        func jointGlobalCurrent(_ j: Int) -> simd_float4x4 {
+            if let palette = world.ragdolls.jointMatricesModel[ownerEntity], palette.count == jointCount {
+                return palette[j] * bindGlobals[j]
+            }
+            return bindGlobals[j]
+        }
+
+        let gj = jointGlobalCurrent(jointIndex)
+        var x = SIMD3<Float>(gj.columns.0.x, gj.columns.0.y, gj.columns.0.z)
+        var y = SIMD3<Float>(gj.columns.1.x, gj.columns.1.y, gj.columns.1.z)
+        let xLen2 = simd_length_squared(x)
+        if xLen2 > 1e-12 { x /= sqrt(xLen2) } else { x = SIMD3<Float>(1, 0, 0) }
+        y -= x * simd_dot(x, y)
+        let yLen2 = simd_length_squared(y)
+        if yLen2 > 1e-12 { y /= sqrt(yLen2) } else { y = SIMD3<Float>(0, 1, 0) }
+        var z = simd_cross(x, y)
+        let zLen2 = simd_length_squared(z)
+        if zLen2 > 1e-12 { z /= sqrt(zLen2) } else { z = SIMD3<Float>(0, 0, 1) }
+        return (x, y, z)
     }
 
     private func gizmoFrameForJoint(_ jointIndex: Int) -> (center: SIMD3<Float>, x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>, radius: Float)? {
@@ -776,17 +857,40 @@ extension Nier2BSkeletonViewerScene {
         // Gizmo anchor: joint connection point (not bone segment midpoint).
         let center = posJ
 
-        // Orthonormal basis from gj (matches Renderer).
-        var x = SIMD3<Float>(gj.columns.0.x, gj.columns.0.y, gj.columns.0.z)
-        var y = SIMD3<Float>(gj.columns.1.x, gj.columns.1.y, gj.columns.1.z)
-        let xLen2 = simd_length_squared(x)
-        if xLen2 > 1e-12 { x /= sqrt(xLen2) } else { x = SIMD3<Float>(1, 0, 0) }
-        y -= x * simd_dot(x, y)
-        let yLen2 = simd_length_squared(y)
-        if yLen2 > 1e-12 { y /= sqrt(yLen2) } else { y = SIMD3<Float>(0, 1, 0) }
-        var z = simd_cross(x, y)
-        let zLen2 = simd_length_squared(z)
-        if zLen2 > 1e-12 { z /= sqrt(zLen2) } else { z = SIMD3<Float>(0, 0, 1) }
+        let (x, y, z): (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) = {
+            switch gizmoFacingMode {
+            case .local:
+                // Orthonormal basis from gj.
+                var x = SIMD3<Float>(gj.columns.0.x, gj.columns.0.y, gj.columns.0.z)
+                var y = SIMD3<Float>(gj.columns.1.x, gj.columns.1.y, gj.columns.1.z)
+                let xLen2 = simd_length_squared(x)
+                if xLen2 > 1e-12 { x /= sqrt(xLen2) } else { x = SIMD3<Float>(1, 0, 0) }
+                y -= x * simd_dot(x, y)
+                let yLen2 = simd_length_squared(y)
+                if yLen2 > 1e-12 { y /= sqrt(yLen2) } else { y = SIMD3<Float>(0, 1, 0) }
+                var z = simd_cross(x, y)
+                let zLen2 = simd_length_squared(z)
+                if zLen2 > 1e-12 { z /= sqrt(zLen2) } else { z = SIMD3<Float>(0, 0, 1) }
+                return (x, y, z)
+
+            case .screen:
+                // Billboard: use camera basis in MODEL space.
+                let modelMatrix = (world.transforms[ownerEntity] ?? Transform.identity).matrix
+                let viewModel = orbitRig.viewMatrix * modelMatrix
+                let invViewModel = simd_inverse(viewModel)
+                var right = SIMD3<Float>(invViewModel.columns.0.x, invViewModel.columns.0.y, invViewModel.columns.0.z)
+                var up = SIMD3<Float>(invViewModel.columns.1.x, invViewModel.columns.1.y, invViewModel.columns.1.z)
+                let r2 = simd_length_squared(right)
+                if r2 > 1e-12 { right /= sqrt(r2) } else { right = SIMD3<Float>(1, 0, 0) }
+                up -= right * simd_dot(right, up)
+                let u2 = simd_length_squared(up)
+                if u2 > 1e-12 { up /= sqrt(u2) } else { up = SIMD3<Float>(0, 1, 0) }
+                var forward = simd_cross(right, up)
+                let f2 = simd_length_squared(forward)
+                if f2 > 1e-12 { forward /= sqrt(f2) } else { forward = SIMD3<Float>(0, 0, 1) }
+                return (right, up, forward)
+            }
+        }()
 
         let boneLen = simd_length(posJ - posP)
         let radius: Float = {

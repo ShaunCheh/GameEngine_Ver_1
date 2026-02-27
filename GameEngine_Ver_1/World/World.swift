@@ -69,6 +69,8 @@ struct RenderableComponent: Equatable {
     /// - For editing UX, we may want to drive the gizmo from the PARENT joint of that segment (e.g. upper-arm segment edits the shoulder joint).
     /// - Scene computes and writes this each frame; Renderer uses it as the gizmo anchor joint.
     var debugSkeletonGizmoJointIndex: Int?
+    /// Gizmo facing mode (screen billboard vs joint-local axes).
+    var debugSkeletonGizmoFacingMode: RenderGizmoFacingMode
     /// When true and `debugSelectedSkeletonBone != nil`, draw a rotation gizmo overlay for that bone.
     var debugShowSkeletonRotationGizmo: Bool
     /// Gizmo axis currently hovered by the pointer (for highlighting).
@@ -87,6 +89,7 @@ struct RenderableComponent: Equatable {
         debugSkeletonPickable: Bool = false,
         debugSelectedSkeletonBone: Int? = nil,
         debugSkeletonGizmoJointIndex: Int? = nil,
+        debugSkeletonGizmoFacingMode: RenderGizmoFacingMode = .local,
         debugShowSkeletonRotationGizmo: Bool = false,
         debugGizmoHotAxis: RenderGizmoAxis? = nil,
         debugGizmoActiveAxis: RenderGizmoAxis? = nil
@@ -101,6 +104,7 @@ struct RenderableComponent: Equatable {
         self.debugSkeletonPickable = debugSkeletonPickable
         self.debugSelectedSkeletonBone = debugSelectedSkeletonBone
         self.debugSkeletonGizmoJointIndex = debugSkeletonGizmoJointIndex
+        self.debugSkeletonGizmoFacingMode = debugSkeletonGizmoFacingMode
         self.debugShowSkeletonRotationGizmo = debugShowSkeletonRotationGizmo
         self.debugGizmoHotAxis = debugGizmoHotAxis
         self.debugGizmoActiveAxis = debugGizmoActiveAxis
