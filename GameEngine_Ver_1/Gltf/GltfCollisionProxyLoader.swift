@@ -32,7 +32,32 @@ struct GltfCollisionProxyLoader {
 
         do {
             let data = try Data(contentsOf: url)
+            return loadBoxProxiesFromGlb(data: data, debugName: "\(resourceName).glb", namePrefix: namePrefix)
+        } catch {
+#if DEBUG
+            print("[GltfCollisionProxyLoader] failed: \(error)")
+#endif
+            return []
+        }
+    }
+
+    /// Load collision proxy boxes from a `.glb` binary blob.
+    /// `debugName` is used only for concise debug logging.
+    static func loadBoxProxiesFromGlb(data: Data, debugName: String, namePrefix: String = "COL_") -> [BoxProxy] {
+        do {
             let glb = try GlbParser.parse(data)
+            return loadBoxProxiesFromGlb(glb: glb, debugName: debugName, namePrefix: namePrefix)
+        } catch {
+#if DEBUG
+            print("[GltfCollisionProxyLoader] failed: \(error)")
+#endif
+            return []
+        }
+    }
+
+    /// Load collision proxy boxes from already-parsed GLB chunks.
+    static func loadBoxProxiesFromGlb(glb: GlbParser.Glb, debugName: String, namePrefix: String = "COL_") -> [BoxProxy] {
+        do {
             guard let bin = glb.bin else { return [] }
             let root = try JSONDecoder().decode(GltfRoot.self, from: glb.json)
             guard let nodes = root.nodes, !nodes.isEmpty else { return [] }
@@ -126,7 +151,7 @@ struct GltfCollisionProxyLoader {
 
 #if DEBUG
             if out.isEmpty {
-                print("[GltfCollisionProxyLoader] no proxies found with prefix '\(namePrefix)' in \(resourceName).glb")
+                print("[GltfCollisionProxyLoader] no proxies found with prefix '\(namePrefix)' in \(debugName)")
             } else {
                 print("[GltfCollisionProxyLoader] proxies count=\(out.count) prefix='\(namePrefix)'")
             }
@@ -135,7 +160,7 @@ struct GltfCollisionProxyLoader {
             return out
         } catch {
 #if DEBUG
-            print("[GltfCollisionProxyLoader] failed: \(error)")
+            print("[GltfCollisionProxyLoader] failed: \(debugName) \(error)")
 #endif
             return []
         }

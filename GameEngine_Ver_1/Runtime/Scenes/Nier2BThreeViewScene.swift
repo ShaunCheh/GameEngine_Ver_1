@@ -26,9 +26,10 @@ final class Nier2BThreeViewScene: GameScene {
 
     var wantsPointerLockedToCenter: Bool { false }
 
-    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect) {
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect, assets: AssetManager) {
         _ = input
         _ = viewportRectPxTopLeft
+        _ = assets
     }
 
     func renderOutput(display: PresentationSystem.DisplayState, viewportLayout: ViewportSystem.ViewportLayout) -> SceneRenderOutput {

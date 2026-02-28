@@ -25,18 +25,22 @@ enum GltfAnimationLoader {
     }
 
     static func listAnimations(resourceName: String) -> [AnimationInfo] {
-        let clips = loadOrCacheAnimations(resourceName: resourceName)
-        return clips.enumerated().map { (i, c) in
+        listAnimations(clips: loadAnimations(resourceName: resourceName))
+    }
+
+    static func listAnimations(clips: [Clip]) -> [AnimationInfo] {
+        clips.enumerated().map { (i, c) in
             AnimationInfo(index: i, name: c.name, durationSec: c.durationSec, channelCount: c.channels.count)
         }
     }
 
     static func findFirstClipIndex(resourceName: String, nameContains needleLowercased: String) -> Int? {
-        let clips = loadOrCacheAnimations(resourceName: resourceName)
+        findFirstClipIndex(clips: loadAnimations(resourceName: resourceName), nameContains: needleLowercased)
+    }
+
+    static func findFirstClipIndex(clips: [Clip], nameContains needleLowercased: String) -> Int? {
         for (i, c) in clips.enumerated() {
-            if c.name.lowercased().contains(needleLowercased) {
-                return i
-            }
+            if c.name.lowercased().contains(needleLowercased) { return i }
         }
         return nil
     }
@@ -45,7 +49,11 @@ enum GltfAnimationLoader {
     ///
     /// - Returns: mapping from nodeIndex -> TRS overrides (only for nodes targeted by channels).
     static func sampleTRSByNode(resourceName: String, clipIndex: Int, tSec: Float) -> [Int: TRS] {
-        let clips = loadOrCacheAnimations(resourceName: resourceName)
+        let clips = loadAnimations(resourceName: resourceName)
+        return sampleTRSByNode(clips: clips, clipIndex: clipIndex, tSec: tSec)
+    }
+
+    static func sampleTRSByNode(clips: [Clip], clipIndex: Int, tSec: Float) -> [Int: TRS] {
         guard clipIndex >= 0, clipIndex < clips.count else { return [:] }
         let clip = clips[clipIndex]
         if clip.channels.isEmpty { return [:] }
@@ -86,15 +94,30 @@ enum GltfAnimationLoader {
     }
 
     static func loadNodeGraph(resourceName: String) -> NodeGraph? {
-        if let cached = nodeGraphCache[resourceName] { return cached }
-
         let url = Bundle.main.url(forResource: resourceName, withExtension: "glb")
             ?? Bundle.main.url(forResource: resourceName, withExtension: "glb", subdirectory: "GameEngine_Ver_1")
         guard let url else { return nil }
 
         do {
             let data = try Data(contentsOf: url)
+            return loadNodeGraph(data: data, debugName: "\(resourceName).glb")
+        } catch {
+            return nil
+        }
+    }
+
+    static func loadNodeGraph(data: Data, debugName: String) -> NodeGraph? {
+        do {
             let glb = try GlbParser.parse(data)
+            return loadNodeGraph(glb: glb, debugName: debugName)
+        } catch {
+            _ = debugName
+            return nil
+        }
+    }
+
+    static func loadNodeGraph(glb: GlbParser.Glb, debugName: String) -> NodeGraph? {
+        do {
             let root = try JSONDecoder().decode(GltfRoot.self, from: glb.json)
             guard let nodes = root.nodes, !nodes.isEmpty else { return nil }
 
@@ -116,28 +139,28 @@ enum GltfAnimationLoader {
                 names.append(n.name ?? "")
             }
 
-            let g = NodeGraph(parent: parent, localRest: localRest, names: names)
-            nodeGraphCache[resourceName] = g
-            return g
+            _ = debugName
+            return NodeGraph(parent: parent, localRest: localRest, names: names)
         } catch {
+            _ = debugName
             return nil
         }
     }
 
-    // MARK: - Internal representation + cache
+    // MARK: - Internal representation (cache owner: AssetManager)
 
-    private enum Path {
+    enum Path {
         case translation
         case rotation
         case scale
     }
 
-    private enum Interp {
+    enum Interp {
         case linear
         case step
     }
 
-    private struct ChannelCurve {
+    struct ChannelCurve {
         var nodeIndex: Int
         var path: Path
         var interp: Interp
@@ -158,42 +181,47 @@ enum GltfAnimationLoader {
         }
     }
 
-    private struct Clip {
+    struct Clip {
         var name: String
         var durationSec: Float
         var channels: [ChannelCurve]
     }
 
-    private static var cache: [String: [Clip]] = [:]
-    private static var nodeGraphCache: [String: NodeGraph] = [:]
-
-    private static func loadOrCacheAnimations(resourceName: String) -> [Clip] {
-        if let cached = cache[resourceName] { return cached }
-
+    static func loadAnimations(resourceName: String) -> [Clip] {
         let url = Bundle.main.url(forResource: resourceName, withExtension: "glb")
             ?? Bundle.main.url(forResource: resourceName, withExtension: "glb", subdirectory: "GameEngine_Ver_1")
         guard let url else {
 #if DEBUG
             print("[GltfAnimationLoader] GLB resource not found: \(resourceName).glb")
 #endif
-            cache[resourceName] = []
             return []
         }
 
         do {
             let data = try Data(contentsOf: url)
+            return loadAnimations(data: data, debugName: "\(resourceName).glb")
+        } catch {
+            return []
+        }
+    }
+
+    static func loadAnimations(data: Data, debugName: String) -> [Clip] {
+        do {
             let glb = try GlbParser.parse(data)
-            guard let bin = glb.bin else {
-                cache[resourceName] = []
-                return []
-            }
+            return loadAnimations(glb: glb, debugName: debugName)
+        } catch {
+            _ = debugName
+            return []
+        }
+    }
+
+    static func loadAnimations(glb: GlbParser.Glb, debugName: String) -> [Clip] {
+        do {
+            guard let bin = glb.bin else { return [] }
             let root = try JSONDecoder().decode(GltfRoot.self, from: glb.json)
-            guard let animations = root.animations, !animations.isEmpty else {
-                cache[resourceName] = []
-                return []
-            }
-            guard let accessors = root.accessors, !accessors.isEmpty else { cache[resourceName] = []; return [] }
-            guard let bufferViews = root.bufferViews, !bufferViews.isEmpty else { cache[resourceName] = []; return [] }
+            guard let animations = root.animations, !animations.isEmpty else { return [] }
+            guard let accessors = root.accessors, !accessors.isEmpty else { return [] }
+            guard let bufferViews = root.bufferViews, !bufferViews.isEmpty else { return [] }
 
             var clips: [Clip] = []
             clips.reserveCapacity(animations.count)
@@ -231,7 +259,7 @@ enum GltfAnimationLoader {
                         case "CUBICSPLINE":
 #if DEBUG
                             let animName = a.name ?? "(unnamed)"
-                            print("[GltfAnimationLoader] WARN: CUBICSPLINE not supported; falling back to LINEAR (resource=\(resourceName) anim=\(animName) node=\(nodeIndex) path=\(pathStr))")
+                            print("[GltfAnimationLoader] WARN: CUBICSPLINE not supported; falling back to LINEAR (src=\(debugName) anim=\(animName) node=\(nodeIndex) path=\(pathStr))")
 #endif
                             return .linear
                         default:
@@ -266,13 +294,9 @@ enum GltfAnimationLoader {
                 clips.append(Clip(name: clipName, durationSec: duration, channels: outChannels))
             }
 
-            cache[resourceName] = clips
             return clips
         } catch {
-#if DEBUG
-            print("[GltfAnimationLoader] Failed to load animations from \(resourceName).glb: \(error)")
-#endif
-            cache[resourceName] = []
+            _ = debugName
             return []
         }
     }

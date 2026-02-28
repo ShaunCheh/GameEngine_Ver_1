@@ -118,7 +118,7 @@ protocol GameScene: AnyObject, DebugMenuSectionProviding {
     func buildOverlayUI(ctx: SceneOverlayUIContext) -> RenderUIDrawList?
 
     /// Update scene state for one input snapshot.
-    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect)
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect, assets: AssetManager)
 
     /// Build renderer-facing output for this frame.
     func renderOutput(display: PresentationSystem.DisplayState, viewportLayout: ViewportSystem.ViewportLayout) -> SceneRenderOutput
@@ -137,6 +137,12 @@ extension GameScene {
     var wantsVirtualController: Bool { false }
 
     var wantsHudOpenMenuButton: Bool { true }
+
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect, assets: AssetManager) {
+        _ = input
+        _ = viewportRectPxTopLeft
+        _ = assets
+    }
 
     func buildOverlayUI(ctx: SceneOverlayUIContext) -> RenderUIDrawList? {
         _ = ctx

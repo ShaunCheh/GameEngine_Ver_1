@@ -17,9 +17,10 @@ final class VirtualControlsLayoutEditorScene: GameScene {
 
     func debugMenuSections() -> [DebugMenuSection] { [] }
 
-    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect) {
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect, assets: AssetManager) {
         _ = input
         _ = viewportRectPxTopLeft
+        _ = assets
         // Editor interaction is handled during overlay build for immediate visual feedback.
     }
 

@@ -13,7 +13,7 @@ enum LocomotionAnimationSystem {
     private static var didLogInPlaceMasterOnce: Set<EntityId> = []
 #endif
 
-    static func step(world: inout World, entity: EntityId, dt: Float, speedXY: Float) {
+    static func step(world: inout World, assets: AssetManager, entity: EntityId, dt: Float, speedXY: Float) {
         if dt <= 0 { return }
         guard var anim = world.animations.locomotionAnimators[entity], anim.enabled else { return }
 
@@ -46,22 +46,14 @@ enum LocomotionAnimationSystem {
 
         anim.t += dt
 
-        // Load cached skeleton lines + skinning data.
+        // Load derived asset facts (cached by AssetManager).
         let name = anim.glbResourceName
-        let skel: GltfSkeletonLoader.SkeletonLines = {
-            if let cached = world.ragdolls.cachedSkeletonLines[name] { return cached }
-            let loaded = GltfSkeletonLoader.loadSkeletonLinesFromGlb(resourceName: name)
-            let v = loaded ?? .init(jointParents: [], jointPositionsModel: [])
-            if loaded != nil { world.ragdolls.cachedSkeletonLines[name] = v }
-            return v
-        }()
-        let skin: GltfSkinningLoader.SkinningData = {
-            if let cached = world.ragdolls.cachedSkinningData[name] { return cached }
-            let loaded = GltfSkinningLoader.loadSkinningDataFromGlb(resourceName: name)
-            let v = loaded ?? .init(jointNodes: [], inverseBindMatrices: [], jointMatricesRestPose: [])
-            if loaded != nil { world.ragdolls.cachedSkinningData[name] = v }
-            return v
-        }()
+        guard let skel = assets.getOrLoadSkeletonLines(resourceName: name),
+              let skin = assets.getOrLoadSkinningData(resourceName: name)
+        else {
+            world.animations.locomotionAnimators[entity] = anim
+            return
+        }
 
         let jointCount = skel.jointParents.count
         guard jointCount > 0,
@@ -75,16 +67,18 @@ enum LocomotionAnimationSystem {
 
         let invBind = skin.inverseBindMatrices
 
-        // Sample clip TRS by node index.
-        let trsByNode = GltfAnimationLoader.sampleTRSByNode(resourceName: name, clipIndex: clipIndex, tSec: anim.t)
-
-        guard let graph = GltfAnimationLoader.loadNodeGraph(resourceName: name),
+        // Load cached clips + node graph (cached by AssetManager).
+        guard let clips = assets.getOrLoadAnimationClips(resourceName: name),
+              let graph = assets.getOrLoadNodeGraph(resourceName: name),
               !graph.localRest.isEmpty,
               graph.parent.count == graph.localRest.count
         else {
             world.animations.locomotionAnimators[entity] = anim
             return
         }
+
+        // Sample clip TRS by node index.
+        let trsByNode = GltfAnimationLoader.sampleTRSByNode(clips: clips, clipIndex: clipIndex, tSec: anim.t)
 
         // DEBUG: one-time diagnostics to locate \"mesh detaches from bones\" issues.
 #if DEBUG

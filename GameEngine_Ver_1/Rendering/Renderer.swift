@@ -257,7 +257,6 @@ final class Renderer {
     private var gizmoDebugLogRemaining: Int = 40
 #endif
 
-    private var skeletonDebugCache: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
     private let fallbackMesh: MeshGPU
     
     // Dynamic lighting uniforms (per pass).
@@ -728,22 +727,13 @@ final class Renderer {
 
     private func getOrLoadSkeletonDebugData(_ resource: RenderMeshResource) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
         guard case .glb(let name) = resource else { return nil }
-        if let cached = skeletonDebugCache[name] {
-            return cached
-        }
-        guard let loaded = GltfSkeletonDebugLoader.loadSkeletonDebugDataFromGlb(resourceName: name) else { return nil }
-        skeletonDebugCache[name] = loaded
-        return loaded
+        return assets.getOrLoadSkeletonDebugData(resourceName: name)
     }
 
     private func getOrLoadRestPoseJointMatrices(_ resource: RenderMeshResource) -> [simd_float4x4] {
-        if let dbg = getOrLoadSkeletonDebugData(resource) {
-            return dbg.jointMatricesRestPose
-        }
+        if let dbg = getOrLoadSkeletonDebugData(resource) { return dbg.jointMatricesRestPose }
         guard case .glb(let name) = resource else { return [matrix_identity_float4x4] }
-        if let skin = GltfSkinningLoader.loadSkinningDataFromGlb(resourceName: name) {
-            return skin.jointMatricesRestPose
-        }
+        if let skin = assets.getOrLoadSkinningData(resourceName: name) { return skin.jointMatricesRestPose }
         // Fallback: provide a full palette of identities so any joint index is safe.
         return Array(repeating: matrix_identity_float4x4, count: Self.maxSkinJoints)
     }

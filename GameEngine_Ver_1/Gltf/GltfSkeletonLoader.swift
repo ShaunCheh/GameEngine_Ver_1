@@ -29,7 +29,32 @@ struct GltfSkeletonLoader {
 
         do {
             let data = try Data(contentsOf: url)
+            return loadSkeletonLinesFromGlb(data: data, debugName: "\(resourceName).glb")
+        } catch {
+#if DEBUG
+            print("[GltfSkeletonLoader] Failed to load skeleton from \(resourceName).glb: \(error)")
+#endif
+            return nil
+        }
+    }
+
+    /// Load skeleton lines from a `.glb` binary blob.
+    /// `debugName` is used only for concise debug logging.
+    static func loadSkeletonLinesFromGlb(data: Data, debugName: String) -> SkeletonLines? {
+        do {
             let glb = try GlbParser.parse(data)
+            return loadSkeletonLinesFromGlb(glb: glb, debugName: debugName)
+        } catch {
+#if DEBUG
+            print("[GltfSkeletonLoader] Failed to load skeleton from \(debugName): \(error)")
+#endif
+            return nil
+        }
+    }
+
+    /// Load skeleton lines from already-parsed GLB chunks.
+    static func loadSkeletonLinesFromGlb(glb: GlbParser.Glb, debugName: String) -> SkeletonLines? {
+        do {
             let root = try JSONDecoder().decode(GltfRoot.self, from: glb.json)
 
             guard let nodes = root.nodes, !nodes.isEmpty else { return nil }
@@ -102,7 +127,7 @@ struct GltfSkeletonLoader {
             return SkeletonLines(jointParents: jointParents, jointPositionsModel: jointPositions)
         } catch {
 #if DEBUG
-            print("[GltfSkeletonLoader] Failed to load skeleton from \(resourceName).glb: \(error)")
+            print("[GltfSkeletonLoader] Failed to load skeleton from \(debugName): \(error)")
 #endif
             return nil
         }

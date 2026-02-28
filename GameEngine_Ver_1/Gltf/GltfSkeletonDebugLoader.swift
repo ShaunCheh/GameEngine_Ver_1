@@ -45,10 +45,35 @@ struct GltfSkeletonDebugLoader {
 
         do {
             let data = try Data(contentsOf: url)
+            return loadSkeletonDebugDataFromGlb(data: data, debugName: "\(resourceName).glb")
+        } catch {
+#if DEBUG
+            print("[GltfSkeletonDebugLoader] Failed to load skeleton debug from \(resourceName).glb: \(error)")
+#endif
+            return nil
+        }
+    }
+
+    /// Load skeleton debug data from a `.glb` binary blob.
+    /// `debugName` is used only for concise debug logging.
+    static func loadSkeletonDebugDataFromGlb(data: Data, debugName: String) -> SkeletonDebugData? {
+        do {
             let glb = try GlbParser.parse(data)
+            return loadSkeletonDebugDataFromGlb(glb: glb, debugName: debugName)
+        } catch {
+#if DEBUG
+            print("[GltfSkeletonDebugLoader] Failed to load skeleton debug from \(debugName): \(error)")
+#endif
+            return nil
+        }
+    }
+
+    /// Load skeleton debug data from already-parsed GLB chunks.
+    static func loadSkeletonDebugDataFromGlb(glb: GlbParser.Glb, debugName: String) -> SkeletonDebugData? {
+        do {
             guard let bin = glb.bin else {
 #if DEBUG
-                print("[GltfSkeletonDebugLoader] GLB missing BIN chunk: \(resourceName).glb")
+                print("[GltfSkeletonDebugLoader] GLB missing BIN chunk: \(debugName)")
 #endif
                 return nil
             }
@@ -153,7 +178,7 @@ struct GltfSkeletonDebugLoader {
             )
         } catch {
 #if DEBUG
-            print("[GltfSkeletonDebugLoader] Failed to load skeleton debug from \(resourceName).glb: \(error)")
+            print("[GltfSkeletonDebugLoader] Failed to load skeleton debug from \(debugName): \(error)")
 #endif
             return nil
         }

@@ -17,6 +17,11 @@ struct AssetBlobKey: Hashable {
     var ext: String
 }
 
+struct CollisionProxyKey: Hashable {
+    var resourceName: String
+    var namePrefix: String
+}
+
 /// Centralized asset manager (Scheme C, Phase 1):
 /// - Owns MeshGPU caching (replaces Renderer.meshCache / meshCacheSkinned).
 /// - Bundle-only source for now, but IO/Locator are injected to reserve FS/remote extensions.
@@ -34,6 +39,25 @@ final class AssetManager {
 
     private var glbChunksCache: [String: GlbParser.Glb] = [:]
     private var glbChunksFailed: Set<String> = []
+
+    // Derived resources (Scheme C Phase C).
+    private var skeletonLinesCache: [String: GltfSkeletonLoader.SkeletonLines] = [:]
+    private var skeletonLinesFailed: Set<String> = []
+
+    private var skinningDataCache: [String: GltfSkinningLoader.SkinningData] = [:]
+    private var skinningDataFailed: Set<String> = []
+
+    private var skeletonDebugCache: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
+    private var skeletonDebugFailed: Set<String> = []
+
+    private var animationClipsCache: [String: [GltfAnimationLoader.Clip]] = [:]
+    private var animationClipsFailed: Set<String> = []
+
+    private var nodeGraphCache: [String: GltfAnimationLoader.NodeGraph] = [:]
+    private var nodeGraphFailed: Set<String> = []
+
+    private var collisionProxyCache: [CollisionProxyKey: [GltfCollisionProxyLoader.BoxProxy]] = [:]
+    private var collisionProxyFailed: Set<CollisionProxyKey> = []
 
     struct StatsSnapshot: Equatable {
         struct CacheStats: Equatable {
@@ -127,6 +151,99 @@ final class AssetManager {
             glbChunksCounters.failures += 1
             return nil
         }
+    }
+
+    func getOrLoadSkeletonLines(resourceName: String) -> GltfSkeletonLoader.SkeletonLines? {
+        if let cached = skeletonLinesCache[resourceName] { return cached }
+        if skeletonLinesFailed.contains(resourceName) { return nil }
+        guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
+            skeletonLinesFailed.insert(resourceName)
+            return nil
+        }
+        guard let loaded = GltfSkeletonLoader.loadSkeletonLinesFromGlb(glb: glb, debugName: "\(resourceName).glb") else {
+            skeletonLinesFailed.insert(resourceName)
+            return nil
+        }
+        skeletonLinesCache[resourceName] = loaded
+        return loaded
+    }
+
+    func getOrLoadSkinningData(resourceName: String) -> GltfSkinningLoader.SkinningData? {
+        if let cached = skinningDataCache[resourceName] { return cached }
+        if skinningDataFailed.contains(resourceName) { return nil }
+        guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
+            skinningDataFailed.insert(resourceName)
+            return nil
+        }
+        guard let loaded = GltfSkinningLoader.loadSkinningDataFromGlb(glb: glb, debugName: "\(resourceName).glb") else {
+            skinningDataFailed.insert(resourceName)
+            return nil
+        }
+        skinningDataCache[resourceName] = loaded
+        return loaded
+    }
+
+    func getOrLoadSkeletonDebugData(resourceName: String) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
+        if let cached = skeletonDebugCache[resourceName] { return cached }
+        if skeletonDebugFailed.contains(resourceName) { return nil }
+        guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
+            skeletonDebugFailed.insert(resourceName)
+            return nil
+        }
+        guard let loaded = GltfSkeletonDebugLoader.loadSkeletonDebugDataFromGlb(glb: glb, debugName: "\(resourceName).glb") else {
+            skeletonDebugFailed.insert(resourceName)
+            return nil
+        }
+        skeletonDebugCache[resourceName] = loaded
+        return loaded
+    }
+
+    func getOrLoadAnimationClips(resourceName: String) -> [GltfAnimationLoader.Clip]? {
+        if let cached = animationClipsCache[resourceName] { return cached }
+        if animationClipsFailed.contains(resourceName) { return nil }
+        guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
+            animationClipsFailed.insert(resourceName)
+            return nil
+        }
+        let clips = GltfAnimationLoader.loadAnimations(glb: glb, debugName: "\(resourceName).glb")
+        if clips.isEmpty {
+            animationClipsFailed.insert(resourceName)
+            return nil
+        }
+        animationClipsCache[resourceName] = clips
+        return clips
+    }
+
+    func getOrLoadNodeGraph(resourceName: String) -> GltfAnimationLoader.NodeGraph? {
+        if let cached = nodeGraphCache[resourceName] { return cached }
+        if nodeGraphFailed.contains(resourceName) { return nil }
+        guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
+            nodeGraphFailed.insert(resourceName)
+            return nil
+        }
+        guard let graph = GltfAnimationLoader.loadNodeGraph(glb: glb, debugName: "\(resourceName).glb") else {
+            nodeGraphFailed.insert(resourceName)
+            return nil
+        }
+        nodeGraphCache[resourceName] = graph
+        return graph
+    }
+
+    func getOrLoadCollisionProxies(resourceName: String, namePrefix: String = "COL_") -> [GltfCollisionProxyLoader.BoxProxy] {
+        let key = CollisionProxyKey(resourceName: resourceName, namePrefix: namePrefix)
+        if let cached = collisionProxyCache[key] { return cached }
+        if collisionProxyFailed.contains(key) { return [] }
+        guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
+            collisionProxyFailed.insert(key)
+            return []
+        }
+        let proxies = GltfCollisionProxyLoader.loadBoxProxiesFromGlb(glb: glb, debugName: "\(resourceName).glb", namePrefix: namePrefix)
+        if proxies.isEmpty {
+            collisionProxyFailed.insert(key)
+            return []
+        }
+        collisionProxyCache[key] = proxies
+        return proxies
     }
 
     func statsSnapshot() -> StatsSnapshot {

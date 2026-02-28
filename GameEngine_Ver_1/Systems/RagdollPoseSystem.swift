@@ -11,7 +11,7 @@ enum RagdollPoseSystem {
     private static var didLogDiagnosticsOnce: Set<EntityId> = []
 #endif
 
-    static func step(world: inout World) {
+    static func step(world: inout World, assets: AssetManager) {
         if world.ragdolls.ragdolls.isEmpty { return }
 
         // Iterate deterministically by entity creation order.
@@ -21,21 +21,10 @@ enum RagdollPoseSystem {
 
             let name = rag.glbResourceName
 
-            // Cache skeleton lines (jointParents) + skinning data (inverseBind + restPose).
-            let skel: GltfSkeletonLoader.SkeletonLines = {
-                if let cached = world.ragdolls.cachedSkeletonLines[name] { return cached }
-                let loaded = GltfSkeletonLoader.loadSkeletonLinesFromGlb(resourceName: name)
-                let v = loaded ?? .init(jointParents: [], jointPositionsModel: [])
-                if loaded != nil { world.ragdolls.cachedSkeletonLines[name] = v }
-                return v
-            }()
-            let skin: GltfSkinningLoader.SkinningData = {
-                if let cached = world.ragdolls.cachedSkinningData[name] { return cached }
-                let loaded = GltfSkinningLoader.loadSkinningDataFromGlb(resourceName: name)
-                let v = loaded ?? .init(jointNodes: [], inverseBindMatrices: [], jointMatricesRestPose: [])
-                if loaded != nil { world.ragdolls.cachedSkinningData[name] = v }
-                return v
-            }()
+            // Derived asset facts are cached by AssetManager (Scheme C).
+            guard let skel = assets.getOrLoadSkeletonLines(resourceName: name),
+                  let skin = assets.getOrLoadSkinningData(resourceName: name)
+            else { continue }
 
             guard !skel.jointParents.isEmpty,
                   skin.inverseBindMatrices.count == skel.jointParents.count,

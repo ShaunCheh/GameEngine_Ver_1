@@ -386,7 +386,7 @@ final class SceneStackGameInstance: GameInstance {
             }
 #endif
 
-            s.update(input: sceneInput, viewportRectPxTopLeft: mainViewportRectPx)
+            s.update(input: sceneInput, viewportRectPxTopLeft: mainViewportRectPx, assets: ctx.assets)
         }
 
         // Pointer capture (FPS-style): lock cursor to window center in Fly mode (macOS).

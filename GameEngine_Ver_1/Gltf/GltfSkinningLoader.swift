@@ -31,10 +31,35 @@ struct GltfSkinningLoader {
 
         do {
             let data = try Data(contentsOf: url)
+            return loadSkinningDataFromGlb(data: data, debugName: "\(resourceName).glb")
+        } catch {
+#if DEBUG
+            print("[GltfSkinningLoader] Failed to load skinning from \(resourceName).glb: \(error)")
+#endif
+            return nil
+        }
+    }
+
+    /// Load skinning data from a `.glb` binary blob.
+    /// `debugName` is used only for concise debug logging.
+    static func loadSkinningDataFromGlb(data: Data, debugName: String) -> SkinningData? {
+        do {
             let glb = try GlbParser.parse(data)
+            return loadSkinningDataFromGlb(glb: glb, debugName: debugName)
+        } catch {
+#if DEBUG
+            print("[GltfSkinningLoader] Failed to load skinning from \(debugName): \(error)")
+#endif
+            return nil
+        }
+    }
+
+    /// Load skinning data from already-parsed GLB chunks.
+    static func loadSkinningDataFromGlb(glb: GlbParser.Glb, debugName: String) -> SkinningData? {
+        do {
             guard let bin = glb.bin else {
 #if DEBUG
-                print("[GltfSkinningLoader] GLB missing BIN chunk: \(resourceName).glb")
+                print("[GltfSkinningLoader] GLB missing BIN chunk: \(debugName)")
 #endif
                 return nil
             }
@@ -101,7 +126,7 @@ struct GltfSkinningLoader {
                                 jointMatricesRestPose: jointMats)
         } catch {
 #if DEBUG
-            print("[GltfSkinningLoader] Failed to load skinning from \(resourceName).glb: \(error)")
+            print("[GltfSkinningLoader] Failed to load skinning from \(debugName): \(error)")
 #endif
             return nil
         }

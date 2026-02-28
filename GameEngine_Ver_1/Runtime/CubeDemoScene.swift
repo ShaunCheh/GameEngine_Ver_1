@@ -23,6 +23,11 @@ final class CubeDemoScene {
     private let cameraEntity: EntityId
     private let orbitConfig = OrbitCameraControllerConfig()
 
+    // Scheme C Phase C: ragdoll build requires AssetManager; build lazily on first update.
+    private let ragdollOwnerEntity: EntityId
+    private let ragdollOriginWorld: SIMD3<Float>
+    private var didInitRagdoll: Bool = false
+
     private var orbitRig: OrbitCameraRig {
         get { world.cameras.orbitRigs[cameraEntity] ?? OrbitCameraRig(target: SIMD3<Float>(0, 0, 0), distance: 3) }
         set { world.cameras.orbitRigs[cameraEntity] = newValue }
@@ -89,11 +94,28 @@ final class CubeDemoScene {
                 debugDrawAxes: false,
                 debugDrawSkeleton: true
             )
+            self.ragdollOwnerEntity = owner
+            self.ragdollOriginWorld = origin
+        }
+
+        self.world = w
+        self.cameraEntity = camera
+        updateViewMatrix()
+    }
+
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect, assets: AssetManager) {
+        // Important: InputSnapshot contains per-drain deltas; ensure we consume them once.
+        guard input.serial != lastConsumedInputSerial else { return }
+        lastConsumedInputSerial = input.serial
+
+        if !didInitRagdoll {
+            didInitRagdoll = true
             _ = RagdollBuildSystem.buildFromGlbSkeleton(
-                world: &w,
-                owner: owner,
+                world: &world,
+                assets: assets,
+                owner: ragdollOwnerEntity,
                 glbResourceName: "fbx-nier",
-                originWorld: origin,
+                originWorld: ragdollOriginWorld,
                 basisRotationWorld: simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1)),
                 modelScale: 1.0,
                 config: .init(
@@ -110,16 +132,6 @@ final class CubeDemoScene {
             )
         }
 
-        self.world = w
-        self.cameraEntity = camera
-        updateViewMatrix()
-    }
-
-    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect) {
-        // Important: InputSnapshot contains per-drain deltas; ensure we consume them once.
-        guard input.serial != lastConsumedInputSerial else { return }
-        lastConsumedInputSerial = input.serial
-
         CameraControllerSystem.step(
             world: &world,
             input: input,
@@ -129,7 +141,7 @@ final class CubeDemoScene {
 
         WorldLightingSystem.step(world: &world)
         WorldXPBDPhysicsSystem.step(world: &world, dt: 1.0 / 60.0)
-        RagdollPoseSystem.step(world: &world)
+        RagdollPoseSystem.step(world: &world, assets: assets)
         DebugDrawSystem.step(world: &world)
         var cfg = PhysicsDebugDrawSystem.Config()
         cfg.sphereSegments = 12 // reduce line count for dense ragdolls

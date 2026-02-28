@@ -40,9 +40,10 @@ final class MenuScene: GameScene {
         return nil
     }
 
-    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect) {
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect, assets: AssetManager) {
         _ = input
         _ = viewportRectPxTopLeft
+        _ = assets
         // Menu interaction is handled during UI build (ImmediateUI), not here.
     }
 

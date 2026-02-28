@@ -29,6 +29,7 @@ enum RagdollBuildSystem {
     @discardableResult
     static func buildFromGlbSkeleton(
         world: inout World,
+        assets: AssetManager,
         owner: EntityId,
         glbResourceName: String,
         originWorld: SIMD3<Float>,
@@ -36,7 +37,7 @@ enum RagdollBuildSystem {
         modelScale: Float = 1.0,
         config: BuildConfig = .init()
     ) -> RagdollComponent? {
-        guard let skel = GltfSkeletonLoader.loadSkeletonLinesFromGlb(resourceName: glbResourceName) else {
+        guard let skel = assets.getOrLoadSkeletonLines(resourceName: glbResourceName) else {
             return nil
         }
 

@@ -180,6 +180,9 @@ final class Nier2BScene: GameScene {
     private var collisionProxyBoxesModel: [GltfCollisionProxyLoader.BoxProxy] = []
 #endif
 
+    // Scheme C Phase C: lazy derived-asset init (proxies + animation indices) now that `update(...)` receives AssetManager.
+    private var didInitDerivedAssets: Bool = false
+
     init() {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
                                 modelMatrix: matrix_identity_float4x4)
@@ -188,9 +191,6 @@ final class Nier2BScene: GameScene {
         // Debug-only GLB validation: verify the current character mesh contains skinning data (skins/joints/IBMs + JOINTS_0/WEIGHTS_0).
         // This helps confirm whether the XPBD ragdoll + skinned-mesh binding plan is feasible with the current asset export.
         GltfAssetValidator.logGlbSummaryOnce(resourceName: "fbx-nier", maxJointsSupported: 256)
-
-        // Debug-only: load collision proxy boxes authored in Blender (e.g. `COL_foot`).
-        collisionProxyBoxesModel = GltfCollisionProxyLoader.loadBoxProxiesFromGlb(resourceName: "fbx-nier", namePrefix: "COL_")
 #endif
 
         var w = World()
@@ -242,27 +242,16 @@ final class Nier2BScene: GameScene {
         // - Fallback: legacy sphere body.
         let character = w.createEntity()
         do {
-            let proxies = GltfCollisionProxyLoader.loadBoxProxiesFromGlb(resourceName: "fbx-nier", namePrefix: "COL_")
-            if !proxies.isEmpty {
-                // COL mode: root transform is the body pose; proxies are model-space boxes.
-                characterCollisionMode = .colProxyCompoundOBB
-                let startPos = SIMD3<Float>(0, 0, 0.5)
-                w.transforms[character] = Transform(position: startPos)
-                w.physics.collisionProxyCharacters[character] = CollisionProxyCharacterComponent(
-                    proxiesModel: proxies,
-                    velocity: .zero,
-                    isGrounded: false,
-                    solverIterations: 6
-                )
-            } else {
-                // Fallback: sphere.
-                characterCollisionMode = .sphere
-                var body = PhysicsSphereBody(position: SIMD3<Float>(0, 0, 0), radius: 0.25)
-                body.position.z = max(body.radius, body.position.z) // keep above ground
-                body.velocity = .zero
-                w.physics.sphereBodies[character] = SphereBodyComponent(body)
-                w.transforms[character] = Transform(position: body.position)
-            }
+            // Phase C change:
+            // - Scene init has no `AssetManager` access; derived GLB resources (COL proxies / animation clip list) will be
+            //   lazily initialized on the first `update(...)` where `assets` is available.
+            // - Fallback: start with a legacy sphere body; if proxies exist we will upgrade to proxy collider on first update.
+            characterCollisionMode = .sphere
+            var body = PhysicsSphereBody(position: SIMD3<Float>(0, 0, 0), radius: 0.25)
+            body.position.z = max(body.radius, body.position.z) // keep above ground
+            body.velocity = .zero
+            w.physics.sphereBodies[character] = SphereBodyComponent(body)
+            w.transforms[character] = Transform(position: body.position)
             w.renderables[character] = RenderableComponent(
                 mesh: objectMesh,
                 shading: objectShading,
@@ -275,21 +264,9 @@ final class Nier2BScene: GameScene {
             // Scheme A (walk animation from GLB): attach a locomotion animator.
             do {
                 var anim = LocomotionAnimatorComponent(glbResourceName: "fbx-nier")
-#if DEBUG
-                let infos = GltfAnimationLoader.listAnimations(resourceName: "fbx-nier")
-                if infos.isEmpty {
-                    print("[GltfAnimation] fbx-nier animations=0")
-                } else {
-                    print("[GltfAnimation] fbx-nier animations=\(infos.count)")
-                    for i in infos {
-                        let nm = i.name.isEmpty ? "(unnamed)" : i.name
-                        print("[GltfAnimation] clip[\(i.index)] name=\(nm) duration=\(i.durationSec) channels=\(i.channelCount)")
-                    }
-                }
-#endif
-                anim.walkClipIndex = GltfAnimationLoader.findFirstClipIndex(resourceName: "fbx-nier", nameContains: "walk") ?? 0
-                anim.idleClipIndex = GltfAnimationLoader.findFirstClipIndex(resourceName: "fbx-nier", nameContains: "idle")
-                    ?? GltfAnimationLoader.findFirstClipIndex(resourceName: "fbx-nier", nameContains: "stand")
+                // Clip indices are resolved lazily once `assets` is available (Scheme C).
+                anim.walkClipIndex = 0
+                anim.idleClipIndex = nil
                 w.animations.locomotionAnimators[character] = anim
             }
         }
@@ -331,10 +308,12 @@ final class Nier2BScene: GameScene {
         updateViewMatrix()
     }
 
-    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect) {
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect, assets: AssetManager) {
         // Important: InputSnapshot contains per-drain deltas; ensure we consume them once.
         guard input.serial != lastConsumedInputSerial else { return }
         lastConsumedInputSerial = input.serial
+
+        ensureDerivedAssetsInitializedIfNeeded(assets: assets)
 
         // Frame delta time (used by fly camera movement).
         let now = CACurrentMediaTime()
@@ -380,7 +359,7 @@ final class Nier2BScene: GameScene {
                 exitCharacterRagdoll()
                 print("[Ragdoll] state=animated")
             } else {
-                enterCharacterRagdoll()
+                enterCharacterRagdoll(assets: assets)
                 print("[Ragdoll] state=ragdoll")
             }
         }
@@ -413,7 +392,7 @@ final class Nier2BScene: GameScene {
             updateFly(input: input, dt: dt)
 
         case .thirdPerson:
-            updateThirdPerson(input: input, dt: dt)
+            updateThirdPerson(input: input, dt: dt, assets: assets)
         }
 
 #if os(macOS)
@@ -423,7 +402,7 @@ final class Nier2BScene: GameScene {
         // Phase 1 (XPBD rigid bodies): step capsule bodies regardless of camera mode.
         WorldXPBDPhysicsSystem.step(world: &world, dt: dt)
         // Phase 4: compute ragdoll-driven joint palettes for skinned meshes.
-        RagdollPoseSystem.step(world: &world)
+        RagdollPoseSystem.step(world: &world, assets: assets)
 
         WorldLightingSystem.step(world: &world)
         DebugDrawSystem.step(world: &world)
@@ -438,6 +417,52 @@ final class Nier2BScene: GameScene {
 #if DEBUG
         debugLogCameraIfNeeded(now: now)
 #endif
+    }
+
+    private func ensureDerivedAssetsInitializedIfNeeded(assets: AssetManager) {
+        if didInitDerivedAssets { return }
+        didInitDerivedAssets = true
+
+        let glbName = "fbx-nier"
+
+        // 1) Collision proxies (COL_* boxes).
+        let proxies = assets.getOrLoadCollisionProxies(resourceName: glbName, namePrefix: "COL_")
+#if DEBUG
+        collisionProxyBoxesModel = proxies
+#endif
+        if !proxies.isEmpty, characterCollisionMode != .colProxyCompoundOBB {
+            characterCollisionMode = .colProxyCompoundOBB
+            // Remove legacy sphere body and replace with proxy collider component.
+            world.physics.sphereBodies[characterEntity] = nil
+            world.physics.collisionProxyCharacters[characterEntity] = CollisionProxyCharacterComponent(
+                proxiesModel: proxies,
+                velocity: .zero,
+                isGrounded: false,
+                solverIterations: 6
+            )
+        }
+
+        // 2) Animation clip indices (walk/idle).
+        if var anim = world.animations.locomotionAnimators[characterEntity] {
+            if let clips = assets.getOrLoadAnimationClips(resourceName: glbName) {
+#if DEBUG
+                let infos = GltfAnimationLoader.listAnimations(clips: clips)
+                if infos.isEmpty {
+                    print("[GltfAnimation] \(glbName) animations=0")
+                } else {
+                    print("[GltfAnimation] \(glbName) animations=\(infos.count)")
+                    for i in infos {
+                        let nm = i.name.isEmpty ? "(unnamed)" : i.name
+                        print("[GltfAnimation] clip[\(i.index)] name=\(nm) duration=\(i.durationSec) channels=\(i.channelCount)")
+                    }
+                }
+#endif
+                anim.walkClipIndex = GltfAnimationLoader.findFirstClipIndex(clips: clips, nameContains: "walk") ?? 0
+                anim.idleClipIndex = GltfAnimationLoader.findFirstClipIndex(clips: clips, nameContains: "idle")
+                    ?? GltfAnimationLoader.findFirstClipIndex(clips: clips, nameContains: "stand")
+                world.animations.locomotionAnimators[characterEntity] = anim
+            }
+        }
     }
 
 #if DEBUG
@@ -502,7 +527,7 @@ final class Nier2BScene: GameScene {
         world.ragdolls.jointMatricesModel[owner] = nil
     }
 
-    private func enterCharacterRagdoll() {
+    private func enterCharacterRagdoll(assets: AssetManager) {
         // Disable third-person controller.
         if var c = world.physics.thirdPersonControllers[characterEntity] {
             c.enabled = false
@@ -529,6 +554,7 @@ final class Nier2BScene: GameScene {
 
         _ = RagdollBuildSystem.buildFromGlbSkeleton(
             world: &world,
+            assets: assets,
             owner: characterEntity,
             glbResourceName: "fbx-nier",
             originWorld: origin,
@@ -690,8 +716,9 @@ final class Nier2BScene: GameScene {
 #endif
     }
 
-    private func updateThirdPerson(input: InputSystem.InputSnapshot, dt: Float) {
+    private func updateThirdPerson(input: InputSystem.InputSnapshot, dt: Float, assets: AssetManager) {
         let worldUp = SIMD3<Float>(0, 0, 1)
+        _ = assets
 
         // Mouse look (yaw/pitch around the entity pivot).
         let dx = Float(input.pointerDeltaPx.x)
@@ -876,7 +903,7 @@ final class Nier2BScene: GameScene {
 
             // Walk animation (Scheme A): drive skinning palette from GLB animation when moving.
             let speedXY = sqrt(velocityAfter.x * velocityAfter.x + velocityAfter.y * velocityAfter.y)
-            LocomotionAnimationSystem.step(world: &world, entity: characterEntity, dt: fixedDt, speedXY: speedXY)
+            LocomotionAnimationSystem.step(world: &world, assets: assets, entity: characterEntity, dt: fixedDt, speedXY: speedXY)
 
             // Facing (Scheme A): when moving, rotate the MODEL around worldUp so that its forward
             // aligns with the move direction on the world XY plane (natural third-person look).

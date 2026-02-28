@@ -20,8 +20,8 @@ final class PlaceholderViewerScene: GameScene {
 
     var wantsPointerLockedToCenter: Bool { inner.wantsPointerLockedToCenter }
 
-    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect) {
-        inner.update(input: input, viewportRectPxTopLeft: viewportRectPxTopLeft)
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect, assets: AssetManager) {
+        inner.update(input: input, viewportRectPxTopLeft: viewportRectPxTopLeft, assets: assets)
     }
 
     func renderOutput(display: PresentationSystem.DisplayState, viewportLayout: ViewportSystem.ViewportLayout) -> SceneRenderOutput {

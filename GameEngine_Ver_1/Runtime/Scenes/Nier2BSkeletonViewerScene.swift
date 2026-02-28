@@ -192,7 +192,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
         self.ownerEntity = owner
     }
 
-    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect) {
+    func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect, assets: AssetManager) {
         // Important: InputSnapshot contains per-drain deltas; ensure we consume them once.
         guard input.serial != lastConsumedInputSerial else { return }
         lastConsumedInputSerial = input.serial
@@ -211,7 +211,7 @@ final class Nier2BSkeletonViewerScene: GameScene {
         let selectedChild = world.renderables[ownerEntity]?.debugSelectedSkeletonBone
         let gizmoJoint: Int? = {
             guard let selectedChild else { return nil }
-            _ = ensureSkeletonDebugLoadedIfNeeded()
+            _ = ensureSkeletonDebugLoadedIfNeeded(assets: assets)
             return resolveGizmoJointIndex(selectedChild: selectedChild)
         }()
         writeGizmoJointIndexToWorld(gizmoJoint)
@@ -533,7 +533,6 @@ final class Nier2BSkeletonViewerScene: GameScene {
                                     self.gizmoTargetJoint = v
                                     // Update renderer gizmo anchor immediately.
                                     let selectedChild = self.world.renderables[self.ownerEntity]?.debugSelectedSkeletonBone
-                                    _ = self.ensureSkeletonDebugLoadedIfNeeded()
                                     let gizmoJoint = selectedChild.map { self.resolveGizmoJointIndex(selectedChild: $0) }
                                     self.writeGizmoJointIndexToWorld(gizmoJoint)
                                 }
@@ -682,10 +681,10 @@ extension Nier2BSkeletonViewerScene {
     // MARK: - Gizmo interaction (CPU)
 
     @discardableResult
-    private func ensureSkeletonDebugLoadedIfNeeded() -> GltfSkeletonDebugLoader.SkeletonDebugData? {
+    private func ensureSkeletonDebugLoadedIfNeeded(assets: AssetManager) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
         if cachedSkeletonDebugData == nil {
             if let r = world.renderables[ownerEntity], case .glb(let name) = r.mesh {
-                cachedSkeletonDebugData = GltfSkeletonDebugLoader.loadSkeletonDebugDataFromGlb(resourceName: name)
+                cachedSkeletonDebugData = assets.getOrLoadSkeletonDebugData(resourceName: name)
             }
         }
         return cachedSkeletonDebugData
@@ -697,7 +696,7 @@ extension Nier2BSkeletonViewerScene {
     /// - CPU picking + overlay highlight must use ONLY the current palette (no restPose fallback).
     /// - Therefore we initialize the palette to an equivalent rest pose if missing.
     private func ensureEditPaletteInitializedIfNeeded() {
-        _ = ensureSkeletonDebugLoadedIfNeeded()
+        // Caller ensures skeleton debug is loaded when needed; we avoid IO here.
         guard let skel = cachedSkeletonDebugData else { return }
         let jointCount = skel.jointParents.count
         if let palette = world.ragdolls.jointMatricesModel[ownerEntity], palette.count == jointCount {
@@ -1664,7 +1663,6 @@ extension Nier2BSkeletonViewerScene {
         r.debugSelectedSkeletonBone = jointIndex
         // Keep renderer gizmo anchor joint in sync with selection + current target mode.
         if let j = jointIndex {
-            _ = ensureSkeletonDebugLoadedIfNeeded()
             r.debugSkeletonGizmoJointIndex = resolveGizmoJointIndex(selectedChild: j)
         } else {
             r.debugSkeletonGizmoJointIndex = nil
