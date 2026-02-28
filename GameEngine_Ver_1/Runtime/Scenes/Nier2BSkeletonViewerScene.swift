@@ -39,6 +39,18 @@ final class Nier2BSkeletonViewerScene: GameScene {
     }
 
     private var gizmoDragMode: GizmoDragMode = .delta
+
+    enum GizmoPanelAnchorMode: String, Equatable {
+        case followGizmo
+        case freeFloating
+    }
+
+    // Panel position mode:
+    // - followGizmo: attach panel near the gizmo (existing behavior)
+    // - freeFloating: fixed top-right (safe area) placement
+    //
+    // NOTE: In freeFloating mode we intentionally do NOT support dragging the panel yet.
+    private var gizmoPanelAnchorMode: GizmoPanelAnchorMode = .freeFloating
     enum GizmoTargetJoint: String, Equatable {
         case parent
         case child
@@ -543,6 +555,24 @@ final class Nier2BSkeletonViewerScene: GameScene {
                                 if let v = RenderGizmoFacingMode(rawValue: newValue) {
                                     self.gizmoFacingMode = v
                                     self.writeGizmoFacingModeToWorld(v)
+                                }
+                            }
+                        ),
+                        .selectOne(
+                            id: "viewer.nier2b.skeleton.gizmoPanelAnchor",
+                            title: "Gizmo 面板定位 / Gizmo Panel Anchor",
+                            options: [
+                                DebugMenuOption(id: "freeFloating", title: "自由浮动 / Free Floating（右上）"),
+                                DebugMenuOption(id: "followGizmo", title: "跟随 Gizmo / Follow Gizmo"),
+                            ],
+                            get: { [weak self] in
+                                guard let self else { return "freeFloating" }
+                                return self.gizmoPanelAnchorMode.rawValue
+                            },
+                            set: { [weak self] newValue in
+                                guard let self else { return }
+                                if let v = GizmoPanelAnchorMode(rawValue: newValue) {
+                                    self.gizmoPanelAnchorMode = v
                                 }
                             }
                         ),
@@ -1264,23 +1294,44 @@ extension Nier2BSkeletonViewerScene {
                     return CGPoint(x: px, y: py)
                 }
 
-                if let centerPx = projectToScreenPx(frame.center) {
-                    let s = max(1.0, ctx.display.scale)
-                    let ui = ctx.ui
+                let s = max(1.0, ctx.display.scale)
+                let ui = ctx.ui
 
-                    let panelW = min(max(260 * s, 1), vp.width * 0.55)
-                    let contentH = ui.style.padding * 2
-                        + (ui.style.widgetHeight + ui.style.itemSpacing) * 3
-                    let panelH = ui.style.panelTitleHeight + contentH
-                    let offsetX = (16 * s)
-                    let offsetY = (-panelH * 0.5)
-                    var panelX = centerPx.x + offsetX
-                    var panelY = centerPx.y + offsetY
+                let panelW = min(max(260 * s, 1), vp.width * 0.55)
+                let contentH = ui.style.padding * 2
+                    + (ui.style.widgetHeight + ui.style.itemSpacing) * 3
+                let panelH = ui.style.panelTitleHeight + contentH
 
-                    // Clamp into viewport region.
-                    panelX = min(max(panelX, vp.minX + 8 * s), vp.maxX - panelW - 8 * s)
-                    panelY = min(max(panelY, vp.minY + 8 * s), vp.maxY - panelH - 8 * s)
-                    let panel = CGRect(x: panelX, y: panelY, width: panelW, height: panelH)
+                let panel: CGRect? = {
+                    switch gizmoPanelAnchorMode {
+                    case .followGizmo:
+                        guard let centerPx = projectToScreenPx(frame.center) else { return nil }
+                        let offsetX = (16 * s)
+                        let offsetY = (-panelH * 0.5)
+                        var panelX = centerPx.x + offsetX
+                        var panelY = centerPx.y + offsetY
+
+                        // Clamp into viewport region.
+                        panelX = min(max(panelX, vp.minX + 8 * s), vp.maxX - panelW - 8 * s)
+                        panelY = min(max(panelY, vp.minY + 8 * s), vp.maxY - panelH - 8 * s)
+                        return CGRect(x: panelX, y: panelY, width: panelW, height: panelH)
+
+                    case .freeFloating:
+                        // NOTE: FreeFloating mode currently does NOT support dragging the panel;
+                        // position is fixed (top-right) for now.
+                        let safeTopPx = ctx.display.safeAreaInsets.top * s
+                        let safeRightPx = ctx.display.safeAreaInsets.right * s
+                        let marginPx = 12 * s
+                        var x = ctx.windowSizePx.width - safeRightPx - marginPx - panelW
+                        var y = safeTopPx + marginPx
+                        // Clamp into the main viewport rect just in case.
+                        x = min(max(x, vp.minX + 8 * s), vp.maxX - panelW - 8 * s)
+                        y = min(max(y, vp.minY + 8 * s), vp.maxY - panelH - 8 * s)
+                        return CGRect(x: x, y: y, width: panelW, height: panelH)
+                    }
+                }()
+
+                if let panel {
                     gizmoPanelRectPxTopLeft = panel
 
                     let shiftDown = ctx.rawInput.pressedKeys.contains(56) || ctx.rawInput.pressedKeys.contains(60)
