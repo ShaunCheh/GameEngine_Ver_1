@@ -22,6 +22,7 @@ final class EngineRuntime {
     let inputIngress: InputIngress
 
     let renderSurface: RenderSurface
+    let assets: AssetManager
     let renderer: Renderer
     private let game: GameInstance
 
@@ -84,14 +85,11 @@ final class EngineRuntime {
         self.presentation.bindControlPort(presentationControl)
 
         self.renderSurface = RenderSurface(mtkView: mtkView, events: events)
-        self.renderer = Renderer(
-            mtkView: mtkView,
-            viewports: viewports
-        )
-
         guard let dev = mtkView.device else {
-            fatalError("MTKView.device must be set before creating UI font atlas")
+            fatalError("MTKView.device must be set before creating AssetManager / Renderer / UI font atlas")
         }
+        self.assets = AssetManager(device: dev)
+        self.renderer = Renderer(mtkView: mtkView, viewports: viewports, assets: self.assets)
         self.uiFontAtlas = CoreTextFontAtlas(device: dev)
         self.game = game
     }

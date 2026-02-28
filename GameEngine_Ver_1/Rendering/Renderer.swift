@@ -183,27 +183,6 @@ final class Renderer {
     ///   so 256 is a safe upper bound for the initial GPU skinning implementation.
     private static let maxSkinJoints: Int = 256
 
-    private struct VertexPCN {
-        var position: SIMD3<Float>
-        /// Base color / albedo (used by both unlit + lit).
-        var color: SIMD3<Float>
-        /// Vertex normal in MODEL space.
-        var normal: SIMD3<Float>
-    }
-
-    /// Skinned vertex (Phase 0 skinning pipeline).
-    private struct VertexSkinned {
-        var position: SIMD3<Float>
-        /// Base color / albedo (used by both unlit + lit).
-        var color: SIMD3<Float>
-        /// Vertex normal in MODEL space.
-        var normal: SIMD3<Float>
-        /// JOINTS_0 indices (4 bones), typically U8 in glTF.
-        var joints0: SIMD4<UInt8>
-        /// WEIGHTS_0 (4 weights).
-        var weights0: SIMD4<Float>
-    }
-
     private struct Uniforms {
         var mvp: simd_float4x4
     }
@@ -225,6 +204,7 @@ final class Renderer {
     private let queue: MTLCommandQueue
     private weak var view: MTKView?
     private let viewports: ViewportSystem
+    private let assets: AssetManager
 
     // MARK: - GPU resources
 
@@ -277,14 +257,6 @@ final class Renderer {
     private var gizmoDebugLogRemaining: Int = 40
 #endif
 
-    private struct MeshGPU {
-        let vertexBuffer: MTLBuffer
-        let indexBuffer: MTLBuffer
-        let indexCount: Int
-    }
-
-    private var meshCache: [RenderMeshResource: MeshGPU] = [:]
-    private var meshCacheSkinned: [RenderMeshResource: MeshGPU] = [:]
     private var skeletonDebugCache: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
     private let fallbackMesh: MeshGPU
     
@@ -328,10 +300,12 @@ final class Renderer {
 
     init(
         mtkView: MTKView,
-        viewports: ViewportSystem
+        viewports: ViewportSystem,
+        assets: AssetManager
     ) {
         self.view = mtkView
         self.viewports = viewports
+        self.assets = assets
         guard let device = mtkView.device else {
             fatalError("MTKView.device must be set before creating Renderer")
         }
@@ -341,9 +315,7 @@ final class Renderer {
         }
         self.queue = q
         let fallback = Self.makeCubeMesh(device: device)
-        self.fallbackMesh = MeshGPU(vertexBuffer: fallback.vertexBuffer,
-                                    indexBuffer: fallback.indexBuffer,
-                                    indexCount: fallback.indexCount)
+        self.fallbackMesh = MeshGPU(vertexBuffer: fallback.vertexBuffer, indexBuffer: fallback.indexBuffer, indexCount: fallback.indexCount)
 
         self.depthStateMesh = Self.makeDepthState(device: device)
         // Lines should not write depth; otherwise they can block other lines at the same depth.
@@ -743,131 +715,15 @@ final class Renderer {
     }
 
     private func getOrLoadMesh(_ resource: RenderMeshResource) -> MeshGPU {
-        if let cached = meshCache[resource] {
-            return cached
-        }
-
-        let built: (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int)? = {
-            switch resource {
-            case .obj(let name):
-#if DEBUG
-                if renderDebugLogRemaining > 0 {
-                    renderDebugLogRemaining -= 1
-                    print("[Renderer] loadMesh .obj(\(name))")
-                }
-#endif
-                return Self.makeObjMesh(device: device, resourceName: name, resourceExtension: "obj")
-            case .stl(let name):
-#if DEBUG
-                if renderDebugLogRemaining > 0 {
-                    renderDebugLogRemaining -= 1
-                    print("[Renderer] loadMesh .stl(\(name))")
-                }
-#endif
-                return Self.makeStlMesh(device: device, resourceName: name, resourceExtension: "stl")
-            case .glb(let name):
-                // Load merged triangle mesh from GLB (materials/skin/anim not supported).
-#if DEBUG
-                if renderDebugLogRemaining > 0 {
-                    renderDebugLogRemaining -= 1
-                    print("[Renderer] loadMesh .glb(\(name)) begin")
-                }
-#endif
-                guard let data = GltfMeshLoader.loadMergedTriangleMeshFromGlb(resourceName: name) else {
-#if DEBUG
-                    print("[Renderer] GLB mesh load failed; fallback cube will be used: \(name).glb")
-#endif
-                    return nil
-                }
-
-#if DEBUG
-                if renderDebugLogRemaining > 0 {
-                    renderDebugLogRemaining -= 1
-                    print("[Renderer] loadMesh .glb(\(name)) ok verts=\(data.positions.count) idx=\(data.indices.count)")
-                }
-#endif
-                let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
-                var vertices: [VertexPCN] = []
-                vertices.reserveCapacity(data.positions.count)
-                for i in 0..<data.positions.count {
-                    vertices.append(VertexPCN(position: data.positions[i],
-                                              color: albedo,
-                                              normal: data.normals[i]))
-                }
-                return Self.makeMeshBuffers(device: device,
-                                            vertices: vertices,
-                                            indices: data.indices,
-                                            vertexLabel: "Mesh.GLB.Vertices",
-                                            indexLabel: "Mesh.GLB.Indices")
-            }
-        }()
-
-        let mesh: MeshGPU = {
-            if let built {
-                return MeshGPU(vertexBuffer: built.vertexBuffer,
-                               indexBuffer: built.indexBuffer,
-                               indexCount: built.indexCount)
-            }
-            return fallbackMesh
-        }()
-
-        meshCache[resource] = mesh
-        return mesh
+        if let mesh = assets.getOrLoadMeshGPU(resource: resource, variant: .rigid) { return mesh }
+        return fallbackMesh
     }
 
     private func getOrLoadSkinnedMesh(_ resource: RenderMeshResource) -> MeshGPU {
-        if let cached = meshCacheSkinned[resource] {
-            return cached
-        }
-
-        let mesh: MeshGPU = {
-            guard case .glb(let name) = resource else {
-                return getOrLoadMesh(resource)
-            }
-
-#if DEBUG
-            if renderDebugLogRemaining > 0 {
-                renderDebugLogRemaining -= 1
-                print("[Renderer] loadMesh .glb(\(name)) skinned begin")
-            }
-#endif
-            guard let data = GltfSkinnedMeshLoader.loadMergedSkinnedTriangleMeshFromGlb(resourceName: name) else {
-#if DEBUG
-                print("[Renderer] GLB skinned mesh load failed; fallback cube will be used: \(name).glb")
-#endif
-                return fallbackMesh
-            }
-
-#if DEBUG
-            if renderDebugLogRemaining > 0 {
-                renderDebugLogRemaining -= 1
-                print("[Renderer] loadMesh .glb(\(name)) skinned ok verts=\(data.positions.count) idx=\(data.indices.count)")
-            }
-#endif
-
-            let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
-            var vertices: [VertexSkinned] = []
-            vertices.reserveCapacity(data.positions.count)
-            for i in 0..<data.positions.count {
-                vertices.append(VertexSkinned(position: data.positions[i],
-                                              color: albedo,
-                                              normal: data.normals[i],
-                                              joints0: data.joints0[i],
-                                              weights0: data.weights0[i]))
-            }
-
-            guard let built = Self.makeMeshBuffersSkinned(device: device,
-                                                         vertices: vertices,
-                                                         indices: data.indices,
-                                                         vertexLabel: "Mesh.GLB.Skinned.Vertices",
-                                                         indexLabel: "Mesh.GLB.Skinned.Indices") else {
-                return fallbackMesh
-            }
-            return MeshGPU(vertexBuffer: built.vertexBuffer, indexBuffer: built.indexBuffer, indexCount: built.indexCount)
-        }()
-
-        meshCacheSkinned[resource] = mesh
-        return mesh
+        guard case .glb = resource else { return getOrLoadMesh(resource) }
+        if let mesh = assets.getOrLoadMeshGPU(resource: resource, variant: .skinned) { return mesh }
+        // If skin-capable mesh fails to build, fall back to rigid (still better than cube for debugging).
+        return getOrLoadMesh(resource)
     }
 
     private func getOrLoadSkeletonDebugData(_ resource: RenderMeshResource) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
@@ -2282,11 +2138,11 @@ final class Renderer {
         return state
     }
 
-    private static func makeObjMesh(
+    static func makeObjMesh(
         device: MTLDevice,
         resourceName: String,
         resourceExtension: String
-    ) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int)? {
+    ) -> MeshGPU? {
         // Try bundle root first, then try the "GameEngine_Ver_1" subdirectory (Xcode may preserve folder structure).
         let url = Bundle.main.url(forResource: resourceName, withExtension: resourceExtension)
             ?? Bundle.main.url(forResource: resourceName, withExtension: resourceExtension, subdirectory: "GameEngine_Ver_1")
@@ -2301,8 +2157,9 @@ final class Renderer {
         do {
             let text = try String(contentsOf: url, encoding: .utf8)
             let parsed = Self.parseObjToFaceColoredMesh(text: text, importScale: 0.5)
-            return Self.makeMeshBuffers(device: device, vertices: parsed.vertices, indices: parsed.indices,
-                                        vertexLabel: "Mesh.OBJ.Vertices", indexLabel: "Mesh.OBJ.Indices")
+            let built = Self.makeMeshBuffers(device: device, vertices: parsed.vertices, indices: parsed.indices,
+                                             vertexLabel: "Mesh.OBJ.Vertices", indexLabel: "Mesh.OBJ.Indices")
+            return MeshGPU(vertexBuffer: built.vertexBuffer, indexBuffer: built.indexBuffer, indexCount: built.indexCount)
         } catch {
 #if DEBUG
             print("[Renderer] Failed to load OBJ \(resourceName).\(resourceExtension): \(error)")
@@ -2311,11 +2168,11 @@ final class Renderer {
         }
     }
 
-    private static func makeStlMesh(
+    static func makeStlMesh(
         device: MTLDevice,
         resourceName: String,
         resourceExtension: String
-    ) -> (vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, indexCount: Int)? {
+    ) -> MeshGPU? {
         // Try bundle root first, then try the "GameEngine_Ver_1" subdirectory (Xcode may preserve folder structure).
         let url = Bundle.main.url(forResource: resourceName, withExtension: resourceExtension)
             ?? Bundle.main.url(forResource: resourceName, withExtension: resourceExtension, subdirectory: "GameEngine_Ver_1")
@@ -2335,8 +2192,9 @@ final class Renderer {
 #endif
                 return nil
             }
-            return Self.makeMeshBuffers(device: device, vertices: parsed.vertices, indices: parsed.indices,
-                                        vertexLabel: "Mesh.STL.Vertices", indexLabel: "Mesh.STL.Indices")
+            let built = Self.makeMeshBuffers(device: device, vertices: parsed.vertices, indices: parsed.indices,
+                                             vertexLabel: "Mesh.STL.Vertices", indexLabel: "Mesh.STL.Indices")
+            return MeshGPU(vertexBuffer: built.vertexBuffer, indexBuffer: built.indexBuffer, indexCount: built.indexCount)
         } catch {
 #if DEBUG
             print("[Renderer] Failed to load STL \(resourceName).\(resourceExtension): \(error)")

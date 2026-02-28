@@ -33,10 +33,23 @@ struct GltfMeshLoader {
 
         do {
             let data = try Data(contentsOf: url)
+            return loadMergedTriangleMeshFromGlb(data: data, debugName: "\(resourceName).glb")
+        } catch {
+#if DEBUG
+            print("[GltfMeshLoader] Failed to load mesh from \(resourceName).glb: \(error)")
+#endif
+            return nil
+        }
+    }
+
+    /// Loads and merges all triangle primitives from a `.glb` binary blob.
+    /// `debugName` is used only for concise debug logging.
+    static func loadMergedTriangleMeshFromGlb(data: Data, debugName: String) -> MeshData? {
+        do {
             let glb = try GlbParser.parse(data)
             guard let bin = glb.bin else {
 #if DEBUG
-                print("[GltfMeshLoader] GLB missing BIN chunk: \(resourceName).glb")
+                print("[GltfMeshLoader] GLB missing BIN chunk: \(debugName)")
 #endif
                 return nil
             }
@@ -213,7 +226,7 @@ struct GltfMeshLoader {
                 }
             }
             let ext = maxV - minV
-            print("[GltfMeshLoader] \(resourceName).glb roots=\(roots.count) nodesVisited=\(orderedNodes.count) mergedPrims=\(mergedPrimitiveCount) skippedPrims=\(skippedPrimitiveCount) nonTri=\(nonTriangleModeCount) missPOS=\(missingPositionCount) posFail=\(readPosFailCount) idxFail=\(readIndexFailCount) verts=\(outPositions.count) idx=\(outIndices.count) boundsMin=\(minV) boundsMax=\(maxV) extent=\(ext)")
+            print("[GltfMeshLoader] \(debugName) roots=\(roots.count) nodesVisited=\(orderedNodes.count) mergedPrims=\(mergedPrimitiveCount) skippedPrims=\(skippedPrimitiveCount) nonTri=\(nonTriangleModeCount) missPOS=\(missingPositionCount) posFail=\(readPosFailCount) idxFail=\(readIndexFailCount) verts=\(outPositions.count) idx=\(outIndices.count) boundsMin=\(minV) boundsMax=\(maxV) extent=\(ext)")
 #endif
 
             guard outPositions.count == outNormals.count, !outPositions.isEmpty, outIndices.count >= 3 else {
@@ -222,7 +235,7 @@ struct GltfMeshLoader {
             return MeshData(positions: outPositions, normals: outNormals, indices: outIndices)
         } catch {
 #if DEBUG
-            print("[GltfMeshLoader] Failed to load mesh from \(resourceName).glb: \(error)")
+            print("[GltfMeshLoader] Failed to load mesh from \(debugName): \(error)")
 #endif
             return nil
         }
