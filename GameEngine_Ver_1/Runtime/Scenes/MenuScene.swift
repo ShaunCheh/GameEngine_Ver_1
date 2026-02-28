@@ -30,6 +30,7 @@ final class MenuScene: GameScene {
             display: ctx.display,
             windowSizePx: ctx.windowSizePx,
             rawPressedKeys: ctx.rawInput.pressedKeys,
+            assets: ctx.assets,
             currentScene: ctx.currentScene,
             sceneStackDepth: ctx.sceneStackDepth,
             entries: ctx.sceneEntries,
@@ -66,6 +67,9 @@ final class MenuScene: GameScene {
         let display: PresentationSystem.DisplayState
         let windowSizePx: CGSize
         let rawPressedKeys: Set<InputSystem.KeyCode>
+
+        /// Centralized asset system (Scheme C).
+        let assets: AssetManager
 
         let currentScene: GameScene
         let sceneStackDepth: Int

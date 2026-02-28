@@ -11,6 +11,9 @@ struct GameHostFrameContext {
     let viewportLayout: ViewportSystem.ViewportLayout
     let rawInput: InputSystem.InputSnapshot
 
+    /// Centralized asset system (Scheme C).
+    let assets: AssetManager
+
     let ui: ImmediateUI
     let fontAtlas: CoreTextFontAtlas
 

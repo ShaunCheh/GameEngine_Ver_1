@@ -119,6 +119,7 @@ final class EngineRuntime {
             display: display,
             viewportLayout: viewports.layout,
             rawInput: rawInput,
+            assets: assets,
             ui: ui,
             fontAtlas: uiFontAtlas,
             requestOrientationLock: { [weak self] lock in

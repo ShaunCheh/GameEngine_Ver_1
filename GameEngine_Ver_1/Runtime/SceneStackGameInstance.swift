@@ -131,6 +131,7 @@ final class SceneStackGameInstance: GameInstance {
             SceneOverlayUIContext(
                 ui: ctx.ui,
                 fontAtlas: ctx.fontAtlas,
+                assets: ctx.assets,
                 display: display,
                 windowSizePx: windowSizePx,
                 mainViewportRectPxTopLeft: mainViewportRectPx,

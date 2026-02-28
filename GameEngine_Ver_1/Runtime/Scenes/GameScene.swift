@@ -60,6 +60,8 @@ struct SceneRenderOutput {
 struct SceneOverlayUIContext {
     let ui: ImmediateUI
     let fontAtlas: CoreTextFontAtlas
+    /// Centralized asset system (Scheme C).
+    let assets: AssetManager
 
     let display: PresentationSystem.DisplayState
     let windowSizePx: CGSize
