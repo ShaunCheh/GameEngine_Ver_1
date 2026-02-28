@@ -145,6 +145,63 @@ final class MenuScene: GameScene {
             }
         ))
 
+        sections.append(DebugMenuSection(
+            id: "menu.assets",
+            title: "资产 / Assets",
+            order: 5,
+            nodes: { [assets = ctx.assets] in
+                let s = assets.statsSnapshot()
+
+                @inline(__always)
+                func fmtBytes(_ bytes: Int) -> String {
+                    if bytes < 1024 { return "\(bytes) B" }
+                    let kb = Double(bytes) / 1024.0
+                    if kb < 1024 { return String(format: "%.1f KB", kb) }
+                    let mb = kb / 1024.0
+                    if mb < 1024 { return String(format: "%.1f MB", mb) }
+                    let gb = mb / 1024.0
+                    return String(format: "%.2f GB", gb)
+                }
+
+                func line(_ id: String, _ title: String) -> DebugMenuNode {
+                    .action(id: id, title: title, run: {})
+                }
+
+                var nodes: [DebugMenuNode] = []
+                nodes.reserveCapacity(16)
+
+                nodes.append(line("menu.assets.meshGpu",
+                                  "MeshGPU: hits=\(s.meshGpu.hits) miss=\(s.meshGpu.misses) fail=\(s.meshGpu.failures) entries=\(s.meshGpu.entries) failed=\(s.meshGpu.failedKeys) bytes≈\(fmtBytes(s.meshGpu.estimatedBytes))"))
+                nodes.append(line("menu.assets.blob",
+                                  "Blob(Data): hits=\(s.blob.hits) miss=\(s.blob.misses) fail=\(s.blob.failures) entries=\(s.blob.entries) failed=\(s.blob.failedKeys) bytes≈\(fmtBytes(s.blob.estimatedBytes))"))
+                nodes.append(line("menu.assets.glbChunks",
+                                  "GLB(chunks): hits=\(s.glbChunks.hits) miss=\(s.glbChunks.misses) fail=\(s.glbChunks.failures) entries=\(s.glbChunks.entries) failed=\(s.glbChunks.failedKeys) bytes≈\(fmtBytes(s.glbChunks.estimatedBytes))"))
+
+                nodes.append(line("menu.assets.skeletonLines",
+                                  "SkeletonLines: hits=\(s.skeletonLines.hits) miss=\(s.skeletonLines.misses) fail=\(s.skeletonLines.failures) entries=\(s.skeletonLines.entries) failed=\(s.skeletonLines.failedKeys)"))
+                nodes.append(line("menu.assets.skinning",
+                                  "SkinningData: hits=\(s.skinningData.hits) miss=\(s.skinningData.misses) fail=\(s.skinningData.failures) entries=\(s.skinningData.entries) failed=\(s.skinningData.failedKeys)"))
+                nodes.append(line("menu.assets.skeletonDebug",
+                                  "SkeletonDebug: hits=\(s.skeletonDebug.hits) miss=\(s.skeletonDebug.misses) fail=\(s.skeletonDebug.failures) entries=\(s.skeletonDebug.entries) failed=\(s.skeletonDebug.failedKeys)"))
+                nodes.append(line("menu.assets.animClips",
+                                  "AnimationClips: hits=\(s.animationClips.hits) miss=\(s.animationClips.misses) fail=\(s.animationClips.failures) entries=\(s.animationClips.entries) failed=\(s.animationClips.failedKeys)"))
+                nodes.append(line("menu.assets.nodeGraph",
+                                  "NodeGraph: hits=\(s.nodeGraph.hits) miss=\(s.nodeGraph.misses) fail=\(s.nodeGraph.failures) entries=\(s.nodeGraph.entries) failed=\(s.nodeGraph.failedKeys)"))
+                nodes.append(line("menu.assets.collisionProxies",
+                                  "CollisionProxies: hits=\(s.collisionProxies.hits) miss=\(s.collisionProxies.misses) fail=\(s.collisionProxies.failures) entries=\(s.collisionProxies.entries) failed=\(s.collisionProxies.failedKeys)"))
+
+#if DEBUG
+                nodes.append(.action(
+                    id: "menu.assets.action.resetAllCaches",
+                    title: "清空资产缓存 / Clear Asset Caches",
+                    run: { assets.resetAllCaches() }
+                ))
+#endif
+
+                return nodes
+            }
+        ))
+
 #if os(iOS)
         sections.append(DebugMenuSection(
             id: "platform.ios",

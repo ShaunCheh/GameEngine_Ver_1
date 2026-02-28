@@ -71,6 +71,12 @@ final class AssetManager {
         var meshGpu: CacheStats
         var blob: CacheStats
         var glbChunks: CacheStats
+        var skeletonLines: CacheStats
+        var skinningData: CacheStats
+        var skeletonDebug: CacheStats
+        var animationClips: CacheStats
+        var nodeGraph: CacheStats
+        var collisionProxies: CacheStats
     }
 
     private struct CacheCounters {
@@ -82,6 +88,12 @@ final class AssetManager {
     private var meshGpuCounters = CacheCounters()
     private var blobCounters = CacheCounters()
     private var glbChunksCounters = CacheCounters()
+    private var skeletonLinesCounters = CacheCounters()
+    private var skinningDataCounters = CacheCounters()
+    private var skeletonDebugCounters = CacheCounters()
+    private var animationClipsCounters = CacheCounters()
+    private var nodeGraphCounters = CacheCounters()
+    private var collisionProxyCounters = CacheCounters()
 
     init(device: MTLDevice, locator: AssetLocator = BundleAssetLocator(), io: AssetIO = DefaultAssetIO()) {
         self.device = device
@@ -154,14 +166,17 @@ final class AssetManager {
     }
 
     func getOrLoadSkeletonLines(resourceName: String) -> GltfSkeletonLoader.SkeletonLines? {
-        if let cached = skeletonLinesCache[resourceName] { return cached }
-        if skeletonLinesFailed.contains(resourceName) { return nil }
+        if let cached = skeletonLinesCache[resourceName] { skeletonLinesCounters.hits += 1; return cached }
+        if skeletonLinesFailed.contains(resourceName) { skeletonLinesCounters.failures += 1; return nil }
+        skeletonLinesCounters.misses += 1
         guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
             skeletonLinesFailed.insert(resourceName)
+            skeletonLinesCounters.failures += 1
             return nil
         }
         guard let loaded = GltfSkeletonLoader.loadSkeletonLinesFromGlb(glb: glb, debugName: "\(resourceName).glb") else {
             skeletonLinesFailed.insert(resourceName)
+            skeletonLinesCounters.failures += 1
             return nil
         }
         skeletonLinesCache[resourceName] = loaded
@@ -169,14 +184,17 @@ final class AssetManager {
     }
 
     func getOrLoadSkinningData(resourceName: String) -> GltfSkinningLoader.SkinningData? {
-        if let cached = skinningDataCache[resourceName] { return cached }
-        if skinningDataFailed.contains(resourceName) { return nil }
+        if let cached = skinningDataCache[resourceName] { skinningDataCounters.hits += 1; return cached }
+        if skinningDataFailed.contains(resourceName) { skinningDataCounters.failures += 1; return nil }
+        skinningDataCounters.misses += 1
         guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
             skinningDataFailed.insert(resourceName)
+            skinningDataCounters.failures += 1
             return nil
         }
         guard let loaded = GltfSkinningLoader.loadSkinningDataFromGlb(glb: glb, debugName: "\(resourceName).glb") else {
             skinningDataFailed.insert(resourceName)
+            skinningDataCounters.failures += 1
             return nil
         }
         skinningDataCache[resourceName] = loaded
@@ -184,14 +202,17 @@ final class AssetManager {
     }
 
     func getOrLoadSkeletonDebugData(resourceName: String) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
-        if let cached = skeletonDebugCache[resourceName] { return cached }
-        if skeletonDebugFailed.contains(resourceName) { return nil }
+        if let cached = skeletonDebugCache[resourceName] { skeletonDebugCounters.hits += 1; return cached }
+        if skeletonDebugFailed.contains(resourceName) { skeletonDebugCounters.failures += 1; return nil }
+        skeletonDebugCounters.misses += 1
         guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
             skeletonDebugFailed.insert(resourceName)
+            skeletonDebugCounters.failures += 1
             return nil
         }
         guard let loaded = GltfSkeletonDebugLoader.loadSkeletonDebugDataFromGlb(glb: glb, debugName: "\(resourceName).glb") else {
             skeletonDebugFailed.insert(resourceName)
+            skeletonDebugCounters.failures += 1
             return nil
         }
         skeletonDebugCache[resourceName] = loaded
@@ -199,15 +220,18 @@ final class AssetManager {
     }
 
     func getOrLoadAnimationClips(resourceName: String) -> [GltfAnimationLoader.Clip]? {
-        if let cached = animationClipsCache[resourceName] { return cached }
-        if animationClipsFailed.contains(resourceName) { return nil }
+        if let cached = animationClipsCache[resourceName] { animationClipsCounters.hits += 1; return cached }
+        if animationClipsFailed.contains(resourceName) { animationClipsCounters.failures += 1; return nil }
+        animationClipsCounters.misses += 1
         guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
             animationClipsFailed.insert(resourceName)
+            animationClipsCounters.failures += 1
             return nil
         }
         let clips = GltfAnimationLoader.loadAnimations(glb: glb, debugName: "\(resourceName).glb")
         if clips.isEmpty {
             animationClipsFailed.insert(resourceName)
+            animationClipsCounters.failures += 1
             return nil
         }
         animationClipsCache[resourceName] = clips
@@ -215,14 +239,17 @@ final class AssetManager {
     }
 
     func getOrLoadNodeGraph(resourceName: String) -> GltfAnimationLoader.NodeGraph? {
-        if let cached = nodeGraphCache[resourceName] { return cached }
-        if nodeGraphFailed.contains(resourceName) { return nil }
+        if let cached = nodeGraphCache[resourceName] { nodeGraphCounters.hits += 1; return cached }
+        if nodeGraphFailed.contains(resourceName) { nodeGraphCounters.failures += 1; return nil }
+        nodeGraphCounters.misses += 1
         guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
             nodeGraphFailed.insert(resourceName)
+            nodeGraphCounters.failures += 1
             return nil
         }
         guard let graph = GltfAnimationLoader.loadNodeGraph(glb: glb, debugName: "\(resourceName).glb") else {
             nodeGraphFailed.insert(resourceName)
+            nodeGraphCounters.failures += 1
             return nil
         }
         nodeGraphCache[resourceName] = graph
@@ -231,19 +258,61 @@ final class AssetManager {
 
     func getOrLoadCollisionProxies(resourceName: String, namePrefix: String = "COL_") -> [GltfCollisionProxyLoader.BoxProxy] {
         let key = CollisionProxyKey(resourceName: resourceName, namePrefix: namePrefix)
-        if let cached = collisionProxyCache[key] { return cached }
-        if collisionProxyFailed.contains(key) { return [] }
+        if let cached = collisionProxyCache[key] { collisionProxyCounters.hits += 1; return cached }
+        if collisionProxyFailed.contains(key) { collisionProxyCounters.failures += 1; return [] }
+        collisionProxyCounters.misses += 1
         guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else {
             collisionProxyFailed.insert(key)
+            collisionProxyCounters.failures += 1
             return []
         }
         let proxies = GltfCollisionProxyLoader.loadBoxProxiesFromGlb(glb: glb, debugName: "\(resourceName).glb", namePrefix: namePrefix)
         if proxies.isEmpty {
             collisionProxyFailed.insert(key)
+            collisionProxyCounters.failures += 1
             return []
         }
         collisionProxyCache[key] = proxies
         return proxies
+    }
+
+    func resetAllCaches() {
+        meshGpuCache.removeAll(keepingCapacity: true)
+        meshGpuFailed.removeAll(keepingCapacity: true)
+
+        blobCache.removeAll(keepingCapacity: true)
+        blobFailed.removeAll(keepingCapacity: true)
+
+        glbChunksCache.removeAll(keepingCapacity: true)
+        glbChunksFailed.removeAll(keepingCapacity: true)
+
+        skeletonLinesCache.removeAll(keepingCapacity: true)
+        skeletonLinesFailed.removeAll(keepingCapacity: true)
+
+        skinningDataCache.removeAll(keepingCapacity: true)
+        skinningDataFailed.removeAll(keepingCapacity: true)
+
+        skeletonDebugCache.removeAll(keepingCapacity: true)
+        skeletonDebugFailed.removeAll(keepingCapacity: true)
+
+        animationClipsCache.removeAll(keepingCapacity: true)
+        animationClipsFailed.removeAll(keepingCapacity: true)
+
+        nodeGraphCache.removeAll(keepingCapacity: true)
+        nodeGraphFailed.removeAll(keepingCapacity: true)
+
+        collisionProxyCache.removeAll(keepingCapacity: true)
+        collisionProxyFailed.removeAll(keepingCapacity: true)
+
+        meshGpuCounters = CacheCounters()
+        blobCounters = CacheCounters()
+        glbChunksCounters = CacheCounters()
+        skeletonLinesCounters = CacheCounters()
+        skinningDataCounters = CacheCounters()
+        skeletonDebugCounters = CacheCounters()
+        animationClipsCounters = CacheCounters()
+        nodeGraphCounters = CacheCounters()
+        collisionProxyCounters = CacheCounters()
     }
 
     func statsSnapshot() -> StatsSnapshot {
@@ -254,6 +323,12 @@ final class AssetManager {
         let glbBytes = glbChunksCache.values.reduce(0) { partial, g in
             partial + g.json.count + (g.bin?.count ?? 0)
         }
+        let collisionProxyBytes: Int = 0
+        let skeletonLinesBytes: Int = 0
+        let skinningDataBytes: Int = 0
+        let skeletonDebugBytes: Int = 0
+        let animationClipsBytes: Int = 0
+        let nodeGraphBytes: Int = 0
 
         return StatsSnapshot(
             meshGpu: .init(hits: meshGpuCounters.hits,
@@ -273,7 +348,43 @@ final class AssetManager {
                              failures: glbChunksCounters.failures,
                              entries: glbChunksCache.count,
                              failedKeys: glbChunksFailed.count,
-                             estimatedBytes: glbBytes)
+                             estimatedBytes: glbBytes),
+            skeletonLines: .init(hits: skeletonLinesCounters.hits,
+                                 misses: skeletonLinesCounters.misses,
+                                 failures: skeletonLinesCounters.failures,
+                                 entries: skeletonLinesCache.count,
+                                 failedKeys: skeletonLinesFailed.count,
+                                 estimatedBytes: skeletonLinesBytes),
+            skinningData: .init(hits: skinningDataCounters.hits,
+                                misses: skinningDataCounters.misses,
+                                failures: skinningDataCounters.failures,
+                                entries: skinningDataCache.count,
+                                failedKeys: skinningDataFailed.count,
+                                estimatedBytes: skinningDataBytes),
+            skeletonDebug: .init(hits: skeletonDebugCounters.hits,
+                                 misses: skeletonDebugCounters.misses,
+                                 failures: skeletonDebugCounters.failures,
+                                 entries: skeletonDebugCache.count,
+                                 failedKeys: skeletonDebugFailed.count,
+                                 estimatedBytes: skeletonDebugBytes),
+            animationClips: .init(hits: animationClipsCounters.hits,
+                                  misses: animationClipsCounters.misses,
+                                  failures: animationClipsCounters.failures,
+                                  entries: animationClipsCache.count,
+                                  failedKeys: animationClipsFailed.count,
+                                  estimatedBytes: animationClipsBytes),
+            nodeGraph: .init(hits: nodeGraphCounters.hits,
+                             misses: nodeGraphCounters.misses,
+                             failures: nodeGraphCounters.failures,
+                             entries: nodeGraphCache.count,
+                             failedKeys: nodeGraphFailed.count,
+                             estimatedBytes: nodeGraphBytes),
+            collisionProxies: .init(hits: collisionProxyCounters.hits,
+                                    misses: collisionProxyCounters.misses,
+                                    failures: collisionProxyCounters.failures,
+                                    entries: collisionProxyCache.count,
+                                    failedKeys: collisionProxyFailed.count,
+                                    estimatedBytes: collisionProxyBytes)
         )
     }
 
