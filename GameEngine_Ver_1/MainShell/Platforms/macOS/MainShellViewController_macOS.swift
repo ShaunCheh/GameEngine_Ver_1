@@ -22,13 +22,13 @@ final class MainShellViewController_macOS: NSViewController {
         return v
     }()
 
-    private var gameRuntime: EngineRuntime!
+    private var gameRuntime: EngineRuntime?
     private var editorRuntime: EngineRuntime?
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
 
-    private var gameFeedBackend: MacPresentationFeedBackend!
-    private var gameControlBackend: MacPresentationControlBackend!
+    private var gameFeedBackend: MacPresentationFeedBackend?
+    private var gameControlBackend: MacPresentationControlBackend?
 
     private var editorFeedBackend: MacPresentationFeedBackend?
     private var editorControlBackend: MacPresentationControlBackend?
@@ -87,25 +87,17 @@ final class MainShellViewController_macOS: NSViewController {
         rightClick.buttonMask = 0x2 // right mouse
         modeButton.addGestureRecognizer(rightClick)
 
-        gameRuntime = EngineRuntime(
-            mtkView: mtkView,
-            viewportPolicy: .singleFullScreen(.fitNoCrop),
-            game: Nier2BGameInstance(),
-            makePresentationFeed: { [weak self] store, events in
-                let feed = MacPresentationFeedBackend(store: store, events: events)
-                self?.gameFeedBackend = feed
-                return feed
-            },
-            makePresentationControl: { [weak self] _events in
-                let ctrl = MacPresentationControlBackend()
-                self?.gameControlBackend = ctrl
-                return ctrl
-            }
-        )
+        guard let initialGame = ensureGameRuntime() else {
+            fatalError("Failed to create initial Game runtime")
+        }
 
-        mtkView.ingress = gameRuntime.inputIngress
+        mtkView.ingress = initialGame.inputIngress
 
-        coordinator = AppCoordinator(gameRuntime: gameRuntime)
+        coordinator = AppCoordinator(gameRuntime: initialGame)
+        coordinator.makeGameRuntime = { [weak self] in
+            guard let self else { return nil }
+            return self.ensureGameRuntime()
+        }
         coordinator.makeEditorRuntime = { [weak self] in
             guard let self else { return nil }
             if let existing = self.editorRuntime { return existing }
@@ -196,8 +188,19 @@ final class MainShellViewController_macOS: NSViewController {
     }
 
     private func toggleMode(leavingPolicy: RuntimeExitPolicy) {
+        let leavingMode = coordinator.activeMode
         let next: AppMode = (coordinator.activeMode == .game) ? .editor : .game
         coordinator.switchMode(to: next, leavingPolicy: leavingPolicy)
+
+        if leavingPolicy == .terminate {
+            switch leavingMode {
+            case .game:
+                terminateGameRuntime()
+            case .editor:
+                terminateEditorRuntime()
+            }
+        }
+
         if let window = view.window {
             bindPlatformBackendsForActiveMode(window: window)
         }
@@ -245,9 +248,10 @@ final class MainShellViewController_macOS: NSViewController {
     private func bindPlatformBackendsForActiveMode(window: NSWindow) {
         switch coordinator.activeMode {
         case .game:
-            mtkView.ingress = gameRuntime.inputIngress
-            gameFeedBackend.bind(view: view, window: window)
-            gameControlBackend.bind(window: window, view: view)
+            guard let rt = ensureGameRuntime() else { return }
+            mtkView.ingress = rt.inputIngress
+            gameFeedBackend?.bind(view: view, window: window)
+            gameControlBackend?.bind(window: window, view: view)
         case .editor:
             _ = coordinator.makeEditorRuntime?()
             if let rt = editorRuntime {
@@ -256,6 +260,43 @@ final class MainShellViewController_macOS: NSViewController {
             editorFeedBackend?.bind(view: view, window: window)
             editorControlBackend?.bind(window: window, view: view)
         }
+    }
+
+    private func ensureGameRuntime() -> EngineRuntime? {
+        if let existing = gameRuntime { return existing }
+        let rt = EngineRuntime(
+            mtkView: mtkView,
+            viewportPolicy: .singleFullScreen(.fitNoCrop),
+            game: Nier2BGameInstance(),
+            makePresentationFeed: { [weak self] store, events in
+                let feed = MacPresentationFeedBackend(store: store, events: events)
+                self?.gameFeedBackend = feed
+                return feed
+            },
+            makePresentationControl: { [weak self] _events in
+                let ctrl = MacPresentationControlBackend()
+                self?.gameControlBackend = ctrl
+                return ctrl
+            }
+        )
+        gameRuntime = rt
+        return rt
+    }
+
+    private func terminateGameRuntime() {
+        gameFeedBackend?.unbind()
+        gameControlBackend?.bind(window: nil, view: nil)
+        gameFeedBackend = nil
+        gameControlBackend = nil
+        gameRuntime = nil
+    }
+
+    private func terminateEditorRuntime() {
+        editorFeedBackend?.unbind()
+        editorControlBackend?.bind(window: nil, view: nil)
+        editorFeedBackend = nil
+        editorControlBackend = nil
+        editorRuntime = nil
     }
 }
 #endif
