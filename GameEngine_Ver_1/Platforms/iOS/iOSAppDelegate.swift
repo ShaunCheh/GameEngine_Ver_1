@@ -3,32 +3,18 @@
 //  GameEngine_Ver_1
 //
 //  iOS / iPadOS / visionOS 入口：
-//  - SwiftUI App 生命周期（@main struct ...: App）
-//  - 在 WindowGroup 中用 UIViewControllerRepresentable 承载 iOSViewController
-//  - 同文件保留 Legacy UIKit AppDelegate 入口实现（不再作为 @main）
+//  - 纯 UIKit AppDelegate 入口（不引入 SwiftUI）
 //
 //  Created by Shaun on 2026/1/7.
 //
 
 #if os(iOS) || os(visionOS)
 import UIKit
-import SwiftUI
 
-// @main
-struct GameEngine_iOSApp: App {
-    // @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    var body: some Scene {
-        WindowGroup {
-            // delegate.window
-            iOSViewControllerSwiftUIHost().ignoresSafeArea()
-        }
-    }
-}
-
-@main
-// Legacy UIKit 入口：保留原实现，但不再作为 @main（SwiftUI-way 入口已在上方启用）
-final class AppDelegate: UIResponder, UIApplicationDelegate {
-// final class AppDelegate: NSObject, UIApplicationDelegate {
+/// Legacy engine app entry (no longer @main).
+///
+/// Main app entry is implemented by MainShell under `MainShell/Platforms/iOS/*`.
+final class EngineAppDelegate_Legacy: UIResponder, UIApplicationDelegate {
     // App-based lifecycle：由 AppDelegate 持有窗口（当禁用 Scene Manifest 时生效）
     var window: UIWindow?
 
@@ -77,16 +63,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 //        config.delegateClass = SceneDelegate.self
 //        return config
 //    }
-}
-
-private struct iOSViewControllerSwiftUIHost: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> iOSViewController {
-        iOSViewController()
-    }
-
-    func updateUIViewController(_ uiViewController: iOSViewController, context: Context) {
-        // UIKit 控制器自身维护状态；SwiftUI 侧不做增量更新即可
-    }
 }
 #endif
 

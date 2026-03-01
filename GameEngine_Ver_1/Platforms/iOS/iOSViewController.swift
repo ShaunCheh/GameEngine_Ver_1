@@ -26,6 +26,7 @@ final class iOSViewController: UIViewController {
     }()
 
     private var runtime: EngineRuntime!
+    private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
 
     private var feedBackend: IOSPresentationFeedBackend!
@@ -73,7 +74,8 @@ final class iOSViewController: UIViewController {
 
         mtkView.ingress = runtime.inputIngress
 
-        loop = EngineLoop(runtime: runtime)
+        coordinator = AppCoordinator(gameRuntime: runtime)
+        loop = EngineLoop(driver: coordinator)
         mtkView.delegate = loop
     }
 
@@ -92,32 +94,32 @@ final class iOSViewController: UIViewController {
         runtime.presentation.enqueueOrientationLock(lock)
         runtime.presentation.flushControlCommands()
 #endif
-        runtime.refreshPresentationSample()
+        coordinator.refreshPresentationSample()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        runtime.refreshPresentationSample()
+        coordinator.refreshPresentationSample()
     }
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
-        runtime.refreshPresentationSample()
+        coordinator.refreshPresentationSample()
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            self?.runtime.refreshPresentationSample()
+            self?.coordinator.refreshPresentationSample()
         }
     }
 
     @objc private func onAppDidBecomeActive() {
-        runtime.refreshPresentationSample()
+        coordinator.refreshPresentationSample()
     }
 
     @objc private func onAppWillResignActive() {
-        runtime.onFocusLost()
+        coordinator.onFocusLost()
     }
 }
 #endif

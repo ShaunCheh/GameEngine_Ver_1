@@ -1,19 +1,41 @@
 import Foundation
 import MetalKit
 
-final class EngineLoop: NSObject, MTKViewDelegate {
-    private let runtime: EngineRuntime
+protocol EngineLoopDriver: AnyObject {
+    func engineLoopDraw(in view: MTKView)
+    func engineLoop(_ view: MTKView, drawableSizeWillChange size: CGSize)
+}
 
-    init(runtime: EngineRuntime) {
-        self.runtime = runtime
+final class EngineLoop: NSObject, MTKViewDelegate {
+    private weak var driver: EngineLoopDriver?
+
+    init(driver: EngineLoopDriver) {
+        self.driver = driver
         super.init()
     }
 
+    convenience init(runtime: EngineRuntime) {
+        self.init(driver: runtime)
+    }
+
     func draw(in view: MTKView) {
-        runtime.tickRenderFrame()
+        driver?.engineLoopDraw(in: view)
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        runtime.refreshPresentationSample()
+        driver?.engineLoop(view, drawableSizeWillChange: size)
+    }
+}
+
+extension EngineRuntime: EngineLoopDriver {
+    func engineLoopDraw(in view: MTKView) {
+        _ = view
+        tickRenderFrame()
+    }
+
+    func engineLoop(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        _ = view
+        _ = size
+        refreshPresentationSample()
     }
 }

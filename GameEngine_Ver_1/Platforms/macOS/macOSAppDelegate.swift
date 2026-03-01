@@ -13,10 +13,12 @@
 #if os(macOS)
 import AppKit
 
-@main
-final class AppDelegate: NSObject, NSApplicationDelegate {
+/// Legacy engine app entry (no longer @main).
+///
+/// Main app entry is implemented by MainShell under `MainShell/Platforms/macOS/*`.
+final class EngineAppDelegate_Legacy: NSObject, NSApplicationDelegate {
     // 保持强引用：NSApplication.delegate 是弱引用，避免 delegate 被提前释放导致回调不触发
-    private static let sharedDelegate = AppDelegate()
+    private static let sharedDelegate = EngineAppDelegate_Legacy()
 
     // 保持强引用，避免 window 被释放后窗口消失
     private var window: NSWindow?

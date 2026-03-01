@@ -193,6 +193,7 @@ final class MainViewController: NSViewController {
     }()
 
     private var runtime: EngineRuntime!
+    private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
 
     private var feedBackend: MacPresentationFeedBackend!
@@ -226,7 +227,8 @@ final class MainViewController: NSViewController {
 
         mtkView.ingress = runtime.inputIngress
 
-        loop = EngineLoop(runtime: runtime)
+        coordinator = AppCoordinator(gameRuntime: runtime)
+        loop = EngineLoop(driver: coordinator)
         mtkView.delegate = loop
     }
 
@@ -237,7 +239,7 @@ final class MainViewController: NSViewController {
         if let window = view.window {
             feedBackend.bind(view: view, window: window)
             controlBackend.bind(window: window, view: view)
-            runtime.refreshPresentationSample()
+            coordinator.refreshPresentationSample()
         }
 
         view.window?.makeFirstResponder(view)
@@ -245,7 +247,7 @@ final class MainViewController: NSViewController {
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        runtime.refreshPresentationSample()
+        coordinator.refreshPresentationSample()
     }
 
     override func viewWillDisappear() {
@@ -266,7 +268,7 @@ final class MainViewController: NSViewController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            self?.runtime.onFocusLost()
+            self?.coordinator.onFocusLost()
         })
     }
 
