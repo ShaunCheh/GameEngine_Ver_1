@@ -22,42 +22,99 @@ final class MainShellViewController_macOS: NSViewController {
         return v
     }()
 
-    private var runtime: EngineRuntime!
+    private var gameRuntime: EngineRuntime!
+    private var editorRuntime: EngineRuntime?
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
 
-    private var feedBackend: MacPresentationFeedBackend!
-    private var controlBackend: MacPresentationControlBackend!
+    private var gameFeedBackend: MacPresentationFeedBackend!
+    private var gameControlBackend: MacPresentationControlBackend!
+
+    private var editorFeedBackend: MacPresentationFeedBackend?
+    private var editorControlBackend: MacPresentationControlBackend?
+
+    private let modeButton: NSButton = {
+        let b = NSButton(title: "Editor", target: nil, action: nil)
+        b.bezelStyle = .rounded
+        b.controlSize = .small
+        b.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        b.wantsLayer = true
+        b.layer?.cornerRadius = 8
+        return b
+    }()
 
     private var focusObservers: [NSObjectProtocol] = []
 
     override func loadView() {
-        view = mtkView
+        let root = NSView(frame: mtkView.frame)
+        root.wantsLayer = true
+        root.addSubview(mtkView)
+        root.addSubview(modeButton)
+
+        mtkView.translatesAutoresizingMaskIntoConstraints = false
+        modeButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            mtkView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            mtkView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            mtkView.topAnchor.constraint(equalTo: root.topAnchor),
+            mtkView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            modeButton.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
+            modeButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+        ])
+
+        view = root
         preferredContentSize = NSSize(width: 960, height: 540)
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        runtime = EngineRuntime(
+        modeButton.target = self
+        modeButton.action = #selector(onToggleMode)
+
+        gameRuntime = EngineRuntime(
             mtkView: mtkView,
             viewportPolicy: .singleFullScreen(.fitNoCrop),
             game: Nier2BGameInstance(),
             makePresentationFeed: { [weak self] store, events in
                 let feed = MacPresentationFeedBackend(store: store, events: events)
-                self?.feedBackend = feed
+                self?.gameFeedBackend = feed
                 return feed
             },
             makePresentationControl: { [weak self] _events in
                 let ctrl = MacPresentationControlBackend()
-                self?.controlBackend = ctrl
+                self?.gameControlBackend = ctrl
                 return ctrl
             }
         )
 
-        mtkView.ingress = runtime.inputIngress
+        mtkView.ingress = gameRuntime.inputIngress
 
-        coordinator = AppCoordinator(gameRuntime: runtime)
+        coordinator = AppCoordinator(gameRuntime: gameRuntime)
+        coordinator.makeEditorRuntime = { [weak self] in
+            guard let self else { return nil }
+            if let existing = self.editorRuntime { return existing }
+
+            let rt = EngineRuntime(
+                mtkView: self.mtkView,
+                viewportPolicy: .singleFullScreen(.fitNoCrop),
+                game: EditorStubGameInstance(),
+                makePresentationFeed: { [weak self] store, events in
+                    let feed = MacPresentationFeedBackend(store: store, events: events)
+                    self?.editorFeedBackend = feed
+                    return feed
+                },
+                makePresentationControl: { [weak self] _events in
+                    let ctrl = MacPresentationControlBackend()
+                    self?.editorControlBackend = ctrl
+                    return ctrl
+                }
+            )
+            self.editorRuntime = rt
+            return rt
+        }
+
         loop = EngineLoop(driver: coordinator)
         mtkView.delegate = loop
     }
@@ -67,8 +124,7 @@ final class MainShellViewController_macOS: NSViewController {
         installFocusObserversIfNeeded()
 
         if let window = view.window {
-            feedBackend.bind(view: view, window: window)
-            controlBackend.bind(window: window, view: view)
+            bindPlatformBackendsForActiveMode(window: window)
             coordinator.refreshPresentationSample()
         }
 
@@ -107,6 +163,35 @@ final class MainShellViewController_macOS: NSViewController {
             NotificationCenter.default.removeObserver(o)
         }
         focusObservers.removeAll()
+    }
+
+    @objc private func onToggleMode() {
+        let next: AppMode = (coordinator.activeMode == .game) ? .editor : .game
+        coordinator.switchMode(to: next, leavingPolicy: .pause)
+        if let window = view.window {
+            bindPlatformBackendsForActiveMode(window: window)
+        }
+        updateModeButtonTitle()
+    }
+
+    private func updateModeButtonTitle() {
+        modeButton.title = (coordinator.activeMode == .game) ? "Editor" : "Game"
+    }
+
+    private func bindPlatformBackendsForActiveMode(window: NSWindow) {
+        switch coordinator.activeMode {
+        case .game:
+            mtkView.ingress = gameRuntime.inputIngress
+            gameFeedBackend.bind(view: view, window: window)
+            gameControlBackend.bind(window: window, view: view)
+        case .editor:
+            _ = coordinator.makeEditorRuntime?()
+            if let rt = editorRuntime {
+                mtkView.ingress = rt.inputIngress
+            }
+            editorFeedBackend?.bind(view: view, window: window)
+            editorControlBackend?.bind(window: window, view: view)
+        }
     }
 }
 #endif

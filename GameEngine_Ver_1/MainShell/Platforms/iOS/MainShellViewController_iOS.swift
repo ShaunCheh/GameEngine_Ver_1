@@ -19,23 +19,60 @@ final class MainShellViewController_iOS: UIViewController {
         return v
     }()
 
-    private var runtime: EngineRuntime!
+    private var gameRuntime: EngineRuntime!
+    private var editorRuntime: EngineRuntime?
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
 
-    private var feedBackend: IOSPresentationFeedBackend!
-    private var controlBackend: IOSPresentationControlBackend!
+    private var gameFeedBackend: IOSPresentationFeedBackend!
+    private var gameControlBackend: IOSPresentationControlBackend!
+
+    private var editorFeedBackend: IOSPresentationFeedBackend?
+    private var editorControlBackend: IOSPresentationControlBackend?
+
+    private let modeButton: UIButton = {
+        let b = UIButton(type: .system)
+        b.setTitle("Editor", for: .normal)
+        b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        b.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        b.setTitleColor(.white, for: .normal)
+        b.layer.cornerRadius = 10
+        b.layer.masksToBounds = true
+        b.contentEdgeInsets = UIEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
+        b.accessibilityLabel = "Toggle Game/Editor"
+        return b
+    }()
 
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
 
     override func loadView() {
-        view = mtkView
+        let root = UIView(frame: .zero)
+        root.backgroundColor = .white
+        root.addSubview(mtkView)
+        root.addSubview(modeButton)
+
+        mtkView.translatesAutoresizingMaskIntoConstraints = false
+        modeButton.translatesAutoresizingMaskIntoConstraints = false
+
+        NSLayoutConstraint.activate([
+            mtkView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            mtkView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            mtkView.topAnchor.constraint(equalTo: root.topAnchor),
+            mtkView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            modeButton.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 10),
+            modeButton.trailingAnchor.constraint(equalTo: root.safeAreaLayoutGuide.trailingAnchor, constant: -10),
+        ])
+
+        view = root
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+
+        modeButton.addTarget(self, action: #selector(onToggleMode), for: .touchUpInside)
 
         NotificationCenter.default.addObserver(
             self,
@@ -50,25 +87,48 @@ final class MainShellViewController_iOS: UIViewController {
             object: nil
         )
 
-        runtime = EngineRuntime(
+        gameRuntime = EngineRuntime(
             mtkView: mtkView,
             viewportPolicy: .singleFullScreen(.fitNoCrop),
             game: Nier2BGameInstance(),
             makePresentationFeed: { [weak self] store, events in
                 let feed = IOSPresentationFeedBackend(store: store, events: events)
-                self?.feedBackend = feed
+                self?.gameFeedBackend = feed
                 return feed
             },
             makePresentationControl: { [weak self] _events in
                 let ctrl = IOSPresentationControlBackend()
-                self?.controlBackend = ctrl
+                self?.gameControlBackend = ctrl
                 return ctrl
             }
         )
 
-        mtkView.ingress = runtime.inputIngress
+        mtkView.ingress = gameRuntime.inputIngress
 
-        coordinator = AppCoordinator(gameRuntime: runtime)
+        coordinator = AppCoordinator(gameRuntime: gameRuntime)
+        coordinator.makeEditorRuntime = { [weak self] in
+            guard let self else { return nil }
+            if let existing = self.editorRuntime { return existing }
+
+            let rt = EngineRuntime(
+                mtkView: self.mtkView,
+                viewportPolicy: .singleFullScreen(.fitNoCrop),
+                game: EditorStubGameInstance(),
+                makePresentationFeed: { [weak self] store, events in
+                    let feed = IOSPresentationFeedBackend(store: store, events: events)
+                    self?.editorFeedBackend = feed
+                    return feed
+                },
+                makePresentationControl: { [weak self] _events in
+                    let ctrl = IOSPresentationControlBackend()
+                    self?.editorControlBackend = ctrl
+                    return ctrl
+                }
+            )
+            self.editorRuntime = rt
+            return rt
+        }
+
         loop = EngineLoop(driver: coordinator)
         mtkView.delegate = loop
     }
@@ -76,14 +136,13 @@ final class MainShellViewController_iOS: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
 
-        feedBackend.bind(view: view, scene: view.window?.windowScene)
-        controlBackend.bind(scene: view.window?.windowScene, rootViewController: self)
+        bindPlatformBackendsForActiveMode()
 
 #if os(iOS)
         let lock: PresentationSystem.OrientationLock =
             IOSOrientationPolicy.forceLandscapeOnLaunch ? .landscapeOnly : .unlock
-        runtime.presentation.enqueueOrientationLock(lock)
-        runtime.presentation.flushControlCommands()
+        gameRuntime.presentation.enqueueOrientationLock(lock)
+        gameRuntime.presentation.flushControlCommands()
 #endif
 
         coordinator.refreshPresentationSample()
@@ -112,6 +171,39 @@ final class MainShellViewController_iOS: UIViewController {
 
     @objc private func onAppWillResignActive() {
         coordinator.onFocusLost()
+    }
+
+    @objc private func onToggleMode() {
+        let next: AppMode = (coordinator.activeMode == .game) ? .editor : .game
+        coordinator.switchMode(to: next, leavingPolicy: .pause)
+        bindPlatformBackendsForActiveMode()
+        updateModeButtonTitle()
+    }
+
+    private func updateModeButtonTitle() {
+        // Title indicates the NEXT mode (action), not the current mode.
+        let title = (coordinator.activeMode == .game) ? "Editor" : "Game"
+        modeButton.setTitle(title, for: .normal)
+    }
+
+    private func bindPlatformBackendsForActiveMode() {
+        let scene = view.window?.windowScene
+        let rootVC: UIViewController = self
+
+        switch coordinator.activeMode {
+        case .game:
+            mtkView.ingress = gameRuntime.inputIngress
+            gameFeedBackend.bind(view: view, scene: scene)
+            gameControlBackend.bind(scene: scene, rootViewController: rootVC)
+        case .editor:
+            // Ensure Editor runtime exists before binding.
+            _ = coordinator.makeEditorRuntime?()
+            if let rt = editorRuntime {
+                mtkView.ingress = rt.inputIngress
+            }
+            editorFeedBackend?.bind(view: view, scene: scene)
+            editorControlBackend?.bind(scene: scene, rootViewController: rootVC)
+        }
     }
 }
 #endif

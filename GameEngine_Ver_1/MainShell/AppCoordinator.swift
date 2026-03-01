@@ -54,8 +54,12 @@ final class AppCoordinator: NSObject, EngineLoopDriver {
     let editorSlot: RuntimeSlot
 
     /// Factories are optional so the shell can remain operational with only Game implemented.
-    var makeGameRuntime: (() -> ShellRuntime)?
-    var makeEditorRuntime: (() -> ShellRuntime)?
+    ///
+    /// NOTE:
+    /// The factories return optional runtimes to allow weak-capture patterns like:
+    /// `guard let self else { return nil }`.
+    var makeGameRuntime: (() -> ShellRuntime?)?
+    var makeEditorRuntime: (() -> ShellRuntime?)?
 
     init(gameRuntime: ShellRuntime) {
         self.gameSlot = RuntimeSlot(runtime: gameRuntime, state: .foregroundActive)
@@ -120,9 +124,9 @@ final class AppCoordinator: NSObject, EngineLoopDriver {
         if enteringSlot.runtime == nil {
             switch newMode {
             case .game:
-                enteringSlot.runtime = makeGameRuntime?()
+                enteringSlot.runtime = makeGameRuntime?() ?? nil
             case .editor:
-                enteringSlot.runtime = makeEditorRuntime?()
+                enteringSlot.runtime = makeEditorRuntime?() ?? nil
             }
         }
         enteringSlot.state = (enteringSlot.runtime == nil) ? .terminated : .foregroundActive
