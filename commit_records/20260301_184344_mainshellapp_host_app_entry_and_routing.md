@@ -70,11 +70,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 ```
 
 #### macOS：MainShell AppKit `@main`
-- 新入口文件：`GameEngine_Ver_1/MainShell/Platforms/macOS/MainShellAppDelegate.swift`
+- 新入口文件：`GameEngine_Ver_1/MainShell/Platforms/macOS/MainShellAppDelegate_macOS.swift`
 - 新根控制器：`GameEngine_Ver_1/MainShell/Platforms/macOS/MainShellViewController_macOS.swift`
 
 ```swift
-// File: GameEngine_Ver_1/MainShell/Platforms/macOS/MainShellAppDelegate.swift
+// File: GameEngine_Ver_1/MainShell/Platforms/macOS/MainShellAppDelegate_macOS.swift
 // Class: AppDelegate
 // Function: applicationDidFinishLaunching(_:)
 // Purpose: MainShell（外部 Host App）创建 NSWindow，并使用 MainShell 根控制器承载 MTKView

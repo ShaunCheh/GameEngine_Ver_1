@@ -6,6 +6,10 @@ import AppKit
 /// Requirements:
 /// - No SwiftUI.
 /// - Treat Game/Editor like two apps under one shell.
+///
+/// NOTE:
+/// This file name is platform-suffixed to avoid Xcode build conflicts like:
+/// "Multiple commands produce .../MainShellAppDelegate.stringsdata".
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let sharedDelegate = AppDelegate()
