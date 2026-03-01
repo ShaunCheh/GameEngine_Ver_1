@@ -30,6 +30,10 @@ final class MainShellViewController_iOS: UIViewController {
     private var editorFeedBackend: IOSPresentationFeedBackend?
     private var editorControlBackend: IOSPresentationControlBackend?
 
+    /// Leaving policy used by the quick-tap toggle action.
+    /// Long-press menu can change this policy (and also triggers a switch immediately).
+    private var selectedLeavingPolicy: RuntimeExitPolicy = .pause
+
     private let modeButton: UIButton = {
         let b = UIButton(type: .system)
         b.setTitle("Editor", for: .normal)
@@ -73,6 +77,9 @@ final class MainShellViewController_iOS: UIViewController {
         super.viewDidLoad()
 
         modeButton.addTarget(self, action: #selector(onToggleMode), for: .touchUpInside)
+        if #available(iOS 13.0, *) {
+            modeButton.addInteraction(UIContextMenuInteraction(delegate: self))
+        }
 
         NotificationCenter.default.addObserver(
             self,
@@ -166,24 +173,28 @@ final class MainShellViewController_iOS: UIViewController {
     }
 
     @objc private func onAppDidBecomeActive() {
-        coordinator.refreshPresentationSample()
+        coordinator.onAppDidBecomeActive()
     }
 
     @objc private func onAppWillResignActive() {
-        coordinator.onFocusLost()
+        coordinator.onAppWillResignActive()
     }
 
     @objc private func onToggleMode() {
-        let next: AppMode = (coordinator.activeMode == .game) ? .editor : .game
-        coordinator.switchMode(to: next, leavingPolicy: .pause)
-        bindPlatformBackendsForActiveMode()
-        updateModeButtonTitle()
+        toggleMode(leavingPolicy: selectedLeavingPolicy)
     }
 
     private func updateModeButtonTitle() {
         // Title indicates the NEXT mode (action), not the current mode.
         let title = (coordinator.activeMode == .game) ? "Editor" : "Game"
         modeButton.setTitle(title, for: .normal)
+    }
+
+    private func toggleMode(leavingPolicy: RuntimeExitPolicy) {
+        let next: AppMode = (coordinator.activeMode == .game) ? .editor : .game
+        coordinator.switchMode(to: next, leavingPolicy: leavingPolicy)
+        bindPlatformBackendsForActiveMode()
+        updateModeButtonTitle()
     }
 
     private func bindPlatformBackendsForActiveMode() {
@@ -203,6 +214,41 @@ final class MainShellViewController_iOS: UIViewController {
             }
             editorFeedBackend?.bind(view: view, scene: scene)
             editorControlBackend?.bind(scene: scene, rootViewController: rootVC)
+        }
+    }
+}
+
+@available(iOS 13.0, *)
+extension MainShellViewController_iOS: UIContextMenuInteractionDelegate {
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        _ = interaction
+        _ = location
+
+        // Long-press menu: choose leaving policy + perform the switch immediately.
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            guard let self else { return UIMenu(title: "", children: []) }
+
+            let nextName = (self.coordinator.activeMode == .game) ? "Editor" : "Game"
+
+            func makeAction(_ title: String, policy: RuntimeExitPolicy) -> UIAction {
+                UIAction(title: title) { [weak self] _ in
+                    guard let self else { return }
+                    self.selectedLeavingPolicy = policy
+                    self.toggleMode(leavingPolicy: policy)
+                }
+            }
+
+            return UIMenu(
+                title: "Switch to \(nextName) (leaving policy)",
+                children: [
+                    makeAction("Pause", policy: .pause),
+                    makeAction("Background continue", policy: .backgroundContinue),
+                    makeAction("Terminate", policy: .terminate),
+                ]
+            )
         }
     }
 }

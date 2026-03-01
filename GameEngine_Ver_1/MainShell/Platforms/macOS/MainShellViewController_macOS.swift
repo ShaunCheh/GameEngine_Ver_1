@@ -33,6 +33,10 @@ final class MainShellViewController_macOS: NSViewController {
     private var editorFeedBackend: MacPresentationFeedBackend?
     private var editorControlBackend: MacPresentationControlBackend?
 
+    /// Leaving policy used by the quick-click toggle action.
+    /// Long-press / right-click menu can invoke a specific policy (and updates this selection).
+    private var selectedLeavingPolicy: RuntimeExitPolicy = .pause
+
     private let modeButton: NSButton = {
         let b = NSButton(title: "Editor", target: nil, action: nil)
         b.bezelStyle = .rounded
@@ -72,6 +76,16 @@ final class MainShellViewController_macOS: NSViewController {
 
         modeButton.target = self
         modeButton.action = #selector(onToggleMode)
+
+        // Long-press menu (macOS): press-and-hold on the floating button.
+        let press = NSPressGestureRecognizer(target: self, action: #selector(onModeButtonPressOrRightClick(_:)))
+        press.minimumPressDuration = 0.35
+        modeButton.addGestureRecognizer(press)
+
+        // Right-click menu on the floating button.
+        let rightClick = NSClickGestureRecognizer(target: self, action: #selector(onModeButtonPressOrRightClick(_:)))
+        rightClick.buttonMask = 0x2 // right mouse
+        modeButton.addGestureRecognizer(rightClick)
 
         gameRuntime = EngineRuntime(
             mtkView: mtkView,
@@ -150,11 +164,19 @@ final class MainShellViewController_macOS: NSViewController {
         guard let window = view.window else { return }
 
         focusObservers.append(NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            self?.coordinator.onAppDidBecomeActive()
+        })
+
+        focusObservers.append(NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification,
             object: window,
             queue: .main
         ) { [weak self] _ in
-            self?.coordinator.onFocusLost()
+            self?.coordinator.onAppWillResignActive()
         })
     }
 
@@ -166,16 +188,58 @@ final class MainShellViewController_macOS: NSViewController {
     }
 
     @objc private func onToggleMode() {
+        toggleMode(leavingPolicy: selectedLeavingPolicy)
+    }
+
+    private func updateModeButtonTitle() {
+        modeButton.title = (coordinator.activeMode == .game) ? "Editor" : "Game"
+    }
+
+    private func toggleMode(leavingPolicy: RuntimeExitPolicy) {
         let next: AppMode = (coordinator.activeMode == .game) ? .editor : .game
-        coordinator.switchMode(to: next, leavingPolicy: .pause)
+        coordinator.switchMode(to: next, leavingPolicy: leavingPolicy)
         if let window = view.window {
             bindPlatformBackendsForActiveMode(window: window)
         }
         updateModeButtonTitle()
     }
 
-    private func updateModeButtonTitle() {
-        modeButton.title = (coordinator.activeMode == .game) ? "Editor" : "Game"
+    @objc private func onModeButtonPressOrRightClick(_ g: NSGestureRecognizer) {
+        // Only show menu when gesture is recognized (avoid repeated popups while pressing).
+        if let press = g as? NSPressGestureRecognizer, press.state != .began { return }
+
+        let nextName = (coordinator.activeMode == .game) ? "Editor" : "Game"
+        let menu = NSMenu(title: "SwitchMenu")
+
+        func addItem(_ title: String, policy: RuntimeExitPolicy) {
+            let item = NSMenuItem(title: title, action: #selector(onSelectLeavingPolicyAndSwitch(_:)), keyEquivalent: "")
+            item.target = self
+            switch policy {
+            case .pause: item.tag = 0
+            case .backgroundContinue: item.tag = 1
+            case .terminate: item.tag = 2
+            }
+            menu.addItem(item)
+        }
+
+        addItem("Switch to \(nextName) (pause)", policy: .pause)
+        addItem("Switch to \(nextName) (background continue)", policy: .backgroundContinue)
+        addItem("Switch to \(nextName) (terminate)", policy: .terminate)
+
+        let p = g.location(in: view)
+        menu.popUp(positioning: nil, at: p, in: view)
+    }
+
+    @objc private func onSelectLeavingPolicyAndSwitch(_ sender: NSMenuItem) {
+        let policy: RuntimeExitPolicy = {
+            switch sender.tag {
+            case 1: return .backgroundContinue
+            case 2: return .terminate
+            default: return .pause
+            }
+        }()
+        selectedLeavingPolicy = policy
+        toggleMode(leavingPolicy: policy)
     }
 
     private func bindPlatformBackendsForActiveMode(window: NSWindow) {

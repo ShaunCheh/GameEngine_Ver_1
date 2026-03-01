@@ -10,6 +10,24 @@ protocol ShellRuntime: AnyObject {
     func tickRenderFrame()
     func refreshPresentationSample()
     func onFocusLost()
+
+    /// Background work tick (must NOT submit rendering).
+    ///
+    /// The coordinator calls this only when the runtime is in `.backgroundRunning` state.
+    /// Use this for non-rendering work such as IO, parsing, baking, saving, etc.
+    func backgroundTick(now: TimeInterval, deadline: TimeInterval)
+
+    /// Optional teardown hook for releasing resources / cancelling work.
+    func shutdown()
+}
+
+extension ShellRuntime {
+    func backgroundTick(now: TimeInterval, deadline: TimeInterval) {
+        _ = now
+        _ = deadline
+    }
+
+    func shutdown() {}
 }
 
 extension EngineRuntime: ShellRuntime {}
@@ -61,6 +79,13 @@ final class AppCoordinator: NSObject, EngineLoopDriver {
     var makeGameRuntime: (() -> ShellRuntime?)?
     var makeEditorRuntime: (() -> ShellRuntime?)?
 
+    // Background tick timer for slots in `.backgroundRunning`.
+    private var backgroundTimer: DispatchSourceTimer?
+    private let backgroundQueue = DispatchQueue(label: "MainShell.BackgroundTick", qos: .utility)
+
+    // Platform lifecycle state.
+    private var appIsForegroundActive: Bool = true
+
     init(gameRuntime: ShellRuntime) {
         self.gameSlot = RuntimeSlot(runtime: gameRuntime, state: .foregroundActive)
         self.editorSlot = RuntimeSlot(runtime: nil, state: .terminated)
@@ -78,6 +103,7 @@ final class AppCoordinator: NSObject, EngineLoopDriver {
 
     func engineLoopDraw(in view: MTKView) {
         _ = view
+        guard appIsForegroundActive else { return }
         guard activeSlot.state == .foregroundActive else { return }
         activeSlot.runtime?.tickRenderFrame()
     }
@@ -100,6 +126,24 @@ final class AppCoordinator: NSObject, EngineLoopDriver {
         activeSlot.runtime?.onFocusLost()
     }
 
+    /// Platform lifecycle: app/window becomes inactive.
+    ///
+    /// Policy:
+    /// - Always stop rendering.
+    /// - Reset input / release pointer capture via `onFocusLost()`.
+    func onAppWillResignActive() {
+        appIsForegroundActive = false
+        activeSlot.runtime?.onFocusLost()
+        // Keep state as-is (pause/background/terminated are owned by switch policy), but ensure
+        // we don't accidentally render in the background.
+    }
+
+    /// Platform lifecycle: app/window becomes active again.
+    func onAppDidBecomeActive() {
+        appIsForegroundActive = true
+        activeSlot.runtime?.refreshPresentationSample()
+    }
+
     // MARK: - Mode switching
 
     func switchMode(to newMode: AppMode, leavingPolicy: RuntimeExitPolicy) {
@@ -115,6 +159,7 @@ final class AppCoordinator: NSObject, EngineLoopDriver {
             leavingSlot.state = .backgroundRunning
         case .terminate:
             leavingSlot.state = .terminated
+            leavingSlot.runtime?.shutdown()
             leavingSlot.runtime = nil
         }
 
@@ -131,6 +176,61 @@ final class AppCoordinator: NSObject, EngineLoopDriver {
         }
         enteringSlot.state = (enteringSlot.runtime == nil) ? .terminated : .foregroundActive
         enteringSlot.runtime?.refreshPresentationSample()
+
+        updateBackgroundTimerIfNeeded()
+    }
+
+    // MARK: - Background ticking
+
+    private func anyBackgroundRunningSlots() -> Bool {
+        let slots = [gameSlot, editorSlot]
+        return slots.contains(where: { $0.state == .backgroundRunning && $0.runtime != nil })
+    }
+
+    private func updateBackgroundTimerIfNeeded() {
+        if anyBackgroundRunningSlots() {
+            startBackgroundTimerIfNeeded()
+        } else {
+            stopBackgroundTimer()
+        }
+    }
+
+    private func startBackgroundTimerIfNeeded() {
+        if backgroundTimer != nil { return }
+
+        let t = DispatchSource.makeTimerSource(queue: backgroundQueue)
+        // 10Hz background tick is enough for IO/bake progress while keeping CPU usage modest.
+        t.schedule(deadline: .now() + 0.1, repeating: 0.1, leeway: .milliseconds(50))
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.runBackgroundTicks()
+        }
+        backgroundTimer = t
+        t.resume()
+    }
+
+    private func stopBackgroundTimer() {
+        guard let t = backgroundTimer else { return }
+        backgroundTimer = nil
+        t.cancel()
+    }
+
+    private func runBackgroundTicks() {
+        let now = Date().timeIntervalSince1970
+        let deadline = now + 0.08
+
+        // Hard gate: never call `tickRenderFrame()` here.
+        if gameSlot.state == .backgroundRunning, let rt = gameSlot.runtime {
+            rt.backgroundTick(now: now, deadline: deadline)
+        }
+        if editorSlot.state == .backgroundRunning, let rt = editorSlot.runtime {
+            rt.backgroundTick(now: now, deadline: deadline)
+        }
+
+        // Auto-stop timer if states have changed.
+        if !anyBackgroundRunningSlots() {
+            stopBackgroundTimer()
+        }
     }
 }
 
