@@ -347,14 +347,23 @@ final class MotionEditorSkeletonGizmoController {
     ) -> GizmoAxis? {
         guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp, lens: lens, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
         guard let frame = gizmoFrameForJoint(jointIndex, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
-        return gizmoHitTestAxis(ray: ray, frame: frame)
+        let tubeRadiusModel = estimateGizmoTubeRadiusModel(
+            centerModel: frame.center,
+            viewportRectPxTopLeft: vp,
+            lens: lens,
+            viewMatrix: viewMatrix,
+            modelMatrix: modelMatrix,
+            desiredTubeRadiusPx: 4.0
+        )
+        return gizmoHitTestAxis(ray: ray, frame: frame, tubeRadiusModel: tubeRadiusModel)
     }
 
-    private func gizmoHitTestAxis(ray: (ro: SIMD3<Float>, rd: SIMD3<Float>), frame: GizmoFrame) -> GizmoAxis? {
+    private func gizmoHitTestAxis(ray: (ro: SIMD3<Float>, rd: SIMD3<Float>), frame: GizmoFrame, tubeRadiusModel: Float) -> GizmoAxis? {
         let ro = ray.ro
         let rd = ray.rd
 
-        let band: Float = max(0.01, frame.radius * 0.18)
+        // Match torus tube visual thickness approximately.
+        let band: Float = max(0.01, tubeRadiusModel * 1.6)
 
         func test(axis: GizmoAxis, normal: SIMD3<Float>) -> Float? {
             // Stable hit: closest point on ray to center, projected into ring plane.
@@ -427,6 +436,53 @@ final class MotionEditorSkeletonGizmoController {
             let cy = simd_dot(vPlane, frame.y)
             return atan2f(cy, cx)
         }
+    }
+
+    private func estimateGizmoTubeRadiusModel(
+        centerModel: SIMD3<Float>,
+        viewportRectPxTopLeft vp: CGRect,
+        lens: PerspectiveLens,
+        viewMatrix: simd_float4x4,
+        modelMatrix: simd_float4x4,
+        desiredTubeRadiusPx: Float
+    ) -> Float {
+        let W = Float(vp.width)
+        let H = Float(vp.height)
+        if W <= 1 || H <= 1 { return 0.02 }
+
+        let aspect = Float(vp.width / vp.height)
+        let proj = lens.projectionMatrix(aspect: aspect)
+        let viewModel = viewMatrix * modelMatrix
+        let mvp = proj * viewModel
+
+        let invViewModel = simd_inverse(viewModel)
+        var rightModel = SIMD3<Float>(invViewModel.columns.0.x, invViewModel.columns.0.y, invViewModel.columns.0.z)
+        let r2 = simd_length_squared(rightModel)
+        if r2 > 1e-12 { rightModel /= sqrt(r2) } else { rightModel = SIMD3<Float>(1, 0, 0) }
+
+        @inline(__always)
+        func projectPxTopLeft(_ p: SIMD3<Float>) -> SIMD2<Float>? {
+            let hp = simd_mul(mvp, SIMD4<Float>(p.x, p.y, p.z, 1))
+            if hp.w <= 1e-6 { return nil }
+            let ndc = hp / hp.w
+            if !ndc.x.isFinite || !ndc.y.isFinite { return nil }
+            let x01 = ndc.x * 0.5 + 0.5
+            let y01 = ndc.y * 0.5 + 0.5
+            let xPx = Float(vp.minX) + x01 * W
+            let yPx = Float(vp.minY) + (1.0 - y01) * H
+            return SIMD2<Float>(xPx, yPx)
+        }
+
+        guard let c0 = projectPxTopLeft(centerModel),
+              let c1 = projectPxTopLeft(centerModel + rightModel) else {
+            return 0.02
+        }
+        let d = c1 - c0
+        let pxPerModel = max(1e-4, simd_length(d))
+        let raw = desiredTubeRadiusPx / pxPerModel
+        let minR: Float = 0.006
+        let maxR: Float = 0.05
+        return min(maxR, max(minR, raw.isFinite ? raw : minR))
     }
 
     func cpuPickJointIndex(

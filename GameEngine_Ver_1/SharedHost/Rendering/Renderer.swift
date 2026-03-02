@@ -1534,7 +1534,10 @@ final class Renderer {
                             jointIndex: gizmoJoint,
                             hotAxis: item.debugGizmoHotAxis,
                             activeAxis: item.debugGizmoActiveAxis,
-                            basisOverrideModel: basisOverrideModel
+                            basisOverrideModel: basisOverrideModel,
+                            viewModel: viewModel,
+                            proj: proj,
+                            viewportRectPxTopLeft: r
                         )
 #if DEBUG
                         if gizmoDebugLogRemaining > 0 {
@@ -1826,7 +1829,10 @@ final class Renderer {
                             jointIndex: gizmoJoint,
                             hotAxis: item.debugGizmoHotAxis,
                             activeAxis: item.debugGizmoActiveAxis,
-                            basisOverrideModel: basisOverrideModel
+                            basisOverrideModel: basisOverrideModel,
+                            viewModel: viewModel,
+                            proj: proj,
+                            viewportRectPxTopLeft: r
                         )
 #if DEBUG
                         if gizmoDebugLogRemaining > 0 {
@@ -2403,7 +2409,16 @@ final class Renderer {
         hotAxis: RenderGizmoAxis?,
         activeAxis: RenderGizmoAxis?,
         /// Optional override basis in MODEL space (used for screen-facing/billboard gizmo).
-        basisOverrideModel: (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>)? = nil
+        basisOverrideModel: (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>)? = nil,
+        /// View*Model matrix for this item, used for pixel-scale estimation.
+        viewModel: simd_float4x4,
+        /// Projection matrix for this pass, used for pixel-scale estimation.
+        proj: simd_float4x4,
+        /// Viewport rect in TOP-LEFT pixel space for this pass.
+        viewportRectPxTopLeft: CGRect,
+        ringSegments: Int = 64,
+        tubeSides: Int = 12,
+        desiredTubeRadiusPx: Float = 4.0
     ) -> [VertexPCN] {
         let parents = skeleton.jointParents
         let bindGlobals = skeleton.jointBindGlobalsModel
@@ -2470,7 +2485,8 @@ final class Renderer {
             return min(maxR, max(minR, r.isFinite ? r : minR))
         }()
 
-        let segs = 64
+        let segs = max(12, ringSegments)
+        let sides = max(6, tubeSides)
         let twoPi = Float.pi * 2
 
         let n = SIMD3<Float>(0, 0, 1) // unused by unlit pipeline
@@ -2497,52 +2513,112 @@ final class Renderer {
         let colY = colorFor(.y, base: SIMD3<Float>(0, 1, 0))
         let colZ = colorFor(.z, base: SIMD3<Float>(0, 0.5, 1))
 
-        // Ring thickness in MODEL space (annulus half-width).
-        // Metal line primitives have fixed 1px-ish width; using triangles makes thickness controllable.
-        let ringHalfWidth: Float = {
-            // Keep a stable minimum thickness for short bones; scale gently with gizmo size.
-            let minW: Float = 0.010
-            let w = radius * 0.12
-            return min(0.06, max(minW, w.isFinite ? w : minW))
+        // Torus tube radius in MODEL space, estimated from desired screen-space thickness.
+        // We approximate pixels-per-model-unit at gizmo center by projecting a 1-unit offset along camera right.
+        let tubeRadiusModel: Float = {
+            let W = Float(viewportRectPxTopLeft.width)
+            let H = Float(viewportRectPxTopLeft.height)
+            if W <= 1 || H <= 1 { return 0.02 }
+
+            let mvp = proj * viewModel
+            let invViewModel = simd_inverse(viewModel)
+            var rightModel = SIMD3<Float>(invViewModel.columns.0.x, invViewModel.columns.0.y, invViewModel.columns.0.z)
+            let r2 = simd_length_squared(rightModel)
+            if r2 > 1e-12 { rightModel /= sqrt(r2) } else { rightModel = SIMD3<Float>(1, 0, 0) }
+
+            @inline(__always)
+            func projectPxTopLeft(_ p: SIMD3<Float>) -> SIMD2<Float>? {
+                let hp = simd_mul(mvp, SIMD4<Float>(p.x, p.y, p.z, 1))
+                if hp.w <= 1e-6 { return nil }
+                let ndc = hp / hp.w
+                if !ndc.x.isFinite || !ndc.y.isFinite { return nil }
+                let x01 = ndc.x * 0.5 + 0.5
+                let y01 = ndc.y * 0.5 + 0.5
+                let xPx = Float(viewportRectPxTopLeft.minX) + x01 * W
+                let yPx = Float(viewportRectPxTopLeft.minY) + (1.0 - y01) * H
+                return SIMD2<Float>(xPx, yPx)
+            }
+
+            guard let c0 = projectPxTopLeft(center),
+                  let c1 = projectPxTopLeft(center + rightModel) else {
+                return 0.02
+            }
+            let d = c1 - c0
+            let pxPerModel = max(1e-4, simd_length(d))
+            let raw = desiredTubeRadiusPx / pxPerModel
+            // Clamp to avoid extreme sizes.
+            let minR: Float = 0.006
+            let maxR: Float = 0.05
+            return min(maxR, max(minR, raw.isFinite ? raw : minR))
         }()
 
         var out: [VertexPCN] = []
-        // Per segment: 2 triangles * 3 verts = 6; 3 rings.
-        out.reserveCapacity(segs * 6 * 3)
+        // Per quad: 2 triangles * 3 verts = 6.
+        out.reserveCapacity(segs * sides * 6 * 3)
 
         @inline(__always)
-        func addRing(color: SIMD3<Float>, u: SIMD3<Float>, v: SIMD3<Float>) {
-            let rOuter = radius + ringHalfWidth
-            let rInner = max(0, radius - ringHalfWidth)
-            for s in 0..<segs {
-                let t0 = (Float(s) / Float(segs)) * twoPi
-                let t1 = (Float(s + 1) / Float(segs)) * twoPi
+        func addTorus(color: SIMD3<Float>, u: SIMD3<Float>, v: SIMD3<Float>) {
+            // Orthonormalize u,v to reduce distortion if caller basis has drift.
+            var uu = u
+            var vv = v
+            let u2 = simd_length_squared(uu)
+            if u2 > 1e-12 { uu /= sqrt(u2) } else { uu = SIMD3<Float>(1, 0, 0) }
+            vv -= uu * simd_dot(uu, vv)
+            let v2 = simd_length_squared(vv)
+            if v2 > 1e-12 { vv /= sqrt(v2) } else { vv = SIMD3<Float>(0, 1, 0) }
+            var normal = simd_cross(uu, vv)
+            let n2 = simd_length_squared(normal)
+            if n2 > 1e-12 { normal /= sqrt(n2) } else { normal = SIMD3<Float>(0, 0, 1) }
 
-                let c0 = cosf(t0), s0 = sinf(t0)
-                let c1 = cosf(t1), s1 = sinf(t1)
+            for i in 0..<segs {
+                let t0 = (Float(i) / Float(segs)) * twoPi
+                let t1 = (Float(i + 1) / Float(segs)) * twoPi
 
-                let outer0 = center + (u * (c0 * rOuter) + v * (s0 * rOuter))
-                let inner0 = center + (u * (c0 * rInner) + v * (s0 * rInner))
-                let inner1 = center + (u * (c1 * rInner) + v * (s1 * rInner))
-                let outer1 = center + (u * (c1 * rOuter) + v * (s1 * rOuter))
+                let ct0 = cosf(t0), st0 = sinf(t0)
+                let ct1 = cosf(t1), st1 = sinf(t1)
 
-                // Two triangles for the annulus segment.
-                out.append(VertexPCN(position: outer0, color: color, normal: n))
-                out.append(VertexPCN(position: inner0, color: color, normal: n))
-                out.append(VertexPCN(position: inner1, color: color, normal: n))
+                // Radial directions in ring plane.
+                let rDir0 = simd_normalize(uu * ct0 + vv * st0)
+                let rDir1 = simd_normalize(uu * ct1 + vv * st1)
 
-                out.append(VertexPCN(position: outer0, color: color, normal: n))
-                out.append(VertexPCN(position: inner1, color: color, normal: n))
-                out.append(VertexPCN(position: outer1, color: color, normal: n))
+                let base0 = center + rDir0 * radius
+                let base1 = center + rDir1 * radius
+
+                for j in 0..<sides {
+                    let s0 = (Float(j) / Float(sides)) * twoPi
+                    let s1 = (Float(j + 1) / Float(sides)) * twoPi
+                    let cs0 = cosf(s0), ss0 = sinf(s0)
+                    let cs1 = cosf(s1), ss1 = sinf(s1)
+
+                    // Tube offsets in plane spanned by (rDir, normal).
+                    let off00 = (rDir0 * cs0 + normal * ss0) * tubeRadiusModel
+                    let off01 = (rDir0 * cs1 + normal * ss1) * tubeRadiusModel
+                    let off10 = (rDir1 * cs0 + normal * ss0) * tubeRadiusModel
+                    let off11 = (rDir1 * cs1 + normal * ss1) * tubeRadiusModel
+
+                    let p00 = base0 + off00
+                    let p01 = base0 + off01
+                    let p10 = base1 + off10
+                    let p11 = base1 + off11
+
+                    // Two triangles for the quad (p00,p10,p11,p01).
+                    out.append(VertexPCN(position: p00, color: color, normal: n))
+                    out.append(VertexPCN(position: p10, color: color, normal: n))
+                    out.append(VertexPCN(position: p11, color: color, normal: n))
+
+                    out.append(VertexPCN(position: p00, color: color, normal: n))
+                    out.append(VertexPCN(position: p11, color: color, normal: n))
+                    out.append(VertexPCN(position: p01, color: color, normal: n))
+                }
             }
         }
 
         // Rotation around local X: ring in YZ plane.
-        addRing(color: colX, u: y, v: z)
+        addTorus(color: colX, u: y, v: z)
         // Rotation around local Y: ring in XZ plane.
-        addRing(color: colY, u: x, v: z)
+        addTorus(color: colY, u: x, v: z)
         // Rotation around local Z: ring in XY plane.
-        addRing(color: colZ, u: x, v: y)
+        addTorus(color: colZ, u: x, v: y)
 
         return out
     }
