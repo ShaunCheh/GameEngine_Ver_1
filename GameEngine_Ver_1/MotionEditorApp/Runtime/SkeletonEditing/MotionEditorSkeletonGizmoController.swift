@@ -23,6 +23,7 @@ final class MotionEditorSkeletonGizmoController {
     var snapStepDeg: Float = 15.0
 
     private var cachedSkeleton: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
+    private var cachedSkeletonLines: GltfSkeletonLoader.SkeletonLines? = nil
 
     private var cachedExtraLocalRot: [simd_quatf]? = nil
     private var cachedBindLocalTRS: [(t: SIMD3<Float>, r: simd_quatf, s: SIMD3<Float>)]? = nil
@@ -42,6 +43,13 @@ final class MotionEditorSkeletonGizmoController {
             cachedSkeleton = assets.getOrLoadSkeletonDebugData(resourceName: resourceName)
         }
         return cachedSkeleton
+    }
+
+    func ensureSkeletonLinesLoadedIfNeeded(assets: AssetManager, resourceName: String) -> GltfSkeletonLoader.SkeletonLines? {
+        if cachedSkeletonLines == nil {
+            cachedSkeletonLines = assets.getOrLoadSkeletonLines(resourceName: resourceName)
+        }
+        return cachedSkeletonLines
     }
 
     func resolveGizmoJointIndex(selectedChild: Int) -> Int {
@@ -539,17 +547,60 @@ final class MotionEditorSkeletonGizmoController {
         modelMatrix: simd_float4x4,
         skeletonStyle: RenderDebugSkeletonStyle
     ) -> Int? {
-        guard let skel = cachedSkeleton else { return nil }
-        guard vp.width > 1, vp.height > 1 else { return nil }
+        cpuPickJointIndexDetailed(
+            positionPxTopLeft: p,
+            viewportRectPxTopLeft: vp,
+            lens: lens,
+            viewMatrix: viewMatrix,
+            modelMatrix: modelMatrix,
+            skeletonStyle: skeletonStyle
+        ).hit
+    }
+
+    struct CpuPickDiagnostics: Equatable {
+        /// Closest segment by distance (even if not within hit threshold).
+        var closestJointIndex: Int? = nil
+        var closestDistModel: Float = .greatestFiniteMagnitude
+        var closestRadiusModel: Float = 0
+        /// Best hit (within threshold) by smallest ray t.
+        var hitJointIndex: Int? = nil
+        var hitT: Float = .greatestFiniteMagnitude
+        /// Data-source sanity.
+        var usedSkeletonLines: Bool = false
+        var jointCount: Int = 0
+    }
+
+    func cpuPickJointIndexDetailed(
+        positionPxTopLeft p: CGPoint,
+        viewportRectPxTopLeft vp: CGRect,
+        lens: PerspectiveLens,
+        viewMatrix: simd_float4x4,
+        modelMatrix: simd_float4x4,
+        skeletonStyle: RenderDebugSkeletonStyle
+    ) -> (hit: Int?, diag: CpuPickDiagnostics) {
+        var diag = CpuPickDiagnostics()
+
+        guard let skel = cachedSkeleton else { return (nil, diag) }
+        guard vp.width > 1, vp.height > 1 else { return (nil, diag) }
 
         // Ensure palette exists (equivalent rest pose if no edits applied yet).
         ensureEditPoseCaches()
         let palette = paletteJointMatricesModel ?? rebuildPalette()
-        guard let palette, palette.count == skel.jointParents.count else { return nil }
+        guard let palette, palette.count == skel.jointParents.count else { return (nil, diag) }
 
-        let bindPos = skel.jointBindPositionsModel
-        let parents = skel.jointParents
-        guard bindPos.count == parents.count, !bindPos.isEmpty else { return nil }
+        // Prefer the same skeleton-line data source used by `Renderer` for debug skeleton drawing.
+        let (bindPos, parents, usedLines): ([SIMD3<Float>], [Int], Bool) = {
+            if let lines = cachedSkeletonLines,
+               lines.jointPositionsModel.count == palette.count,
+               lines.jointParents.count == palette.count {
+                return (lines.jointPositionsModel, lines.jointParents, true)
+            }
+            return (skel.jointBindPositionsModel, skel.jointParents, false)
+        }()
+        diag.usedSkeletonLines = usedLines
+        diag.jointCount = bindPos.count
+
+        guard bindPos.count == parents.count, !bindPos.isEmpty else { return (nil, diag) }
 
         @inline(__always)
         func jointPosModel(_ i: Int) -> SIMD3<Float> {
@@ -567,18 +618,18 @@ final class MotionEditorSkeletonGizmoController {
         let v = (p.y - vp.minY) / vp.height
         let xNdc = Float(u * 2.0 - 1.0)
         let yNdc = Float(1.0 - v * 2.0)
-        if !xNdc.isFinite || !yNdc.isFinite { return nil }
+        if !xNdc.isFinite || !yNdc.isFinite { return (nil, diag) }
 
         let nearClip = SIMD4<Float>(xNdc, yNdc, 0.0, 1.0)
         let farClip = SIMD4<Float>(xNdc, yNdc, 1.0, 1.0)
         let n4 = simd_mul(invMvp, nearClip)
         let f4 = simd_mul(invMvp, farClip)
-        if abs(n4.w) < 1e-10 || abs(f4.w) < 1e-10 { return nil }
+        if abs(n4.w) < 1e-10 || abs(f4.w) < 1e-10 { return (nil, diag) }
         let n = SIMD3<Float>(n4.x / n4.w, n4.y / n4.w, n4.z / n4.w)
         let f = SIMD3<Float>(f4.x / f4.w, f4.y / f4.w, f4.z / f4.w)
         let d = f - n
         let d2 = simd_length_squared(d)
-        if d2 < 1e-12 { return nil }
+        if d2 < 1e-12 { return (nil, diag) }
         let rd = d / sqrt(d2)
         let ro = n
 
@@ -593,6 +644,47 @@ final class MotionEditorSkeletonGizmoController {
                 return max(minR, radiusModel)
             }
         }()
+
+        // Improve UX: ensure a minimum pick radius in SCREEN pixels, converted to MODEL space.
+        // This avoids angle/distance-dependent misses when the model-space rod radius projects to only a few pixels.
+        // Picking tolerance in pixels. This is intentionally larger than the rendered rod radius for usability.
+        let desiredPickRadiusPx: Float = 10.0
+        let pickSlack: Float = 1.6
+        let W = Float(vp.width)
+        let H = Float(vp.height)
+
+        let viewModel = viewMatrix * modelMatrix
+        let invViewModel = simd_inverse(viewModel)
+        var rightModel = SIMD3<Float>(invViewModel.columns.0.x, invViewModel.columns.0.y, invViewModel.columns.0.z)
+        let r2 = simd_length_squared(rightModel)
+        if r2 > 1e-12 { rightModel /= sqrt(r2) } else { rightModel = SIMD3<Float>(1, 0, 0) }
+
+        @inline(__always)
+        func projectPxTopLeft(_ pModel: SIMD3<Float>) -> SIMD2<Float>? {
+            let hp = simd_mul(mvp, SIMD4<Float>(pModel.x, pModel.y, pModel.z, 1))
+            if hp.w <= 1e-6 { return nil }
+            let ndc = hp / hp.w
+            if !ndc.x.isFinite || !ndc.y.isFinite { return nil }
+            let x01 = ndc.x * 0.5 + 0.5
+            let y01 = ndc.y * 0.5 + 0.5
+            let xPx = Float(vp.minX) + x01 * W
+            let yPx = Float(vp.minY) + (1.0 - y01) * H
+            return SIMD2<Float>(xPx, yPx)
+        }
+
+        @inline(__always)
+        func modelRadiusForDesiredPixels(at centerModel: SIMD3<Float>) -> Float? {
+            guard let c0 = projectPxTopLeft(centerModel),
+                  let c1 = projectPxTopLeft(centerModel + rightModel) else {
+                return nil
+            }
+            let d = c1 - c0
+            let pxPerModel = max(1e-4, simd_length(d))
+            let raw = desiredPickRadiusPx / pxPerModel
+            let minR: Float = 0.006
+            let maxR: Float = 0.08
+            return min(maxR, max(minR, raw.isFinite ? raw : minR))
+        }
 
         @inline(__always)
         func clamp01(_ x: Float) -> Float { max(0, min(1, x)) }
@@ -635,16 +727,29 @@ final class MotionEditorSkeletonGizmoController {
             let len2 = simd_length_squared(ab)
             if len2 < 1e-10 { continue }
             let len = sqrt(len2)
-            let radius = min(baseRadius, len * 0.45)
+            let radiusRod = min(baseRadius, len * 0.45)
+            if radiusRod <= 0 { continue }
+            let mid = (a + b) * 0.5
+            let radiusPx = modelRadiusForDesiredPixels(at: mid) ?? radiusRod
+            let radiusBase = max(radiusRod, radiusPx)
+            let radius = min(radiusBase * pickSlack, len * 0.45)
             if radius <= 0 { continue }
 
             let c = closestRaySegment(ro: ro, rd: rd, a: a, b: b)
-            if c.dist2 <= radius * radius, c.t < bestT {
+            let dist2 = c.dist2
+            if dist2 < diag.closestDistModel {
+                diag.closestDistModel = dist2
+                diag.closestJointIndex = i
+                diag.closestRadiusModel = radius
+            }
+            if dist2 <= radius * radius, c.t < bestT {
                 bestT = c.t
                 bestJ = i
             }
         }
-        return bestJ
+        diag.hitJointIndex = bestJ
+        diag.hitT = bestT
+        return (bestJ, diag)
     }
 
     // MARK: - Helpers
