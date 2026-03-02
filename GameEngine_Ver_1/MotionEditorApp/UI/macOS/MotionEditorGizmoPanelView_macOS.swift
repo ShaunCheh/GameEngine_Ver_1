@@ -56,6 +56,8 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
 
         let stack = NSStackView()
         stack.orientation = .vertical
+        // NSStackView.alignment is NSLayoutConstraint.Attribute (no `.fill`).
+        // We keep `.leading` and force arranged subviews to match stack width via constraints.
         stack.alignment = .leading
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -63,9 +65,12 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
 
         stack.addArrangedSubview(title)
         stack.addArrangedSubview(selectedLabel)
-        stack.addArrangedSubview(makeAxisRow(axis: .x, label: "X (deg)", color: .systemRed, slider: sliderX))
-        stack.addArrangedSubview(makeAxisRow(axis: .y, label: "Y (deg)", color: .systemGreen, slider: sliderY))
-        stack.addArrangedSubview(makeAxisRow(axis: .z, label: "Z (deg)", color: .systemBlue, slider: sliderZ))
+        let rowX = makeAxisRow(axis: .x, label: "X (deg)", color: .systemRed, slider: sliderX)
+        let rowY = makeAxisRow(axis: .y, label: "Y (deg)", color: .systemGreen, slider: sliderY)
+        let rowZ = makeAxisRow(axis: .z, label: "Z (deg)", color: .systemBlue, slider: sliderZ)
+        stack.addArrangedSubview(rowX)
+        stack.addArrangedSubview(rowY)
+        stack.addArrangedSubview(rowZ)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
@@ -73,12 +78,20 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
             stack.topAnchor.constraint(equalTo: effect.topAnchor, constant: 12),
             stack.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -12),
         ])
+
+        // Force arranged subviews to fill available width (so NSSlider stretches).
+        for v in stack.arrangedSubviews {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
     }
 
     private func makeAxisRow(axis: MotionEditorGizmoAxis, label: String, color: NSColor, slider: TrackingSlider) -> NSView {
         let l = NSTextField(labelWithString: label)
         l.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         l.textColor = color
+        l.setContentHuggingPriority(.required, for: .horizontal)
+        l.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         slider.minValue = -180
         slider.maxValue = 180
@@ -89,6 +102,8 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         slider.axis = axis
         slider.target = self
         slider.action = #selector(onSliderChanged(_:))
+        slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        slider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         slider.onTrackingBegan = { [weak self] axis in
             self?.tools.enqueue(.gizmoSliderBegan(axis: axis))
@@ -102,6 +117,13 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         row.orientation = .vertical
         row.alignment = .leading
         row.spacing = 4
+
+        // Stretch slider to row width (row itself is constrained to stack width).
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            slider.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            slider.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+        ])
         return row
     }
 
