@@ -32,14 +32,18 @@ final class MotionEditorEngine: ShellEngine {
     private let assets: AssetManager
     private let renderer: Renderer
 
+    private let tools = MotionEditorToolState()
+
     private let runtime: MotionEditorRuntime
 
 #if os(iOS) || os(visionOS)
     private let feedBackend: IOSPresentationFeedBackend
     private let controlBackend: IOSPresentationControlBackend
+    private var gizmoPanel: MotionEditorGizmoPanelView_iOS?
 #elseif os(macOS)
     private let feedBackend: MacPresentationFeedBackend
     private let controlBackend: MacPresentationControlBackend
+    private var gizmoPanel: MotionEditorGizmoPanelView_macOS?
 #endif
 
     init(
@@ -134,6 +138,7 @@ final class MotionEditorEngine: ShellEngine {
             viewportLayout: viewports.layout,
             rawInput: rawInput,
             assets: assets,
+            tools: tools,
             requestPointerCapture: { [weak self] mode in
                 guard let self else { return }
                 self.presentation.enqueuePointerCapture(mode)
@@ -178,21 +183,53 @@ final class MotionEditorEngine: ShellEngine {
     func bind(view: UIView, scene: UIWindowScene?, rootViewController: UIViewController?) {
         feedBackend.bind(view: view, scene: scene)
         controlBackend.bind(scene: scene, rootViewController: rootViewController)
+
+        if gizmoPanel == nil {
+            let panel = MotionEditorGizmoPanelView_iOS(tools: tools)
+            panel.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(panel)
+
+            let g = view.safeAreaLayoutGuide
+            NSLayoutConstraint.activate([
+                panel.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -12),
+                panel.topAnchor.constraint(equalTo: g.topAnchor, constant: 56),
+                panel.widthAnchor.constraint(equalToConstant: 280),
+            ])
+            gizmoPanel = panel
+        }
     }
 
     func unbind() {
         feedBackend.unbind()
         controlBackend.bind(scene: nil, rootViewController: nil)
+
+        gizmoPanel?.removeFromSuperview()
+        gizmoPanel = nil
     }
 #elseif os(macOS)
     func bind(view: NSView, window: NSWindow) {
         feedBackend.bind(view: view, window: window)
         controlBackend.bind(window: window, view: view)
+
+        if gizmoPanel == nil {
+            let panel = MotionEditorGizmoPanelView_macOS(tools: tools)
+            panel.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(panel)
+            NSLayoutConstraint.activate([
+                panel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+                panel.topAnchor.constraint(equalTo: view.topAnchor, constant: 56),
+                panel.widthAnchor.constraint(equalToConstant: 280),
+            ])
+            gizmoPanel = panel
+        }
     }
 
     func unbind() {
         feedBackend.unbind()
         controlBackend.bind(window: nil, view: nil)
+
+        gizmoPanel?.removeFromSuperview()
+        gizmoPanel = nil
     }
 #else
     func unbind() {}

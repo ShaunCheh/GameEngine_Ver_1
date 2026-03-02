@@ -13,6 +13,9 @@ struct MotionEditorHostFrameContext {
     /// Centralized asset system (Scheme C).
     let assets: AssetManager
 
+    /// Tool UI state/event queue (native UIView/NSView panels feed into this).
+    let tools: MotionEditorToolState
+
     /// Platform request: pointer capture (immediate effect).
     let requestPointerCapture: (PresentationSystem.PointerCaptureMode) -> Void
 
