@@ -77,11 +77,58 @@ final class EditorSplitContainerView_iOS: UIView {
     func setPanelVisible(_ visible: Bool, animated: Bool = false) {
         guard visible != isPanelVisible else { return }
         isPanelVisible = visible
-        panelHostView.isHidden = !visible
-        dividerView.isHidden = !visible
-        updateAxisModeAndApplyConstraints(force: true)
+
         if visible {
-            applyPanelSizeFromRatio(animated: animated)
+            if animated {
+                panelHostView.alpha = 0
+                dividerView.alpha = 0
+            } else {
+                panelHostView.alpha = 1
+                dividerView.alpha = 1
+            }
+
+            panelHostView.isHidden = false
+            dividerView.isHidden = false
+
+            // IMPORTANT:
+            // When coming from fullscreen mode, panelHostView may have an old/undefined frame.
+            // If we animate the first layout pass, AutoLayout will interpolate from that old frame
+            // (often x=0) to the final constraint-resolved position, which looks like the panel
+            // slides in from the left before snapping to the right in landscape.
+            UIView.performWithoutAnimation {
+                self.updateAxisModeAndApplyConstraints(force: true)
+                self.applyPanelSizeFromRatio(animated: false)
+                self.layoutIfNeeded()
+            }
+
+            guard animated else { return }
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.panelHostView.alpha = 1
+                self.dividerView.alpha = 1
+            }
+        } else {
+            guard animated else {
+                panelHostView.isHidden = true
+                dividerView.isHidden = true
+                panelHostView.alpha = 1
+                dividerView.alpha = 1
+                updateAxisModeAndApplyConstraints(force: true)
+                return
+            }
+
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.panelHostView.alpha = 0
+                self.dividerView.alpha = 0
+            } completion: { _ in
+                self.panelHostView.isHidden = true
+                self.dividerView.isHidden = true
+                self.panelHostView.alpha = 1
+                self.dividerView.alpha = 1
+                UIView.performWithoutAnimation {
+                    self.updateAxisModeAndApplyConstraints(force: true)
+                    self.layoutIfNeeded()
+                }
+            }
         }
     }
 
