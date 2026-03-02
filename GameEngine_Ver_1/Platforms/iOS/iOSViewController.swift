@@ -25,12 +25,9 @@ final class iOSViewController: UIViewController {
         return v
     }()
 
-    private var runtime: EngineRuntime!
+    private var engine: EngineRuntimeShellEngine!
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
-
-    private var feedBackend: IOSPresentationFeedBackend!
-    private var controlBackend: IOSPresentationControlBackend!
 
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -56,25 +53,15 @@ final class iOSViewController: UIViewController {
             object: nil
         )
 
-        runtime = EngineRuntime(
+        engine = EngineRuntimeShellEngine(
             mtkView: mtkView,
             viewportPolicy: .singleFullScreen(.fitNoCrop),
-            game: Nier2BGameInstance(),
-            makePresentationFeed: { [weak self] store, events in
-                let feed = IOSPresentationFeedBackend(store: store, events: events)
-                self?.feedBackend = feed
-                return feed
-            },
-            makePresentationControl: { [weak self] _events in
-                let ctrl = IOSPresentationControlBackend()
-                self?.controlBackend = ctrl
-                return ctrl
-            }
+            game: Nier2BGameInstance()
         )
 
-        mtkView.ingress = runtime.inputIngress
+        mtkView.ingress = engine.inputIngress
 
-        coordinator = AppCoordinator(gameRuntime: runtime)
+        coordinator = AppCoordinator(gameEngine: engine)
         loop = EngineLoop(driver: coordinator)
         mtkView.delegate = loop
     }
@@ -82,8 +69,7 @@ final class iOSViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
 
-        feedBackend.bind(view: view, scene: view.window?.windowScene)
-        controlBackend.bind(scene: view.window?.windowScene, rootViewController: self)
+        engine.bind(view: view, scene: view.window?.windowScene, rootViewController: self)
 
 #if os(iOS)
         // Boot-time orientation lock is a PLATFORM concern:
@@ -91,8 +77,7 @@ final class iOSViewController: UIViewController {
         // - request is issued through PresentationSystem (engine->platform port)
         let lock: PresentationSystem.OrientationLock =
             IOSOrientationPolicy.forceLandscapeOnLaunch ? .landscapeOnly : .unlock
-        runtime.presentation.enqueueOrientationLock(lock)
-        runtime.presentation.flushControlCommands()
+        engine.requestOrientationLock(lock)
 #endif
         coordinator.refreshPresentationSample()
     }
@@ -115,11 +100,11 @@ final class iOSViewController: UIViewController {
     }
 
     @objc private func onAppDidBecomeActive() {
-        coordinator.refreshPresentationSample()
+        coordinator.onAppDidBecomeActive()
     }
 
     @objc private func onAppWillResignActive() {
-        coordinator.onFocusLost()
+        coordinator.onAppWillResignActive()
     }
 }
 #endif

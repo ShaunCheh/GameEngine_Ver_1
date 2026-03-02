@@ -192,12 +192,9 @@ final class MainViewController: NSViewController {
         return v
     }()
 
-    private var runtime: EngineRuntime!
+    private var engine: EngineRuntimeShellEngine!
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
-
-    private var feedBackend: MacPresentationFeedBackend!
-    private var controlBackend: MacPresentationControlBackend!
 
     private var focusObservers: [NSObjectProtocol] = []
 
@@ -209,25 +206,15 @@ final class MainViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        runtime = EngineRuntime(
+        engine = EngineRuntimeShellEngine(
             mtkView: mtkView,
             viewportPolicy: .singleFullScreen(.fitNoCrop),
-            game: Nier2BGameInstance(),
-            makePresentationFeed: { [weak self] store, events in
-                let feed = MacPresentationFeedBackend(store: store, events: events)
-                self?.feedBackend = feed
-                return feed
-            },
-            makePresentationControl: { [weak self] _events in
-                let ctrl = MacPresentationControlBackend()
-                self?.controlBackend = ctrl
-                return ctrl
-            }
+            game: Nier2BGameInstance()
         )
 
-        mtkView.ingress = runtime.inputIngress
+        mtkView.ingress = engine.inputIngress
 
-        coordinator = AppCoordinator(gameRuntime: runtime)
+        coordinator = AppCoordinator(gameEngine: engine)
         loop = EngineLoop(driver: coordinator)
         mtkView.delegate = loop
     }
@@ -237,8 +224,7 @@ final class MainViewController: NSViewController {
         installFocusObserversIfNeeded()
 
         if let window = view.window {
-            feedBackend.bind(view: view, window: window)
-            controlBackend.bind(window: window, view: view)
+            engine.bind(view: view, window: window)
             coordinator.refreshPresentationSample()
         }
 
@@ -268,7 +254,7 @@ final class MainViewController: NSViewController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            self?.coordinator.onFocusLost()
+            self?.coordinator.onAppWillResignActive()
         })
     }
 

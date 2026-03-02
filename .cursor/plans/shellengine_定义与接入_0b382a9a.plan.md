@@ -4,22 +4,22 @@ overview: 在 MainShellApp 内引入统一的 `ShellEngine` 抽象，让 Game �
 todos:
   - id: add-shellengine-protocol
     content: 新增 `ShellEngine` 协议（含 inputIngress + lifecycle + 平台 bind/unbind），并提供 backgroundTick/shutdown 默认实现。
-    status: pending
+    status: completed
   - id: add-engineruntime-adapter
     content: 新增 `EngineRuntimeShellEngine` wrapper，创建并持有平台 Presentation backends，转发生命周期与渲染调用。
-    status: pending
+    status: completed
   - id: migrate-appcoordinator
     content: 将 `AppCoordinator` / `RuntimeSlot` / factories 从 `ShellRuntime` 全量迁移为 `ShellEngine`。
-    status: pending
+    status: completed
   - id: migrate-ios-shellvc
     content: 改造 `MainShellViewController_iOS`：移除 backend 字段，改为创建/缓存 engine，并在切换时 bind/unbind + 更新 `mtkView.ingress`。
-    status: pending
+    status: completed
   - id: migrate-macos-shellvc
     content: 改造 `MainShellViewController_macOS`：同 iOS，特别处理 window.delegate 绑定的 unbind 顺序。
-    status: pending
+    status: completed
   - id: sanity-check
     content: 在两端平台上快速走通：启动->Game 渲染、切换到 Editor、用三种 leaving policy 往返切换、后台 tick 仍不渲染。
-    status: pending
+    status: completed
 isProject: false
 ---
 
@@ -95,6 +95,6 @@ isProject: false
 ## 交付物
 
 - 新增 `ShellEngine` 协议文件 + `EngineRuntimeShellEngine` 适配器。
-- `AppCoordinator`、iOS/macOS `MainShellViewController_*` 完整迁移到 `ShellEngine`。
+- `AppCoordinator`、iOS/macOS `MainShellViewController_`* 完整迁移到 `ShellEngine`。
 - 现有 Game/Editor stub 仍可切换，且 `.pause/.backgroundContinue/.terminate` 行为保持不变。
 
