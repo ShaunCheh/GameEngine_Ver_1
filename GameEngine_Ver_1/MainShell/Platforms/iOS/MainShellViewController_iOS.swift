@@ -20,7 +20,7 @@ final class MainShellViewController_iOS: UIViewController {
     }()
 
     private var gameEngine: EngineRuntimeShellEngine?
-    private var editorEngine: EngineRuntimeShellEngine?
+    private var editorEngine: MotionEditorEngine?
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
 
@@ -212,12 +212,12 @@ final class MainShellViewController_iOS: UIViewController {
         return eng
     }
 
-    private func ensureEditorEngine() -> EngineRuntimeShellEngine? {
+    private func ensureEditorEngine() -> MotionEditorEngine? {
         if let existing = editorEngine { return existing }
-        let eng = EngineRuntimeShellEngine(
+        let eng = MotionEditorEngine(
             mtkView: mtkView,
             viewportPolicy: .singleFullScreen(.fitNoCrop),
-            game: EditorStubGameInstance()
+            runtime: MotionEditorPhase1Runtime()
         )
         editorEngine = eng
         return eng
