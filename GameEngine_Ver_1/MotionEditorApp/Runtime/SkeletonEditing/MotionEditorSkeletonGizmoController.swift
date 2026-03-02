@@ -359,31 +359,77 @@ final class MotionEditorSkeletonGizmoController {
     }
 
     private func gizmoHitTestAxis(ray: (ro: SIMD3<Float>, rd: SIMD3<Float>), frame: GizmoFrame, tubeRadiusModel: Float) -> GizmoAxis? {
+        // For torus tube, a robust hit-test is the minimal distance between the pointer ray and the ring centerline.
+        // We approximate the circle as a polyline and compute closest distance to each segment.
         let ro = ray.ro
         let rd = ray.rd
 
-        // Match torus tube visual thickness approximately.
-        let band: Float = max(0.01, tubeRadiusModel * 1.6)
+        let tubeR = max(0.006, tubeRadiusModel)
+        let hitRadius = max(0.012, tubeR * 1.25)
+        let hitRadius2 = hitRadius * hitRadius
 
-        func test(axis: GizmoAxis, normal: SIMD3<Float>) -> Float? {
-            // Stable hit: closest point on ray to center, projected into ring plane.
-            let t = max(0, simd_dot(rd, (frame.center - ro)))
-            let hit = ro + rd * t
-            let v = hit - frame.center
-            let vPlane = v - normal * simd_dot(normal, v)
-            let rHit = simd_length(vPlane)
-            let diff = abs(rHit - frame.radius)
-            if diff <= band { return diff }
-            return nil
+        let segs = 64
+        let twoPi = Float.pi * 2
+
+        @inline(__always)
+        func clamp01(_ x: Float) -> Float { max(0, min(1, x)) }
+
+        /// Returns minimal distance^2 between ray (t>=0) and segment (u in [0,1]) and the corresponding t,u.
+        @inline(__always)
+        func closestRaySegment(ro: SIMD3<Float>, rd: SIMD3<Float>, a: SIMD3<Float>, b: SIMD3<Float>) -> (t: Float, u: Float, dist2: Float) {
+            let d2 = b - a
+            let e = simd_dot(d2, d2)
+            if e < 1e-12 {
+                let w = a - ro
+                let t = max(0, simd_dot(rd, w))
+                let p = ro + rd * t
+                let diff = p - a
+                return (t, 0, simd_dot(diff, diff))
+            }
+
+            var u = clamp01(simd_dot(d2, (ro - a)) / e)
+            var t: Float = 0
+            for _ in 0..<2 {
+                let q = a + d2 * u
+                t = max(0, simd_dot(rd, (q - ro)))
+                let p = ro + rd * t
+                u = clamp01(simd_dot(d2, (p - a)) / e)
+            }
+
+            let q = a + d2 * u
+            let p = ro + rd * t
+            let diff = p - q
+            return (t, u, simd_dot(diff, diff))
         }
 
-        var best: (axis: GizmoAxis, score: Float)? = nil
-        if let s = test(axis: .x, normal: frame.x) { best = (axis: .x, score: s) }
-        if let s = test(axis: .y, normal: frame.y) {
-            if best == nil || s < best!.score { best = (axis: .y, score: s) }
+        @inline(__always)
+        func scoreForRing(u: SIMD3<Float>, v: SIMD3<Float>) -> Float {
+            var best: Float = .greatestFiniteMagnitude
+            for i in 0..<segs {
+                let t0 = (Float(i) / Float(segs)) * twoPi
+                let t1 = (Float(i + 1) / Float(segs)) * twoPi
+                let c0 = cosf(t0), s0 = sinf(t0)
+                let c1 = cosf(t1), s1 = sinf(t1)
+                let p0 = frame.center + (u * (c0 * frame.radius) + v * (s0 * frame.radius))
+                let p1 = frame.center + (u * (c1 * frame.radius) + v * (s1 * frame.radius))
+                let c = closestRaySegment(ro: ro, rd: rd, a: p0, b: p1)
+                if c.dist2 < best { best = c.dist2 }
+            }
+            return best
         }
-        if let s = test(axis: .z, normal: frame.z) {
-            if best == nil || s < best!.score { best = (axis: .z, score: s) }
+
+        // X ring: YZ plane; Y ring: XZ plane; Z ring: XY plane.
+        let d2x = scoreForRing(u: frame.y, v: frame.z)
+        let d2y = scoreForRing(u: frame.x, v: frame.z)
+        let d2z = scoreForRing(u: frame.x, v: frame.y)
+
+        var best: (axis: GizmoAxis, d2: Float)? = nil
+        if d2x < hitRadius2 { best = (axis: .x, d2: d2x) }
+        if d2y < hitRadius2 {
+            if best == nil || d2y < best!.d2 { best = (axis: .y, d2: d2y) }
+        }
+        if d2z < hitRadius2 {
+            if best == nil || d2z < best!.d2 { best = (axis: .z, d2: d2z) }
         }
         return best?.axis
     }
