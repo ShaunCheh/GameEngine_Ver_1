@@ -19,8 +19,11 @@ final class MainShellViewController_iOS: UIViewController {
         return v
     }()
 
+    private let splitView = EditorSplitContainerView_iOS()
+
     private var gameEngine: EngineRuntimeShellEngine?
     private var editorEngine: MotionEditorEngine?
+    private var editorPanel: MotionEditorGizmoPanelView_iOS?
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
 
@@ -48,17 +51,27 @@ final class MainShellViewController_iOS: UIViewController {
     override func loadView() {
         let root = UIView(frame: .zero)
         root.backgroundColor = .white
-        root.addSubview(mtkView)
+        root.addSubview(splitView)
         root.addSubview(modeButton)
 
-        mtkView.translatesAutoresizingMaskIntoConstraints = false
+        splitView.translatesAutoresizingMaskIntoConstraints = false
         modeButton.translatesAutoresizingMaskIntoConstraints = false
 
+        // Metal view is hosted inside the split container.
+        splitView.metalHostView.addSubview(mtkView)
+        mtkView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            mtkView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            mtkView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            mtkView.topAnchor.constraint(equalTo: root.topAnchor),
-            mtkView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            mtkView.leadingAnchor.constraint(equalTo: splitView.metalHostView.leadingAnchor),
+            mtkView.trailingAnchor.constraint(equalTo: splitView.metalHostView.trailingAnchor),
+            mtkView.topAnchor.constraint(equalTo: splitView.metalHostView.topAnchor),
+            mtkView.bottomAnchor.constraint(equalTo: splitView.metalHostView.bottomAnchor),
+        ])
+
+        NSLayoutConstraint.activate([
+            splitView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            splitView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            splitView.topAnchor.constraint(equalTo: root.topAnchor),
+            splitView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
             modeButton.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 10),
             modeButton.trailingAnchor.constraint(equalTo: root.safeAreaLayoutGuide.trailingAnchor, constant: -10),
@@ -193,11 +206,22 @@ final class MainShellViewController_iOS: UIViewController {
         case .game:
             guard let eng = ensureGameEngine() else { return }
             mtkView.ingress = eng.inputIngress
-            eng.bind(view: view, scene: scene, rootViewController: rootVC)
+            splitView.setPanelVisible(false, animated: true)
+            // Bind presentation sampling to the actual render surface view (mtkView),
+            // not the full root view, so drawableSize and viewport layout track split resizing.
+            eng.bind(view: mtkView, scene: scene, rootViewController: rootVC)
         case .editor:
             guard let eng = ensureEditorEngine() else { return }
             mtkView.ingress = eng.inputIngress
-            eng.bind(view: view, scene: scene, rootViewController: rootVC)
+            // Show panel as a sibling view in the split container (not overlay on Metal).
+            splitView.setPanelVisible(true, animated: true)
+            if editorPanel == nil {
+                editorPanel = MotionEditorGizmoPanelView_iOS(tools: eng.tools)
+            }
+            splitView.setPanelContentView(editorPanel)
+            // Bind presentation sampling to the actual render surface view (mtkView),
+            // not the full root view, so drawableSize and viewport layout track split resizing.
+            eng.bind(view: mtkView, scene: scene, rootViewController: rootVC)
         }
     }
 
@@ -231,6 +255,8 @@ final class MainShellViewController_iOS: UIViewController {
     private func terminateEditorEngine() {
         editorEngine?.unbind()
         editorEngine = nil
+        editorPanel = nil
+        splitView.setPanelContentView(nil)
     }
 }
 
