@@ -24,9 +24,21 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var panelDragState: PanelDragState? = nil
     private var suppressPickOneFrame: Bool = false
 
-#if os(macOS)
     private var prevPressedMouseButtons: Set<InputSystem.MouseButton> = []
-#endif
+
+    private struct RingDragState {
+        var jointIndex: Int
+        var axis: MotionEditorSkeletonGizmoController.GizmoAxis
+        var frame: MotionEditorSkeletonGizmoController.GizmoFrame
+        var axisLocal: SIMD3<Float>
+        var startAngleRad: Float
+        var prevAngleRad: Float
+        var accumAngleRad: Float
+        var appliedSnapAngleRad: Float
+        var startExtraRot: simd_quatf
+    }
+    private var ringDragState: RingDragState? = nil
+    private var ringHotAxis: MotionEditorSkeletonGizmoController.GizmoAxis? = nil
 
     init() {
         var rig = OrbitCameraRig(target: SIMD3<Float>(0, 0, 1.0), distance: 3.2)
@@ -55,6 +67,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         if gizmoController.paletteJointMatricesModel == nil {
             _ = gizmoController.rebuildPalette()
         }
+
+        // Defaults (align with Nier2B viewer).
+        gizmoController.dragMode = .delta
+        gizmoController.targetJoint = .parent
+        gizmoController.facingMode = .screen
+        gizmoController.snapStepDeg = 15.0
 
         // Consume native panel events (slider-driven rotation edits).
         let toolEvents = ctx.tools.drainEvents()
@@ -98,22 +116,135 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             }
         }
 
-        // CPU picking: click/tap to select bone segment (child joint index).
-        if suppressPickOneFrame {
-            suppressPickOneFrame = false
-        } else if panelDragState == nil {
-            let input = ctx.rawInput
+        let input = ctx.rawInput
+        let leftWasDown = prevPressedMouseButtons.contains(.left)
+        let leftIsDown = input.pressedMouseButtons.contains(.left)
+        let leftPressedEdge = (!leftWasDown && leftIsDown)
+        let leftReleasedEdge = (leftWasDown && !leftIsDown)
+        prevPressedMouseButtons = input.pressedMouseButtons
 
-#if os(macOS)
-            let leftWasDown = prevPressedMouseButtons.contains(.left)
-            let leftIsDown = input.pressedMouseButtons.contains(.left)
-            let leftPressedEdge = (!leftWasDown && leftIsDown)
-            prevPressedMouseButtons = input.pressedMouseButtons
+        let shiftDown = input.pressedKeys.contains(56) || input.pressedKeys.contains(60) // L/R Shift (macOS)
+        let hasPointer = input.hasPointerPositionPx
+        let pointerPx = input.pointerPositionPx
 
-            if leftPressedEdge, input.hasPointerPositionPx {
-                let p = input.pointerPositionPx
+        // Ring drag state machine (CPU): hover + drag to rotate.
+        if var st = ringDragState {
+            if leftReleasedEdge {
+                ringDragState = nil
+            } else if leftIsDown, hasPointer {
+                if let angle = gizmoController.gizmoAngleAtPointerPx(
+                    positionPxTopLeft: pointerPx,
+                    viewportRectPxTopLeft: vpRect,
+                    lens: lens,
+                    viewMatrix: orbitRig.viewMatrix,
+                    modelMatrix: matrix_identity_float4x4,
+                    jointIndex: st.jointIndex,
+                    axis: st.axis
+                ) {
+                    let twoPi = Float.pi * 2
+                    @inline(__always) func wrapDelta(_ d: Float) -> Float {
+                        var x = d
+                        while x > Float.pi { x -= twoPi }
+                        while x < -Float.pi { x += twoPi }
+                        return x
+                    }
+
+                    let delta = wrapDelta(angle - st.prevAngleRad)
+                    st.prevAngleRad = angle
+                    st.accumAngleRad += delta
+
+                    let snapStep = max(1e-6, gizmoController.snapStepDeg * (Float.pi / 180))
+                    let targetAngle: Float = {
+                        if shiftDown {
+                            return round(st.accumAngleRad / snapStep) * snapStep
+                        }
+                        return st.accumAngleRad
+                    }()
+
+                    let deltaApply = targetAngle - st.appliedSnapAngleRad
+                    if abs(deltaApply) > 1e-7 {
+                        switch gizmoController.dragMode {
+                        case .delta:
+                            gizmoController.applyRotationDelta(
+                                jointIndex: st.jointIndex,
+                                axisLocal: st.axisLocal,
+                                deltaAngleRad: deltaApply
+                            )
+                        case .absolute:
+                            gizmoController.applyRotationAbsolute(
+                                jointIndex: st.jointIndex,
+                                axisLocal: st.axisLocal,
+                                angleRad: targetAngle,
+                                startExtraRot: st.startExtraRot
+                            )
+                        }
+                        st.appliedSnapAngleRad = targetAngle
+                    }
+                    ringDragState = st
+                }
+            }
+        } else {
+            // Hover axis (only when a joint is selected and not editing via panel).
+            ringHotAxis = nil
+            if panelDragState == nil, let selectedChildJointIndex, hasPointer {
+                let gizmoJoint = gizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
+                ringHotAxis = gizmoController.gizmoHitTestAxis(
+                    positionPxTopLeft: pointerPx,
+                    viewportRectPxTopLeft: vpRect,
+                    lens: lens,
+                    viewMatrix: orbitRig.viewMatrix,
+                    modelMatrix: matrix_identity_float4x4,
+                    jointIndex: gizmoJoint
+                )
+            }
+
+            // Press edge: try to start ring drag first.
+            if leftPressedEdge, panelDragState == nil, let selectedChildJointIndex, let axis = ringHotAxis, hasPointer {
+                let gizmoJoint = gizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
+                if let frame = gizmoController.gizmoFrameForJoint(
+                    gizmoJoint,
+                    viewMatrix: orbitRig.viewMatrix,
+                    modelMatrix: matrix_identity_float4x4
+                ) {
+                    let axisLocal = gizmoController.axisLocalForStart(
+                        axis: {
+                            switch axis {
+                            case .x: return .x
+                            case .y: return .y
+                            case .z: return .z
+                            }
+                        }(),
+                        jointIndex: gizmoJoint,
+                        viewMatrix: orbitRig.viewMatrix,
+                        modelMatrix: matrix_identity_float4x4
+                    )
+                    if let startAngle = gizmoController.gizmoAngleAtPointerPx(
+                        positionPxTopLeft: pointerPx,
+                        viewportRectPxTopLeft: vpRect,
+                        lens: lens,
+                        viewMatrix: orbitRig.viewMatrix,
+                        modelMatrix: matrix_identity_float4x4,
+                        jointIndex: gizmoJoint,
+                        axis: axis
+                    ) {
+                        ringDragState = RingDragState(
+                            jointIndex: gizmoJoint,
+                            axis: axis,
+                            frame: frame,
+                            axisLocal: axisLocal,
+                            startAngleRad: startAngle,
+                            prevAngleRad: startAngle,
+                            accumAngleRad: 0,
+                            appliedSnapAngleRad: 0,
+                            startExtraRot: gizmoController.getExtraLocalRotation(jointIndex: gizmoJoint)
+                        )
+                        ringHotAxis = nil
+                    }
+                }
+            } else if leftPressedEdge, panelDragState == nil, !suppressPickOneFrame, hasPointer {
+                // Bone pick on press edge when not starting a gizmo drag.
                 if let j = gizmoController.cpuPickJointIndex(
-                    positionPxTopLeft: p,
+                    positionPxTopLeft: pointerPx,
                     viewportRectPxTopLeft: vpRect,
                     lens: lens,
                     viewMatrix: orbitRig.viewMatrix,
@@ -124,30 +255,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     ctx.tools.setSelectedJointIndex(j)
                 }
             }
-#else
-            // iOS/visionOS: use touch ended as a "tap" heuristic (small delta in this snapshot).
-            if let ended = input.touches.first(where: { $0.phase == .ended || $0.phase == .cancelled }) {
-                let dx = abs(input.pointerDeltaPx.x)
-                let dy = abs(input.pointerDeltaPx.y)
-                if dx <= 4, dy <= 4 {
-                    if let j = gizmoController.cpuPickJointIndex(
-                        positionPxTopLeft: ended.positionPx,
-                        viewportRectPxTopLeft: vpRect,
-                        lens: lens,
-                        viewMatrix: orbitRig.viewMatrix,
-                        modelMatrix: matrix_identity_float4x4,
-                        skeletonStyle: .rods3D(radiusModel: 0.03, sides: 10, capped: true)
-                    ) {
-                        selectedChildJointIndex = j
-                        ctx.tools.setSelectedJointIndex(j)
-                    }
-                }
-            }
-#endif
+        }
+
+        if suppressPickOneFrame {
+            suppressPickOneFrame = false
         }
 
         // When editing via panel sliders, suppress orbit camera input to avoid interaction conflicts.
-        if panelDragState == nil {
+        if panelDragState == nil, ringDragState == nil {
             OrbitCameraControllerSystem.step(
                 rig: &orbitRig,
                 lens: lens,
@@ -167,6 +282,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         // Reset orbit touch tracking to avoid stuck deltas across focus transitions.
         orbitInputState = .init()
         panelDragState = nil
+        ringDragState = nil
+        ringHotAxis = nil
         suppressPickOneFrame = false
     }
 
@@ -180,12 +297,19 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let gizmoJoint = selectedChild.map { gizmoController.resolveGizmoJointIndex(selectedChild: $0) }
 
         let activeAxis: RenderGizmoAxis? = {
-            guard let st = panelDragState else { return nil }
-            switch st.axis {
-            case .x: return .x
-            case .y: return .y
-            case .z: return .z
+            if let st = panelDragState {
+                switch st.axis { case .x: return .x; case .y: return .y; case .z: return .z }
             }
+            if let st = ringDragState {
+                switch st.axis { case .x: return .x; case .y: return .y; case .z: return .z }
+            }
+            return nil
+        }()
+
+        let hotAxis: RenderGizmoAxis? = {
+            guard panelDragState == nil, ringDragState == nil else { return nil }
+            guard let h = ringHotAxis else { return nil }
+            switch h { case .x: return .x; case .y: return .y; case .z: return .z }
         }()
 
         let item = RenderItem(
@@ -203,7 +327,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             debugSkeletonGizmoJointIndex: gizmoJoint,
             debugSkeletonGizmoFacingMode: gizmoController.facingMode,
             debugShowSkeletonRotationGizmo: (selectedChild != nil),
-            debugGizmoHotAxis: nil,
+            debugGizmoHotAxis: hotAxis,
             debugGizmoActiveAxis: activeAxis
         )
 

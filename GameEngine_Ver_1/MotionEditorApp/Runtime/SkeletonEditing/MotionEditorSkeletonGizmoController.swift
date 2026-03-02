@@ -2,13 +2,25 @@ import CoreGraphics
 import simd
 
 final class MotionEditorSkeletonGizmoController {
+    enum GizmoDragMode: String, Equatable {
+        case delta
+        case absolute
+    }
     enum GizmoTargetJoint: String, Equatable {
         case parent
         case child
     }
 
+    enum GizmoAxis: Equatable {
+        case x
+        case y
+        case z
+    }
+
     var targetJoint: GizmoTargetJoint = .parent
     var facingMode: RenderGizmoFacingMode = .screen
+    var dragMode: GizmoDragMode = .delta
+    var snapStepDeg: Float = 15.0
 
     private var cachedSkeleton: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
 
@@ -16,6 +28,14 @@ final class MotionEditorSkeletonGizmoController {
     private var cachedBindLocalTRS: [(t: SIMD3<Float>, r: simd_quatf, s: SIMD3<Float>)]? = nil
 
     private(set) var paletteJointMatricesModel: [simd_float4x4]? = nil
+
+    struct GizmoFrame {
+        var center: SIMD3<Float>
+        var x: SIMD3<Float>
+        var y: SIMD3<Float>
+        var z: SIMD3<Float>
+        var radius: Float
+    }
 
     func ensureSkeletonLoadedIfNeeded(assets: AssetManager, resourceName: String) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
         if cachedSkeleton == nil {
@@ -36,6 +56,14 @@ final class MotionEditorSkeletonGizmoController {
             if p >= 0 && p < parents.count { return p }
             return selectedChild
         }
+    }
+
+    func getExtraLocalRotation(jointIndex j: Int) -> simd_quatf {
+        ensureEditPoseCaches()
+        guard let extra = cachedExtraLocalRot, j >= 0, j < extra.count else {
+            return simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
+        }
+        return extra[j]
     }
 
     func ensureEditPoseCaches() {
@@ -138,6 +166,15 @@ final class MotionEditorSkeletonGizmoController {
         _ = rebuildPalette()
     }
 
+    func applyRotationAbsolute(jointIndex j: Int, axisLocal: SIMD3<Float>, angleRad: Float, startExtraRot: simd_quatf) {
+        ensureEditPoseCaches()
+        guard var extra = cachedExtraLocalRot, j >= 0, j < extra.count else { return }
+        let dq = simd_quatf(angle: angleRad, axis: axisLocal)
+        extra[j] = simd_normalize(startExtraRot * dq)
+        cachedExtraLocalRot = extra
+        _ = rebuildPalette()
+    }
+
     func axisLocalForStart(
         axis: MotionEditorGizmoAxis,
         jointIndex: Int,
@@ -193,6 +230,202 @@ final class MotionEditorSkeletonGizmoController {
         case .x: return SIMD3<Float>(1, 0, 0)
         case .y: return SIMD3<Float>(0, 1, 0)
         case .z: return SIMD3<Float>(0, 0, 1)
+        }
+    }
+
+    func gizmoFrameForJoint(
+        _ jointIndex: Int,
+        viewMatrix: simd_float4x4,
+        modelMatrix: simd_float4x4
+    ) -> GizmoFrame? {
+        guard let skel = cachedSkeleton else { return nil }
+        let jointCount = skel.jointParents.count
+        guard jointIndex >= 0,
+              jointIndex < jointCount,
+              skel.jointBindGlobalsModel.count == jointCount,
+              skel.inverseBindMatrices.count == jointCount,
+              skel.jointBindPositionsModel.count == jointCount
+        else { return nil }
+
+        ensureEditPoseCaches()
+        let palette = paletteJointMatricesModel ?? rebuildPalette()
+        guard let palette, palette.count == jointCount else { return nil }
+
+        @inline(__always)
+        func jointPosModel(_ j: Int) -> SIMD3<Float> {
+            let p0 = skel.jointBindPositionsModel[j]
+            let hp = simd_mul(palette[j], SIMD4<Float>(p0.x, p0.y, p0.z, 1))
+            return SIMD3<Float>(hp.x, hp.y, hp.z)
+        }
+
+        let posJ = jointPosModel(jointIndex)
+        let parentIndex = skel.jointParents[jointIndex]
+        let posP: SIMD3<Float> = {
+            if parentIndex >= 0, parentIndex < jointCount { return jointPosModel(parentIndex) }
+            return posJ + SIMD3<Float>(0, 0.2, 0)
+        }()
+
+        let center = posJ
+
+        let basis: (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>) = {
+            switch facingMode {
+            case .local:
+                return jointBasisModelForJoint(jointIndex) ?? (
+                    SIMD3<Float>(1, 0, 0),
+                    SIMD3<Float>(0, 1, 0),
+                    SIMD3<Float>(0, 0, 1)
+                )
+            case .screen:
+                // Billboard: camera basis in MODEL space.
+                let viewModel = viewMatrix * modelMatrix
+                let invViewModel = simd_inverse(viewModel)
+                var right = SIMD3<Float>(invViewModel.columns.0.x, invViewModel.columns.0.y, invViewModel.columns.0.z)
+                var up = SIMD3<Float>(invViewModel.columns.1.x, invViewModel.columns.1.y, invViewModel.columns.1.z)
+                let r2 = simd_length_squared(right)
+                if r2 > 1e-12 { right /= sqrt(r2) } else { right = SIMD3<Float>(1, 0, 0) }
+                up -= right * simd_dot(right, up)
+                let u2 = simd_length_squared(up)
+                if u2 > 1e-12 { up /= sqrt(u2) } else { up = SIMD3<Float>(0, 1, 0) }
+                var forward = simd_cross(right, up)
+                let f2 = simd_length_squared(forward)
+                if f2 > 1e-12 { forward /= sqrt(f2) } else { forward = SIMD3<Float>(0, 0, 1) }
+                return (right, up, forward)
+            }
+        }()
+
+        let boneLen = simd_length(posJ - posP)
+        let radius: Float = {
+            let minR: Float = 0.06
+            let maxR: Float = 0.18
+            let r = boneLen * 0.35
+            return min(maxR, max(minR, r.isFinite ? r : minR))
+        }()
+
+        return GizmoFrame(center: center, x: basis.x, y: basis.y, z: basis.z, radius: radius)
+    }
+
+    func gizmoRayModel(
+        positionPxTopLeft p: CGPoint,
+        viewportRectPxTopLeft vp: CGRect,
+        lens: PerspectiveLens,
+        viewMatrix: simd_float4x4,
+        modelMatrix: simd_float4x4
+    ) -> (ro: SIMD3<Float>, rd: SIMD3<Float>)? {
+        guard vp.width > 1, vp.height > 1 else { return nil }
+        let aspect = Float(vp.width / vp.height)
+        let proj = lens.projectionMatrix(aspect: aspect)
+        let mvp = proj * viewMatrix * modelMatrix
+        let invMvp = simd_inverse(mvp)
+
+        let u = (p.x - vp.minX) / vp.width
+        let v = (p.y - vp.minY) / vp.height
+        let xNdc = Float(u * 2.0 - 1.0)
+        let yNdc = Float(1.0 - v * 2.0)
+        if !xNdc.isFinite || !yNdc.isFinite { return nil }
+
+        let nearClip = SIMD4<Float>(xNdc, yNdc, 0.0, 1.0)
+        let farClip = SIMD4<Float>(xNdc, yNdc, 1.0, 1.0)
+        let n4 = simd_mul(invMvp, nearClip)
+        let f4 = simd_mul(invMvp, farClip)
+        if abs(n4.w) < 1e-10 || abs(f4.w) < 1e-10 { return nil }
+        let n = SIMD3<Float>(n4.x / n4.w, n4.y / n4.w, n4.z / n4.w)
+        let f = SIMD3<Float>(f4.x / f4.w, f4.y / f4.w, f4.z / f4.w)
+        let d = f - n
+        let d2 = simd_length_squared(d)
+        if d2 < 1e-12 { return nil }
+        let rd = d / sqrt(d2)
+        return (n, rd)
+    }
+
+    func gizmoHitTestAxis(
+        positionPxTopLeft p: CGPoint,
+        viewportRectPxTopLeft vp: CGRect,
+        lens: PerspectiveLens,
+        viewMatrix: simd_float4x4,
+        modelMatrix: simd_float4x4,
+        jointIndex: Int
+    ) -> GizmoAxis? {
+        guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp, lens: lens, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
+        guard let frame = gizmoFrameForJoint(jointIndex, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
+        return gizmoHitTestAxis(ray: ray, frame: frame)
+    }
+
+    private func gizmoHitTestAxis(ray: (ro: SIMD3<Float>, rd: SIMD3<Float>), frame: GizmoFrame) -> GizmoAxis? {
+        let ro = ray.ro
+        let rd = ray.rd
+
+        let band: Float = max(0.01, frame.radius * 0.18)
+
+        func test(axis: GizmoAxis, normal: SIMD3<Float>) -> Float? {
+            // Stable hit: closest point on ray to center, projected into ring plane.
+            let t = max(0, simd_dot(rd, (frame.center - ro)))
+            let hit = ro + rd * t
+            let v = hit - frame.center
+            let vPlane = v - normal * simd_dot(normal, v)
+            let rHit = simd_length(vPlane)
+            let diff = abs(rHit - frame.radius)
+            if diff <= band { return diff }
+            return nil
+        }
+
+        var best: (axis: GizmoAxis, score: Float)? = nil
+        if let s = test(axis: .x, normal: frame.x) { best = (axis: .x, score: s) }
+        if let s = test(axis: .y, normal: frame.y) {
+            if best == nil || s < best!.score { best = (axis: .y, score: s) }
+        }
+        if let s = test(axis: .z, normal: frame.z) {
+            if best == nil || s < best!.score { best = (axis: .z, score: s) }
+        }
+        return best?.axis
+    }
+
+    func gizmoAngleAtPointerPx(
+        positionPxTopLeft p: CGPoint,
+        viewportRectPxTopLeft vp: CGRect,
+        lens: PerspectiveLens,
+        viewMatrix: simd_float4x4,
+        modelMatrix: simd_float4x4,
+        jointIndex: Int,
+        axis: GizmoAxis
+    ) -> Float? {
+        guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp, lens: lens, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
+        guard let frame = gizmoFrameForJoint(jointIndex, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
+        return gizmoAngleAtPointer(ray: ray, frame: frame, axis: axis)
+    }
+
+    private func gizmoAngleAtPointer(ray: (ro: SIMD3<Float>, rd: SIMD3<Float>), frame: GizmoFrame, axis: GizmoAxis) -> Float? {
+        let ro = ray.ro
+        let rd = ray.rd
+
+        let normal: SIMD3<Float> = {
+            switch axis {
+            case .x: return frame.x
+            case .y: return frame.y
+            case .z: return frame.z
+            }
+        }()
+
+        // Stable angle: closest point on ray to center, projected into ring plane.
+        let t = max(0, simd_dot(rd, (frame.center - ro)))
+        let hit = ro + rd * t
+        let v = hit - frame.center
+        let vPlane = v - normal * simd_dot(normal, v)
+        let len2 = simd_length_squared(vPlane)
+        if len2 < 1e-10 { return nil }
+
+        switch axis {
+        case .x:
+            let cy = simd_dot(vPlane, frame.y)
+            let cz = simd_dot(vPlane, frame.z)
+            return atan2f(cz, cy)
+        case .y:
+            let cx = simd_dot(vPlane, frame.x)
+            let cz = simd_dot(vPlane, frame.z)
+            return atan2f(cz, cx)
+        case .z:
+            let cx = simd_dot(vPlane, frame.x)
+            let cy = simd_dot(vPlane, frame.y)
+            return atan2f(cy, cx)
         }
     }
 
