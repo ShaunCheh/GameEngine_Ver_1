@@ -56,6 +56,8 @@ GameEngine_Ver_1/
   SharedHost/                         # 允许 Game 与 MotionEditor 共享的“最小宿主服务”
     Eventing/
     Assets/
+      Models/
+        Raw/                          # 共享源模型：.glb/.stl/.obj（Game + MotionEditor 共用）
     Input/
     Presentation/
     Viewport/
@@ -90,6 +92,7 @@ GameEngine_Ver_1/
 - **允许共享（放 `SharedHost/`）**：Input、Presentation、Rendering（含 RenderFrame/Renderer）、Viewport、Eventing、Assets、纯数学/格式解析（GLTF 等）。
 - **坚决不共享（只放 `GameApp/`）**：`GameInstance`、`SceneStack`、`World`、`Systems`、Game-specific store（如 `ThirdPersonControllerStore` 等）、游戏 demo/场景。
 - **MotionEditor 专属（只放 `MotionEditorApp/`）**：Document/UndoRedo/Timeline/Evaluation/Tools 以及其 runtime 状态。
+- **共享模型（源资产）**：确认 `.glb/.stl/.obj` 会同时用于 Game 与 MotionEditor，因此统一归到 `SharedHost/Assets/Models/Raw/`，避免散落在 `GameEngine_Ver_1/` 根目录。
 
 ## 迁移映射（从现有路径到目标路径）
 
@@ -107,6 +110,7 @@ GameEngine_Ver_1/
 - `GameEngine_Ver_1/Systems/` -> `GameEngine_Ver_1/GameApp/Simulation/Systems/`
 - `GameEngine_Ver_1/PhysicsWorld.swift` + `PhysicsTypes.swift` -> `GameEngine_Ver_1/GameApp/Simulation/Physics/`
 - `GameEngine_Ver_1/Platforms/` -> `GameEngine_Ver_1/Legacy/Platforms/`（或逐步删除，只保留 MainShell 入口）
+- `GameEngine_Ver_1/fbx-nier.glb` + `cube.obj` + `nier_2b.stl` + `nier_2b_.stl` -> `GameEngine_Ver_1/SharedHost/Assets/Models/Raw/`
 
 > `MainShell/` 目录保持不动；后续 MotionEditor 会新增 `MotionEditorApp/`*。
 
