@@ -5,6 +5,7 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
     private let tools: MotionEditorToolState
 
     private let selectedLabel = NSTextField(labelWithString: "")
+    private let pickingControl = NSSegmentedControl(labels: ["A1", "B", "C"], trackingMode: .selectOne, target: nil, action: nil)
 
     private let sliderX = TrackingSlider()
     private let sliderY = TrackingSlider()
@@ -20,6 +21,11 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
             self?.selectedLabel.stringValue = "Selected: " + (idx.map(String.init) ?? "-")
         }
         selectedLabel.stringValue = "Selected: " + (tools.getSelectedJointIndex().map(String.init) ?? "-")
+
+        tools.onBonePickingStrategyChanged = { [weak self] s in
+            self?.setPickingSelection(s)
+        }
+        setPickingSelection(tools.getBonePickingStrategy())
     }
 
     required init?(coder: NSCoder) {
@@ -29,6 +35,9 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
     deinit {
         if tools.onSelectedJointChanged != nil {
             tools.onSelectedJointChanged = nil
+        }
+        if tools.onBonePickingStrategyChanged != nil {
+            tools.onBonePickingStrategyChanged = nil
         }
     }
 
@@ -54,6 +63,12 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
 
         selectedLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
 
+        pickingControl.target = self
+        pickingControl.action = #selector(onPickingChanged(_:))
+        pickingControl.selectedSegment = 0
+        pickingControl.setEnabled(false, forSegment: 1) // B reserved
+        pickingControl.setEnabled(false, forSegment: 2) // C reserved
+
         let stack = NSStackView()
         stack.orientation = .vertical
         // NSStackView.alignment is NSLayoutConstraint.Attribute (no `.fill`).
@@ -65,6 +80,7 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
 
         stack.addArrangedSubview(title)
         stack.addArrangedSubview(selectedLabel)
+        stack.addArrangedSubview(pickingControl)
         let rowX = makeAxisRow(axis: .x, label: "X (deg)", color: .systemRed, slider: sliderX)
         let rowY = makeAxisRow(axis: .y, label: "Y (deg)", color: .systemGreen, slider: sliderY)
         let rowZ = makeAxisRow(axis: .z, label: "Z (deg)", color: .systemBlue, slider: sliderZ)
@@ -130,6 +146,28 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
     @objc private func onSliderChanged(_ sender: TrackingSlider) {
         guard let axis = sender.axis else { return }
         tools.enqueue(.gizmoSliderChanged(axis: axis, valueDeg: Float(sender.doubleValue)))
+    }
+
+    private func setPickingSelection(_ s: MotionEditorBonePickingStrategy) {
+        let idx: Int = {
+            switch s {
+            case .rayCappedCylinderA1: return 0
+            case .triangleMeshReserved: return 1
+            case .gpuPickReserved: return 2
+            }
+        }()
+        pickingControl.selectedSegment = idx
+    }
+
+    @objc private func onPickingChanged(_ sender: NSSegmentedControl) {
+        let s: MotionEditorBonePickingStrategy = {
+            switch sender.selectedSegment {
+            case 1: return .triangleMeshReserved
+            case 2: return .gpuPickReserved
+            default: return .rayCappedCylinderA1
+            }
+        }()
+        tools.setBonePickingStrategy(s)
     }
 }
 

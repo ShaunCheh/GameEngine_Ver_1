@@ -576,7 +576,8 @@ final class MotionEditorSkeletonGizmoController {
         lens: PerspectiveLens,
         viewMatrix: simd_float4x4,
         modelMatrix: simd_float4x4,
-        skeletonStyle: RenderDebugSkeletonStyle
+        skeletonStyle: RenderDebugSkeletonStyle,
+        pickingStrategy: MotionEditorBonePickingStrategy = .rayCappedCylinderA1
     ) -> (hit: Int?, diag: CpuPickDiagnostics) {
         var diag = CpuPickDiagnostics()
 
@@ -645,47 +646,6 @@ final class MotionEditorSkeletonGizmoController {
             }
         }()
 
-        // Improve UX: ensure a minimum pick radius in SCREEN pixels, converted to MODEL space.
-        // This avoids angle/distance-dependent misses when the model-space rod radius projects to only a few pixels.
-        // Picking tolerance in pixels. This is intentionally larger than the rendered rod radius for usability.
-        let desiredPickRadiusPx: Float = 10.0
-        let pickSlack: Float = 1.6
-        let W = Float(vp.width)
-        let H = Float(vp.height)
-
-        let viewModel = viewMatrix * modelMatrix
-        let invViewModel = simd_inverse(viewModel)
-        var rightModel = SIMD3<Float>(invViewModel.columns.0.x, invViewModel.columns.0.y, invViewModel.columns.0.z)
-        let r2 = simd_length_squared(rightModel)
-        if r2 > 1e-12 { rightModel /= sqrt(r2) } else { rightModel = SIMD3<Float>(1, 0, 0) }
-
-        @inline(__always)
-        func projectPxTopLeft(_ pModel: SIMD3<Float>) -> SIMD2<Float>? {
-            let hp = simd_mul(mvp, SIMD4<Float>(pModel.x, pModel.y, pModel.z, 1))
-            if hp.w <= 1e-6 { return nil }
-            let ndc = hp / hp.w
-            if !ndc.x.isFinite || !ndc.y.isFinite { return nil }
-            let x01 = ndc.x * 0.5 + 0.5
-            let y01 = ndc.y * 0.5 + 0.5
-            let xPx = Float(vp.minX) + x01 * W
-            let yPx = Float(vp.minY) + (1.0 - y01) * H
-            return SIMD2<Float>(xPx, yPx)
-        }
-
-        @inline(__always)
-        func modelRadiusForDesiredPixels(at centerModel: SIMD3<Float>) -> Float? {
-            guard let c0 = projectPxTopLeft(centerModel),
-                  let c1 = projectPxTopLeft(centerModel + rightModel) else {
-                return nil
-            }
-            let d = c1 - c0
-            let pxPerModel = max(1e-4, simd_length(d))
-            let raw = desiredPickRadiusPx / pxPerModel
-            let minR: Float = 0.006
-            let maxR: Float = 0.08
-            return min(maxR, max(minR, raw.isFinite ? raw : minR))
-        }
-
         @inline(__always)
         func clamp01(_ x: Float) -> Float { max(0, min(1, x)) }
 
@@ -715,6 +675,71 @@ final class MotionEditorSkeletonGizmoController {
             return (t, u, simd_dot(diff, diff))
         }
 
+        @inline(__always)
+        func rayHitCappedCylinder(ro: SIMD3<Float>, rd: SIMD3<Float>, a: SIMD3<Float>, b: SIMD3<Float>, radius: Float, capped: Bool) -> Float? {
+            let ab = b - a
+            let len2 = simd_length_squared(ab)
+            if len2 < 1e-12 { return nil }
+            let len = sqrt(len2)
+            let w = ab / len // axis
+
+            // Decompose into components perpendicular to axis.
+            let dp = ro - a
+            let md = rd - w * simd_dot(rd, w)
+            let mn = dp - w * simd_dot(dp, w)
+            let A = simd_dot(md, md)
+            let B = 2 * simd_dot(mn, md)
+            let C = simd_dot(mn, mn) - radius * radius
+
+            var bestT: Float? = nil
+
+            // Side hit (infinite cylinder -> clamp to segment y in [0, len]).
+            if A > 1e-12 {
+                let disc = B * B - 4 * A * C
+                if disc >= 0 {
+                    let s = sqrt(disc)
+                    let inv2A = 0.5 / A
+                    let t0 = (-B - s) * inv2A
+                    let t1 = (-B + s) * inv2A
+
+                    @inline(__always)
+                    func acceptSide(_ t: Float) {
+                        if t < 0 { return }
+                        let y = simd_dot(w, (dp + rd * t)) // along axis from a
+                        if y < 0 || y > len { return }
+                        if bestT == nil || t < bestT! { bestT = t }
+                    }
+
+                    acceptSide(t0)
+                    acceptSide(t1)
+                }
+            }
+
+            guard capped else { return bestT }
+
+            // Cap hits: disks at y=0 (point a) and y=len (point b).
+            let denom = simd_dot(rd, w)
+            if abs(denom) > 1e-8 {
+                @inline(__always)
+                func acceptCap(point c: SIMD3<Float>, yTarget: Float) {
+                    let t = simd_dot((c - ro), w) / denom
+                    if t < 0 { return }
+                    let p = ro + rd * t
+                    let y = simd_dot(w, (p - a))
+                    let eps = max(1e-4, len * 1e-4)
+                    if y < -eps || y > len + eps { return }
+                    let radial = (p - a) - w * y
+                    if simd_length_squared(radial) <= radius * radius {
+                        if bestT == nil || t < bestT! { bestT = t }
+                    }
+                }
+                acceptCap(point: a, yTarget: 0)
+                acceptCap(point: b, yTarget: len)
+            }
+
+            return bestT
+        }
+
         var bestT: Float = .greatestFiniteMagnitude
         var bestJ: Int? = nil
 
@@ -727,12 +752,7 @@ final class MotionEditorSkeletonGizmoController {
             let len2 = simd_length_squared(ab)
             if len2 < 1e-10 { continue }
             let len = sqrt(len2)
-            let radiusRod = min(baseRadius, len * 0.45)
-            if radiusRod <= 0 { continue }
-            let mid = (a + b) * 0.5
-            let radiusPx = modelRadiusForDesiredPixels(at: mid) ?? radiusRod
-            let radiusBase = max(radiusRod, radiusPx)
-            let radius = min(radiusBase * pickSlack, len * 0.45)
+            let radius = min(baseRadius, len * 0.45) // STRICT: match renderer rods3D
             if radius <= 0 { continue }
 
             let c = closestRaySegment(ro: ro, rd: rd, a: a, b: b)
@@ -742,9 +762,24 @@ final class MotionEditorSkeletonGizmoController {
                 diag.closestJointIndex = i
                 diag.closestRadiusModel = radius
             }
-            if dist2 <= radius * radius, c.t < bestT {
-                bestT = c.t
-                bestJ = i
+            switch pickingStrategy {
+            case .rayCappedCylinderA1:
+                // Only meaningful for rods3D; for other styles, fall back to closest-axis heuristic.
+                let capped: Bool = {
+                    if case .rods3D(_, _, let capped) = skeletonStyle { return capped }
+                    return true
+                }()
+                if let t = rayHitCappedCylinder(ro: ro, rd: rd, a: a, b: b, radius: radius, capped: capped), t < bestT {
+                    bestT = t
+                    bestJ = i
+                }
+
+            case .triangleMeshReserved, .gpuPickReserved:
+                // Reserved: keep behavior safe by falling back to the previous heuristic.
+                if dist2 <= radius * radius, c.t < bestT {
+                    bestT = c.t
+                    bestJ = i
+                }
             }
         }
         diag.hitJointIndex = bestJ

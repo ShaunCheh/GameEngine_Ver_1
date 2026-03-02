@@ -246,13 +246,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             } else if leftPressedEdge, panelDragState == nil, !suppressPickOneFrame, hasPointer {
                 // Bone pick on press edge when not starting a gizmo drag.
                 let pickStyle: RenderDebugSkeletonStyle = .rods3D(radiusModel: 0.03, sides: 10, capped: true)
+                let pickStrategy = ctx.tools.getBonePickingStrategy()
                 let pick = gizmoController.cpuPickJointIndexDetailed(
                     positionPxTopLeft: pointerPx,
                     viewportRectPxTopLeft: vpRect,
                     lens: lens,
                     viewMatrix: orbitRig.viewMatrix,
                     modelMatrix: matrix_identity_float4x4,
-                    skeletonStyle: pickStyle
+                    skeletonStyle: pickStyle,
+                    pickingStrategy: pickStrategy
                 )
                 if let j = pick.hit {
                     selectedChildJointIndex = j
@@ -270,6 +272,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                             "[PickDbg][cpuBonePick miss]"
                             + " usedLines=\(pick.diag.usedSkeletonLines)"
                             + " jointCount=\(pick.diag.jointCount)"
+                            + " strategy=\(pickStrategy.rawValue)"
                             + " pointerPx=(\(pointerPx.x.rounded()), \(pointerPx.y.rounded()))"
                             + " vpPx=(\(Int(vpRect.width))x\(Int(vpRect.height)))"
                             + " closestJoint=\(cj)"
@@ -284,6 +287,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                             "[PickDbg][cpuBonePick miss]"
                             + " usedLines=\(pick.diag.usedSkeletonLines)"
                             + " jointCount=\(pick.diag.jointCount)"
+                            + " strategy=\(pickStrategy.rawValue)"
                             + " pointerPx=(\(pointerPx.x.rounded()), \(pointerPx.y.rounded()))"
                             + " vpPx=(\(Int(vpRect.width))x\(Int(vpRect.height)))"
                             + " camDist=\(String(format: "%.3f", orbitRig.distance))"

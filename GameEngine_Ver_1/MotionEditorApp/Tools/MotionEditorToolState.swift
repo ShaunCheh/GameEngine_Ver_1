@@ -4,10 +4,12 @@ final class MotionEditorToolState {
     private let lock = NSLock()
     private var queue: [MotionEditorToolEvent] = []
     private var selectedJointIndex: Int? = nil
+    private var bonePickingStrategy: MotionEditorBonePickingStrategy = .rayCappedCylinderA1
 
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
     var onSelectedJointChanged: ((Int?) -> Void)?
+    var onBonePickingStrategyChanged: ((MotionEditorBonePickingStrategy) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -35,6 +37,21 @@ final class MotionEditorToolState {
             return true
         }()
         if changed { onSelectedJointChanged?(idx) }
+    }
+
+    func getBonePickingStrategy() -> MotionEditorBonePickingStrategy {
+        lock.lock(); defer { lock.unlock() }
+        return bonePickingStrategy
+    }
+
+    func setBonePickingStrategy(_ s: MotionEditorBonePickingStrategy) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if bonePickingStrategy == s { return false }
+            bonePickingStrategy = s
+            return true
+        }()
+        if changed { onBonePickingStrategyChanged?(s) }
     }
 }
 

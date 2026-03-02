@@ -5,6 +5,7 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
     private let tools: MotionEditorToolState
 
     private let selectedLabel = UILabel()
+    private let pickingControl = UISegmentedControl(items: ["A1", "B", "C"])
     private let sliderX = UISlider()
     private let sliderY = UISlider()
     private let sliderZ = UISlider()
@@ -18,6 +19,11 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
             self?.selectedLabel.text = "Selected: " + (idx.map(String.init) ?? "-")
         }
         selectedLabel.text = "Selected: " + (tools.getSelectedJointIndex().map(String.init) ?? "-")
+
+        tools.onBonePickingStrategyChanged = { [weak self] s in
+            self?.setPickingSelection(s, animated: false)
+        }
+        setPickingSelection(tools.getBonePickingStrategy(), animated: false)
     }
 
     required init?(coder: NSCoder) {
@@ -27,6 +33,9 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
     deinit {
         if tools.onSelectedJointChanged != nil {
             tools.onSelectedJointChanged = nil
+        }
+        if tools.onBonePickingStrategyChanged != nil {
+            tools.onBonePickingStrategyChanged = nil
         }
     }
 
@@ -50,9 +59,15 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
 
         selectedLabel.font = .systemFont(ofSize: 12, weight: .regular)
 
+        pickingControl.selectedSegmentIndex = 0
+        pickingControl.addTarget(self, action: #selector(onPickingChanged(_:)), for: .valueChanged)
+        pickingControl.setEnabled(false, forSegmentAt: 1) // B reserved
+        pickingControl.setEnabled(false, forSegmentAt: 2) // C reserved
+
         let stack = UIStackView(arrangedSubviews: [
             title,
             selectedLabel,
+            pickingControl,
             makeAxisRow(axis: .x, label: "X (deg)", color: .systemRed, slider: sliderX),
             makeAxisRow(axis: .y, label: "Y (deg)", color: .systemGreen, slider: sliderY),
             makeAxisRow(axis: .z, label: "Z (deg)", color: .systemBlue, slider: sliderZ),
@@ -94,6 +109,30 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
         row.axis = .vertical
         row.spacing = 4
         return row
+    }
+
+    private func setPickingSelection(_ s: MotionEditorBonePickingStrategy, animated: Bool) {
+        let idx: Int = {
+            switch s {
+            case .rayCappedCylinderA1: return 0
+            case .triangleMeshReserved: return 1
+            case .gpuPickReserved: return 2
+            }
+        }()
+        pickingControl.selectedSegmentIndex = idx
+        _ = animated
+    }
+
+    @objc private func onPickingChanged(_ sender: UISegmentedControl) {
+        let s: MotionEditorBonePickingStrategy = {
+            switch sender.selectedSegmentIndex {
+            case 1: return .triangleMeshReserved
+            case 2: return .gpuPickReserved
+            default: return .rayCappedCylinderA1
+            }
+        }()
+        // B/C are reserved and currently disabled, but keep the mapping safe.
+        tools.setBonePickingStrategy(s)
     }
 
     private func axisForSlider(_ s: UISlider) -> MotionEditorGizmoAxis? {
