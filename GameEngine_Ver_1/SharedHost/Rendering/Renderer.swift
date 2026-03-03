@@ -2556,8 +2556,44 @@ final class Renderer {
         // Per quad: 2 triangles * 3 verts = 6.
         out.reserveCapacity(segs * sides * 6 * 3)
 
+        // Blender-style visibility:
+        // - When NOT dragging: show only the camera-facing half ring (reduces occlusion).
+        // - When dragging (activeAxis != nil): show only the active axis as a full ring, hide others.
+        //
+        // View space (RH): points in front typically have smaller (more negative) z.
+        // We treat a ring point as "front" when its view-space z is <= the center's view-space z.
+        let centerViewZ: Float = {
+            let c4 = simd_mul(viewModel, SIMD4<Float>(center.x, center.y, center.z, 1))
+            return c4.z
+        }()
+
         @inline(__always)
-        func addTorus(color: SIMD3<Float>, u: SIMD3<Float>, v: SIMD3<Float>) {
+        func isFrontHalf(pointModel p: SIMD3<Float>) -> Bool {
+            let hp = simd_mul(viewModel, SIMD4<Float>(p.x, p.y, p.z, 1))
+            return hp.z <= centerViewZ
+        }
+
+        @inline(__always)
+        func clipSegmentToFrontHalf(p0: SIMD3<Float>, p1: SIMD3<Float>) -> (SIMD3<Float>, SIMD3<Float>)? {
+            let z0 = simd_mul(viewModel, SIMD4<Float>(p0.x, p0.y, p0.z, 1)).z
+            let z1 = simd_mul(viewModel, SIMD4<Float>(p1.x, p1.y, p1.z, 1)).z
+            let f0 = z0 <= centerViewZ
+            let f1 = z1 <= centerViewZ
+            if f0 && f1 { return (p0, p1) }
+            if !f0 && !f1 { return nil }
+            let dz = z1 - z0
+            if abs(dz) < 1e-8 {
+                // Degenerate in viewZ; keep whichever endpoint is front.
+                return f0 ? (p0, p0) : (p1, p1)
+            }
+            let a = (centerViewZ - z0) / dz // [0,1] ideally
+            let alpha = max(0, min(1, a))
+            let pc = p0 + (p1 - p0) * alpha
+            return f0 ? (p0, pc) : (pc, p1)
+        }
+
+        @inline(__always)
+        func addTorus(color: SIMD3<Float>, u: SIMD3<Float>, v: SIMD3<Float>, halfRingOnly: Bool) {
             // Orthonormalize u,v to reduce distortion if caller basis has drift.
             var uu = u
             var vv = v
@@ -2583,6 +2619,45 @@ final class Renderer {
 
                 let base0 = center + rDir0 * radius
                 let base1 = center + rDir1 * radius
+
+                // Half-ring culling in MODEL space, based on view-space z.
+                if halfRingOnly {
+                    guard let clipped = clipSegmentToFrontHalf(p0: base0, p1: base1) else { continue }
+                    let p0 = clipped.0
+                    let p1 = clipped.1
+                    // If the segment is degenerate after clipping, skip to avoid tiny triangles.
+                    if simd_length_squared(p1 - p0) < 1e-10 { continue }
+
+                    // Recompute radial dirs from clipped endpoints (they remain in ring plane).
+                    let r0 = simd_normalize(p0 - center)
+                    let r1 = simd_normalize(p1 - center)
+
+                    for j in 0..<sides {
+                        let s0 = (Float(j) / Float(sides)) * twoPi
+                        let s1 = (Float(j + 1) / Float(sides)) * twoPi
+                        let cs0 = cosf(s0), ss0 = sinf(s0)
+                        let cs1 = cosf(s1), ss1 = sinf(s1)
+
+                        let off00 = (r0 * cs0 + normal * ss0) * tubeRadiusModel
+                        let off01 = (r0 * cs1 + normal * ss1) * tubeRadiusModel
+                        let off10 = (r1 * cs0 + normal * ss0) * tubeRadiusModel
+                        let off11 = (r1 * cs1 + normal * ss1) * tubeRadiusModel
+
+                        let q00 = p0 + off00
+                        let q01 = p0 + off01
+                        let q10 = p1 + off10
+                        let q11 = p1 + off11
+
+                        out.append(VertexPCN(position: q00, color: color, normal: n))
+                        out.append(VertexPCN(position: q10, color: color, normal: n))
+                        out.append(VertexPCN(position: q11, color: color, normal: n))
+
+                        out.append(VertexPCN(position: q00, color: color, normal: n))
+                        out.append(VertexPCN(position: q11, color: color, normal: n))
+                        out.append(VertexPCN(position: q01, color: color, normal: n))
+                    }
+                    continue
+                }
 
                 for j in 0..<sides {
                     let s0 = (Float(j) / Float(sides)) * twoPi
@@ -2613,12 +2688,19 @@ final class Renderer {
             }
         }
 
-        // Rotation around local X: ring in YZ plane.
-        addTorus(color: colX, u: y, v: z)
-        // Rotation around local Y: ring in XZ plane.
-        addTorus(color: colY, u: x, v: z)
-        // Rotation around local Z: ring in XY plane.
-        addTorus(color: colZ, u: x, v: y)
+        if let a = activeAxis {
+            // Dragging: draw only active axis as a full ring.
+            switch a {
+            case .x: addTorus(color: colX, u: y, v: z, halfRingOnly: false)
+            case .y: addTorus(color: colY, u: x, v: z, halfRingOnly: false)
+            case .z: addTorus(color: colZ, u: x, v: y, halfRingOnly: false)
+            }
+        } else {
+            // Hover/idle: draw front half only for all axes.
+            addTorus(color: colX, u: y, v: z, halfRingOnly: true)
+            addTorus(color: colY, u: x, v: z, halfRingOnly: true)
+            addTorus(color: colZ, u: x, v: y, halfRingOnly: true)
+        }
 
         return out
     }
