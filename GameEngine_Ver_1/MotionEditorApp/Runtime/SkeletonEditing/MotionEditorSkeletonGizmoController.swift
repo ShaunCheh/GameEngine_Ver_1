@@ -24,6 +24,11 @@ final class MotionEditorSkeletonGizmoController {
     var fixedSizeEnabled: Bool = false
     var fixedDiameterPx: Float = 160.0
 
+#if DEBUG
+    /// Runtime may latch drag frame; while active, callers should not use the live-frame API.
+    var debugRingDragActive: Bool = false
+#endif
+
     private var cachedSkeleton: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
     private var cachedSkeletonLines: GltfSkeletonLoader.SkeletonLines? = nil
 
@@ -582,6 +587,11 @@ final class MotionEditorSkeletonGizmoController {
         jointIndex: Int,
         axis: GizmoAxis
     ) -> Float? {
+#if DEBUG
+        if debugRingDragActive {
+            assertionFailure("gizmoAngleAtPointerPx(... jointIndex ...) must not be used during ring drag; use gizmoAngleAtPointerPxUsingLatchedFrame(... frame ...).")
+        }
+#endif
         guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp, lens: lens, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
         guard let frame = gizmoFrameForJoint(jointIndex, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
         return gizmoAngleAtPointer(ray: ray, frame: frame, axis: axis)
@@ -608,7 +618,7 @@ final class MotionEditorSkeletonGizmoController {
         let ro = ray.ro
         let rd = ray.rd
 
-        let normal: SIMD3<Float> = {
+        let normalRaw: SIMD3<Float> = {
             switch axis {
             case .x: return frame.x
             case .y: return frame.y
@@ -616,26 +626,44 @@ final class MotionEditorSkeletonGizmoController {
             }
         }()
 
-        // Stable angle: closest point on ray to center, projected into ring plane.
-        let t = max(0, simd_dot(rd, (frame.center - ro)))
+        @inline(__always)
+        func safeNormalize(_ v: SIMD3<Float>) -> SIMD3<Float>? {
+            let l2 = simd_length_squared(v)
+            if l2 < 1e-12 { return nil }
+            return v / sqrt(l2)
+        }
+
+        guard let normal = safeNormalize(normalRaw) else { return nil }
+
+        // Robust angle: ray-plane intersection preferred.
+        // If the ray is nearly parallel to the ring plane, reject this frame (keep previous angle).
+        let denom = simd_dot(rd, normal)
+        if abs(denom) < 1e-6 { return nil }
+        let t = simd_dot((frame.center - ro), normal) / denom
+        if t < 0 { return nil }
         let hit = ro + rd * t
         let v = hit - frame.center
         let vPlane = v - normal * simd_dot(normal, v)
         let len2 = simd_length_squared(vPlane)
         if len2 < 1e-10 { return nil }
 
+        // Normalize the frame basis used for atan2 to reduce drift.
+        let fx = safeNormalize(frame.x) ?? SIMD3<Float>(1, 0, 0)
+        let fy = safeNormalize(frame.y) ?? SIMD3<Float>(0, 1, 0)
+        let fz = safeNormalize(frame.z) ?? SIMD3<Float>(0, 0, 1)
+
         switch axis {
         case .x:
-            let cy = simd_dot(vPlane, frame.y)
-            let cz = simd_dot(vPlane, frame.z)
+            let cy = simd_dot(vPlane, fy)
+            let cz = simd_dot(vPlane, fz)
             return atan2f(cz, cy)
         case .y:
-            let cx = simd_dot(vPlane, frame.x)
-            let cz = simd_dot(vPlane, frame.z)
+            let cx = simd_dot(vPlane, fx)
+            let cz = simd_dot(vPlane, fz)
             return atan2f(cz, cx)
         case .z:
-            let cx = simd_dot(vPlane, frame.x)
-            let cy = simd_dot(vPlane, frame.y)
+            let cx = simd_dot(vPlane, fx)
+            let cy = simd_dot(vPlane, fy)
             return atan2f(cy, cx)
         }
     }

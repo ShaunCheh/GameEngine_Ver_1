@@ -37,6 +37,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         var accumAngleRad: Float
         var appliedSnapAngleRad: Float
         var startExtraRot: simd_quatf
+
+        // Latched config snapshot at drag start.
+        var latchedFacingMode: RenderGizmoFacingMode
+        var latchedTargetJoint: MotionEditorSkeletonGizmoController.GizmoTargetJoint
+        var latchedDragMode: MotionEditorSkeletonGizmoController.GizmoDragMode
+        var latchedSnapStepDeg: Float
+        var latchedFixedSizeEnabled: Bool
+        var latchedFixedDiameterPx: Float
     }
     private var ringDragState: RingDragState? = nil
     private var ringHotAxis: MotionEditorSkeletonGizmoController.GizmoAxis? = nil
@@ -76,54 +84,68 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             _ = gizmoController.rebuildPalette()
         }
 
-        // Defaults (align with Nier2B viewer).
-        gizmoController.dragMode = .delta
-        gizmoController.targetJoint = .parent
-        gizmoController.facingMode = ctx.tools.getGizmoFacingMode()
-        gizmoController.snapStepDeg = 15.0
-        gizmoController.fixedSizeEnabled = ctx.tools.getGizmoFixedSizeEnabled()
-        gizmoController.fixedDiameterPx = ctx.tools.getGizmoFixedDiameterPx()
+        // Defaults (align with Nier2B viewer), but freeze the interaction config while dragging.
+        if let st = ringDragState {
+            gizmoController.dragMode = st.latchedDragMode
+            gizmoController.targetJoint = st.latchedTargetJoint
+            gizmoController.facingMode = st.latchedFacingMode
+            gizmoController.snapStepDeg = st.latchedSnapStepDeg
+            gizmoController.fixedSizeEnabled = st.latchedFixedSizeEnabled
+            gizmoController.fixedDiameterPx = st.latchedFixedDiameterPx
+        } else {
+            gizmoController.dragMode = .delta
+            gizmoController.targetJoint = .parent
+            gizmoController.facingMode = ctx.tools.getGizmoFacingMode()
+            gizmoController.snapStepDeg = 15.0
+            gizmoController.fixedSizeEnabled = ctx.tools.getGizmoFixedSizeEnabled()
+            gizmoController.fixedDiameterPx = ctx.tools.getGizmoFixedDiameterPx()
+        }
 
         // Consume native panel events (slider-driven rotation edits).
         let toolEvents = ctx.tools.drainEvents()
-        for e in toolEvents {
-            switch e {
-            case .gizmoSliderBegan(let axis):
-                guard let selectedChildJointIndex else { break }
-                let gizmoJoint = gizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
-                let axisLocal = gizmoController.axisLocalForStart(
-                    axis: axis,
-                    jointIndex: gizmoJoint,
-                    viewMatrix: orbitRig.viewMatrix,
-                    modelMatrix: matrix_identity_float4x4
-                )
-                panelDragState = PanelDragState(
-                    jointIndex: gizmoJoint,
-                    axis: axis,
-                    axisLocal: axisLocal,
-                    appliedAngleRad: 0
-                )
-
-            case .gizmoSliderChanged(let axis, let valueDeg):
-                guard var st = panelDragState, st.axis == axis else { break }
-                let targetRad = valueDeg * (Float.pi / 180)
-                let deltaApply = targetRad - st.appliedAngleRad
-                if abs(deltaApply) > 1e-7 {
-                    gizmoController.applyRotationDelta(
-                        jointIndex: st.jointIndex,
-                        axisLocal: st.axisLocal,
-                        deltaAngleRad: deltaApply
+        if ringDragState == nil {
+            for e in toolEvents {
+                switch e {
+                case .gizmoSliderBegan(let axis):
+                    guard let selectedChildJointIndex else { break }
+                    let gizmoJoint = gizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
+                    let axisLocal = gizmoController.axisLocalForStart(
+                        axis: axis,
+                        jointIndex: gizmoJoint,
+                        viewMatrix: orbitRig.viewMatrix,
+                        modelMatrix: matrix_identity_float4x4
                     )
-                    st.appliedAngleRad = targetRad
-                    panelDragState = st
-                }
+                    panelDragState = PanelDragState(
+                        jointIndex: gizmoJoint,
+                        axis: axis,
+                        axisLocal: axisLocal,
+                        appliedAngleRad: 0
+                    )
 
-            case .gizmoSliderEnded(let axis):
-                if let st = panelDragState, st.axis == axis {
-                    panelDragState = nil
-                    suppressPickOneFrame = true
+                case .gizmoSliderChanged(let axis, let valueDeg):
+                    guard var st = panelDragState, st.axis == axis else { break }
+                    let targetRad = valueDeg * (Float.pi / 180)
+                    let deltaApply = targetRad - st.appliedAngleRad
+                    if abs(deltaApply) > 1e-7 {
+                        gizmoController.applyRotationDelta(
+                            jointIndex: st.jointIndex,
+                            axisLocal: st.axisLocal,
+                            deltaAngleRad: deltaApply
+                        )
+                        st.appliedAngleRad = targetRad
+                        panelDragState = st
+                    }
+
+                case .gizmoSliderEnded(let axis):
+                    if let st = panelDragState, st.axis == axis {
+                        panelDragState = nil
+                        suppressPickOneFrame = true
+                    }
                 }
             }
+        } else {
+            // Drop slider events during ring drag to avoid concurrent pose writes.
+            panelDragState = nil
         }
 
         let input = ctx.rawInput
@@ -153,6 +175,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         if var st = ringDragState {
             if leftReleasedEdge {
                 ringDragState = nil
+#if DEBUG
+                gizmoController.debugRingDragActive = false
+#endif
 #if DEBUG
                 if gizmoDbgRemaining > 0 {
                     gizmoDbgRemaining -= 1
@@ -307,9 +332,18 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                             prevAngleRad: startAngle,
                             accumAngleRad: 0,
                             appliedSnapAngleRad: 0,
-                            startExtraRot: gizmoController.getExtraLocalRotation(jointIndex: gizmoJoint)
+                            startExtraRot: gizmoController.getExtraLocalRotation(jointIndex: gizmoJoint),
+                            latchedFacingMode: gizmoController.facingMode,
+                            latchedTargetJoint: gizmoController.targetJoint,
+                            latchedDragMode: gizmoController.dragMode,
+                            latchedSnapStepDeg: gizmoController.snapStepDeg,
+                            latchedFixedSizeEnabled: gizmoController.fixedSizeEnabled,
+                            latchedFixedDiameterPx: gizmoController.fixedDiameterPx
                         )
                         ringHotAxis = nil
+#if DEBUG
+                        gizmoController.debugRingDragActive = true
+#endif
 #if DEBUG
                         if gizmoDbgRemaining > 0 {
                             gizmoDbgRemaining -= 1
@@ -407,6 +441,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         ringDragState = nil
         ringHotAxis = nil
         suppressPickOneFrame = false
+#if DEBUG
+        gizmoController.debugRingDragActive = false
+#endif
     }
 
     private func makeFrame(viewportLayout: ViewportSystem.ViewportLayout) -> RenderFrame {
