@@ -4,13 +4,13 @@ overview: 用方案B（法线夹角判定）修复半圈裁剪导致的蓝环断
 todos:
   - id: renderer-face-on-split
     content: 在 Renderer 的 addTorus 半圈裁剪中加入 normalView.z 的 face-on 判定；face-on 时改用 viewX 分半裁剪。
-    status: pending
+    status: completed
   - id: hit-test-face-on-split
     content: 在 gizmoHitTestAxis 同步相同 face-on 判定与 viewX/viewZ 分半裁剪，仅对可见 segments 做命中评估。
-    status: pending
+    status: completed
   - id: lint-check
     content: 对两处改动文件跑 ReadLints，确认无明显编译级问题。
-    status: pending
+    status: completed
 isProject: false
 ---
 
