@@ -26,6 +26,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var suppressPickOneFrame: Bool = false
 
     private var prevPressedMouseButtons: Set<InputSystem.MouseButton> = []
+    private var prevPressedKeys: Set<InputSystem.KeyCode> = []
+
+#if DEBUG
+    private var debugGizmoDragLogRemaining: Int = 0
+#endif
 
     private struct RingDragState {
         var jointIndex: Int
@@ -127,6 +132,18 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let leftReleasedEdge = (leftWasDown && !leftIsDown)
         prevPressedMouseButtons = input.pressedMouseButtons
 
+#if DEBUG
+        // Press 'L' to dump drag diagnostics for a short window.
+        // Key codes align with macOS hardware key codes (see ThirdPersonControllerSystem).
+        let kL = 37
+        let logEdge = input.pressedKeys.contains(kL) && !prevPressedKeys.contains(kL)
+        if logEdge {
+            debugGizmoDragLogRemaining = 180
+            print("[MotionEditor.GizmoDragLog] enabled frames=\(debugGizmoDragLogRemaining)")
+        }
+#endif
+        prevPressedKeys = input.pressedKeys
+
         let shiftDown = input.pressedKeys.contains(56) || input.pressedKeys.contains(60) // L/R Shift (macOS)
         let hasPointer = input.hasPointerPositionPx
         let pointerPx = input.pointerPositionPx
@@ -153,7 +170,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         return x
                     }
 
-                    let delta = wrapDelta(angle - st.prevAngleRad)
+                    let prevAngle = st.prevAngleRad
+                    let delta = wrapDelta(angle - prevAngle)
                     st.prevAngleRad = angle
                     st.accumAngleRad += delta
 
@@ -165,7 +183,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         return st.accumAngleRad
                     }()
 
-                    let deltaApply = targetAngle - st.appliedSnapAngleRad
+                    let appliedBefore = st.appliedSnapAngleRad
+                    let deltaApply = targetAngle - appliedBefore
                     if abs(deltaApply) > 1e-7 {
                         switch gizmoController.dragMode {
                         case .delta:
@@ -184,6 +203,37 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         }
                         st.appliedSnapAngleRad = targetAngle
                     }
+
+#if DEBUG
+                    if debugGizmoDragLogRemaining > 0 {
+                        debugGizmoDragLogRemaining -= 1
+                        let liveFrame = gizmoController.gizmoFrameForJoint(st.jointIndex, viewMatrix: orbitRig.viewMatrix, modelMatrix: matrix_identity_float4x4)
+                        let angleLocked = gizmoController.gizmoAngleAtPointerPx(
+                            positionPxTopLeft: pointerPx,
+                            viewportRectPxTopLeft: vpRect,
+                            lens: lens,
+                            viewMatrix: orbitRig.viewMatrix,
+                            modelMatrix: matrix_identity_float4x4,
+                            frame: st.frame,
+                            axis: st.axis
+                        )
+                        let dotX = liveFrame.map { simd_dot(simd_normalize($0.x), simd_normalize(st.frame.x)) }
+                        let dotY = liveFrame.map { simd_dot(simd_normalize($0.y), simd_normalize(st.frame.y)) }
+                        let dotZ = liveFrame.map { simd_dot(simd_normalize($0.z), simd_normalize(st.frame.z)) }
+                        let angleLockedStr = angleLocked.map { String(format: "%.6f", Double($0)) } ?? "nil"
+                        let dotXStr = dotX.map { String(format: "%.4f", Double($0)) } ?? "nil"
+                        let dotYStr = dotY.map { String(format: "%.4f", Double($0)) } ?? "nil"
+                        let dotZStr = dotZ.map { String(format: "%.4f", Double($0)) } ?? "nil"
+                        print(
+                            "[MotionEditor.GizmoDrag] joint=\(st.jointIndex) axis=\(st.axis) " +
+                            "angleLive=\(String(format: "%.6f", Double(angle))) angleLocked=\(angleLockedStr) " +
+                            "prev=\(String(format: "%.6f", Double(prevAngle))) delta=\(String(format: "%.6f", Double(delta))) " +
+                            "accum=\(String(format: "%.6f", Double(st.accumAngleRad))) " +
+                            "target=\(String(format: "%.6f", Double(targetAngle))) appliedBefore=\(String(format: "%.6f", Double(appliedBefore))) appliedAfter=\(String(format: "%.6f", Double(st.appliedSnapAngleRad))) " +
+                            "frameDot(x,y,z)=(\(dotXStr),\(dotYStr),\(dotZStr))"
+                        )
+                    }
+#endif
                     ringDragState = st
                 }
             }

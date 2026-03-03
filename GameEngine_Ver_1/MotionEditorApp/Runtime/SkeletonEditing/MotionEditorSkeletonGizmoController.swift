@@ -587,6 +587,21 @@ final class MotionEditorSkeletonGizmoController {
         return gizmoAngleAtPointer(ray: ray, frame: frame, axis: axis)
     }
 
+    /// Angle evaluation using a caller-provided (typically locked) gizmo frame.
+    /// This avoids the drag feedback loop where the ring frame changes as the joint rotates.
+    func gizmoAngleAtPointerPx(
+        positionPxTopLeft p: CGPoint,
+        viewportRectPxTopLeft vp: CGRect,
+        lens: PerspectiveLens,
+        viewMatrix: simd_float4x4,
+        modelMatrix: simd_float4x4,
+        frame: GizmoFrame,
+        axis: GizmoAxis
+    ) -> Float? {
+        guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp, lens: lens, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
+        return gizmoAngleAtPointer(ray: ray, frame: frame, axis: axis)
+    }
+
     private func gizmoAngleAtPointer(ray: (ro: SIMD3<Float>, rd: SIMD3<Float>), frame: GizmoFrame, axis: GizmoAxis) -> Float? {
         let ro = ray.ro
         let rd = ray.rd
