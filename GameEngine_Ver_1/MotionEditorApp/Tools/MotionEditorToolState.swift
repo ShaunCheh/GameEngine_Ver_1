@@ -5,11 +5,13 @@ final class MotionEditorToolState {
     private var queue: [MotionEditorToolEvent] = []
     private var selectedJointIndex: Int? = nil
     private var bonePickingStrategy: MotionEditorBonePickingStrategy = .rayCappedCylinderA1
+    private var gizmoFacingMode: RenderGizmoFacingMode = .screen
 
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
     var onSelectedJointChanged: ((Int?) -> Void)?
     var onBonePickingStrategyChanged: ((MotionEditorBonePickingStrategy) -> Void)?
+    var onGizmoFacingModeChanged: ((RenderGizmoFacingMode) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -52,6 +54,21 @@ final class MotionEditorToolState {
             return true
         }()
         if changed { onBonePickingStrategyChanged?(s) }
+    }
+
+    func getGizmoFacingMode() -> RenderGizmoFacingMode {
+        lock.lock(); defer { lock.unlock() }
+        return gizmoFacingMode
+    }
+
+    func setGizmoFacingMode(_ m: RenderGizmoFacingMode) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if gizmoFacingMode == m { return false }
+            gizmoFacingMode = m
+            return true
+        }()
+        if changed { onGizmoFacingModeChanged?(m) }
     }
 }
 

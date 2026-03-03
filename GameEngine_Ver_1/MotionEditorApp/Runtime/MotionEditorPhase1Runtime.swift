@@ -73,7 +73,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         // Defaults (align with Nier2B viewer).
         gizmoController.dragMode = .delta
         gizmoController.targetJoint = .parent
-        gizmoController.facingMode = .screen
+        gizmoController.facingMode = ctx.tools.getGizmoFacingMode()
         gizmoController.snapStepDeg = 15.0
 
         // Consume native panel events (slider-driven rotation edits).

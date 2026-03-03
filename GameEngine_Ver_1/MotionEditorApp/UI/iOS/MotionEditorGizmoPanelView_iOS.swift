@@ -6,6 +6,7 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
 
     private let selectedLabel = UILabel()
     private let pickingControl = UISegmentedControl(items: ["A1", "B", "C"])
+    private let facingControl = UISegmentedControl(items: ["Local", "Screen"])
     private let sliderX = UISlider()
     private let sliderY = UISlider()
     private let sliderZ = UISlider()
@@ -24,6 +25,11 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
             self?.setPickingSelection(s, animated: false)
         }
         setPickingSelection(tools.getBonePickingStrategy(), animated: false)
+
+        tools.onGizmoFacingModeChanged = { [weak self] m in
+            self?.setFacingSelection(m, animated: false)
+        }
+        setFacingSelection(tools.getGizmoFacingMode(), animated: false)
     }
 
     required init?(coder: NSCoder) {
@@ -36,6 +42,9 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
         }
         if tools.onBonePickingStrategyChanged != nil {
             tools.onBonePickingStrategyChanged = nil
+        }
+        if tools.onGizmoFacingModeChanged != nil {
+            tools.onGizmoFacingModeChanged = nil
         }
     }
 
@@ -64,10 +73,14 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
         pickingControl.setEnabled(false, forSegmentAt: 1) // B reserved
         pickingControl.setEnabled(false, forSegmentAt: 2) // C reserved
 
+        facingControl.selectedSegmentIndex = 1 // Screen
+        facingControl.addTarget(self, action: #selector(onFacingChanged(_:)), for: .valueChanged)
+
         let stack = UIStackView(arrangedSubviews: [
             title,
             selectedLabel,
             pickingControl,
+            facingControl,
             makeAxisRow(axis: .x, label: "X (deg)", color: .systemRed, slider: sliderX),
             makeAxisRow(axis: .y, label: "Y (deg)", color: .systemGreen, slider: sliderY),
             makeAxisRow(axis: .z, label: "Z (deg)", color: .systemBlue, slider: sliderZ),
@@ -133,6 +146,22 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
         }()
         // B/C are reserved and currently disabled, but keep the mapping safe.
         tools.setBonePickingStrategy(s)
+    }
+
+    private func setFacingSelection(_ m: RenderGizmoFacingMode, animated: Bool) {
+        let idx: Int = {
+            switch m {
+            case .local: return 0
+            case .screen: return 1
+            }
+        }()
+        facingControl.selectedSegmentIndex = idx
+        _ = animated
+    }
+
+    @objc private func onFacingChanged(_ sender: UISegmentedControl) {
+        let m: RenderGizmoFacingMode = (sender.selectedSegmentIndex == 0) ? .local : .screen
+        tools.setGizmoFacingMode(m)
     }
 
     private func axisForSlider(_ s: UISlider) -> MotionEditorGizmoAxis? {

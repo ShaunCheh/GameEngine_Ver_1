@@ -6,6 +6,7 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
 
     private let selectedLabel = NSTextField(labelWithString: "")
     private let pickingControl = NSSegmentedControl(labels: ["A1", "B", "C"], trackingMode: .selectOne, target: nil, action: nil)
+    private let facingControl = NSSegmentedControl(labels: ["Local", "Screen"], trackingMode: .selectOne, target: nil, action: nil)
 
     private let sliderX = TrackingSlider()
     private let sliderY = TrackingSlider()
@@ -26,6 +27,11 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
             self?.setPickingSelection(s)
         }
         setPickingSelection(tools.getBonePickingStrategy())
+
+        tools.onGizmoFacingModeChanged = { [weak self] m in
+            self?.setFacingSelection(m)
+        }
+        setFacingSelection(tools.getGizmoFacingMode())
     }
 
     required init?(coder: NSCoder) {
@@ -38,6 +44,9 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         }
         if tools.onBonePickingStrategyChanged != nil {
             tools.onBonePickingStrategyChanged = nil
+        }
+        if tools.onGizmoFacingModeChanged != nil {
+            tools.onGizmoFacingModeChanged = nil
         }
     }
 
@@ -69,6 +78,10 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         pickingControl.setEnabled(false, forSegment: 1) // B reserved
         pickingControl.setEnabled(false, forSegment: 2) // C reserved
 
+        facingControl.target = self
+        facingControl.action = #selector(onFacingChanged(_:))
+        facingControl.selectedSegment = 1 // Screen
+
         let stack = NSStackView()
         stack.orientation = .vertical
         // NSStackView.alignment is NSLayoutConstraint.Attribute (no `.fill`).
@@ -81,6 +94,7 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         stack.addArrangedSubview(title)
         stack.addArrangedSubview(selectedLabel)
         stack.addArrangedSubview(pickingControl)
+        stack.addArrangedSubview(facingControl)
         let rowX = makeAxisRow(axis: .x, label: "X (deg)", color: .systemRed, slider: sliderX)
         let rowY = makeAxisRow(axis: .y, label: "Y (deg)", color: .systemGreen, slider: sliderY)
         let rowZ = makeAxisRow(axis: .z, label: "Z (deg)", color: .systemBlue, slider: sliderZ)
@@ -168,6 +182,21 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
             }
         }()
         tools.setBonePickingStrategy(s)
+    }
+
+    private func setFacingSelection(_ m: RenderGizmoFacingMode) {
+        let idx: Int = {
+            switch m {
+            case .local: return 0
+            case .screen: return 1
+            }
+        }()
+        facingControl.selectedSegment = idx
+    }
+
+    @objc private func onFacingChanged(_ sender: NSSegmentedControl) {
+        let m: RenderGizmoFacingMode = (sender.selectedSegment == 0) ? .local : .screen
+        tools.setGizmoFacingMode(m)
     }
 }
 
