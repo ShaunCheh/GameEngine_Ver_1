@@ -632,6 +632,9 @@ final class Nier2BSkeletonViewerScene: GameScene {
                                     return "lines"
                                 case .rods3D:
                                     return "rods3d"
+                                case .rods3DJointSpheres:
+                                    // Viewer menu doesn't expose spheres; treat as Rods3D.
+                                    return "rods3d"
                                 case .octahedral3D:
                                     return "octahedral"
                                 }
@@ -1186,6 +1189,8 @@ extension Nier2BSkeletonViewerScene {
                 return minR
             case .rods3D(let radiusModel, _, _):
                 return max(minR, radiusModel)
+            case .rods3DJointSpheres(let rodRadiusModel, _, _, _, _):
+                return max(minR, rodRadiusModel)
             case .octahedral3D(let radiusModel):
                 return max(minR, radiusModel)
             }

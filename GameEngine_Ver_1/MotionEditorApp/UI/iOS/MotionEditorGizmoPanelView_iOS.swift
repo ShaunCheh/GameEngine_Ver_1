@@ -7,6 +7,7 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
     private let selectedLabel = UILabel()
     private let pickingControl = UISegmentedControl(items: ["A1", "B", "C"])
     private let facingControl = UISegmentedControl(items: ["Local", "Screen"])
+    private let skeletonStyleControl = UISegmentedControl(items: ["Legacy", "White"])
     private let fixedSizeSwitch = UISwitch()
     private let fixedSizeLabel = UILabel()
     private let fixedSizeSlider = UISlider()
@@ -43,6 +44,11 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
             self?.setFixedDiameterPx(px, animated: false)
         }
         setFixedDiameterPx(tools.getGizmoFixedDiameterPx(), animated: false)
+
+        tools.onSkeletonStyleModeChanged = { [weak self] m in
+            self?.setSkeletonStyleSelection(m, animated: false)
+        }
+        setSkeletonStyleSelection(tools.getSkeletonStyleMode(), animated: false)
     }
 
     required init?(coder: NSCoder) {
@@ -64,6 +70,9 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
         }
         if tools.onGizmoFixedDiameterPxChanged != nil {
             tools.onGizmoFixedDiameterPxChanged = nil
+        }
+        if tools.onSkeletonStyleModeChanged != nil {
+            tools.onSkeletonStyleModeChanged = nil
         }
     }
 
@@ -95,6 +104,9 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
         facingControl.selectedSegmentIndex = 1 // Screen
         facingControl.addTarget(self, action: #selector(onFacingChanged(_:)), for: .valueChanged)
 
+        skeletonStyleControl.selectedSegmentIndex = 0
+        skeletonStyleControl.addTarget(self, action: #selector(onSkeletonStyleChanged(_:)), for: .valueChanged)
+
         fixedSizeLabel.text = "Fixed Size"
         fixedSizeLabel.font = .systemFont(ofSize: 12, weight: .medium)
         fixedSizeLabel.textColor = .secondaryLabel
@@ -118,6 +130,7 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
             selectedLabel,
             pickingControl,
             facingControl,
+            skeletonStyleControl,
             fixedRow,
             fixedSizeSlider,
             makeAxisRow(axis: .x, label: "X (deg)", color: .systemRed, slider: sliderX),
@@ -221,6 +234,22 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
 
     @objc private func onFixedSizeSliderChanged(_ sender: UISlider) {
         tools.setGizmoFixedDiameterPx(sender.value)
+    }
+
+    private func setSkeletonStyleSelection(_ m: MotionEditorToolState.SkeletonStyleMode, animated: Bool) {
+        let idx: Int = {
+            switch m {
+            case .legacyGreenRods: return 0
+            case .whiteRodsWithSpheres: return 1
+            }
+        }()
+        skeletonStyleControl.selectedSegmentIndex = idx
+        _ = animated
+    }
+
+    @objc private func onSkeletonStyleChanged(_ sender: UISegmentedControl) {
+        let m: MotionEditorToolState.SkeletonStyleMode = (sender.selectedSegmentIndex == 1) ? .whiteRodsWithSpheres : .legacyGreenRods
+        tools.setSkeletonStyleMode(m)
     }
 
     private func axisForSlider(_ s: UISlider) -> MotionEditorGizmoAxis? {

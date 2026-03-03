@@ -15,6 +15,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
     private let gizmoController = MotionEditorSkeletonGizmoController()
     private var selectedChildJointIndex: Int? = nil
+    private var hoveredChildJointIndex: Int? = nil
 
     private struct PanelDragState {
         var jointIndex: Int
@@ -65,7 +66,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     func tick(ctx: MotionEditorHostFrameContext) -> RenderFrame {
         // Important: InputSnapshot contains per-drain deltas; ensure we consume them once.
         if ctx.rawInput.serial == lastConsumedInputSerial {
-            return makeFrame(viewportLayout: ctx.viewportLayout)
+            return makeFrame(viewportLayout: ctx.viewportLayout, skeletonStyleMode: ctx.tools.getSkeletonStyleMode())
         }
         lastConsumedInputSerial = ctx.rawInput.serial
 
@@ -173,6 +174,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         // Ring drag state machine (CPU): hover + drag to rotate.
         if var st = ringDragState {
+            hoveredChildJointIndex = nil
             if leftReleasedEdge {
                 ringDragState = nil
 #if DEBUG
@@ -282,6 +284,37 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 )
             }
 
+            // Hover bone (only when not interacting with panel/rings).
+            if panelDragState == nil, !suppressPickOneFrame, hasPointer, ringHotAxis == nil {
+                let pickStyle: RenderDebugSkeletonStyle = {
+                    switch ctx.tools.getSkeletonStyleMode() {
+                    case .legacyGreenRods:
+                        return .rods3D(radiusModel: 0.03, sides: 10, capped: true)
+                    case .whiteRodsWithSpheres:
+                        return .rods3DJointSpheres(
+                            rodRadiusModel: 0.012,
+                            rodSides: 10,
+                            sphereRadiusScale: 1.2,
+                            sphereSlices: 10,
+                            sphereStacks: 8
+                        )
+                    }
+                }()
+                let pickStrategy = ctx.tools.getBonePickingStrategy()
+                let pick = gizmoController.cpuPickJointIndexDetailed(
+                    positionPxTopLeft: pointerPx,
+                    viewportRectPxTopLeft: vpRect,
+                    lens: lens,
+                    viewMatrix: orbitRig.viewMatrix,
+                    modelMatrix: matrix_identity_float4x4,
+                    skeletonStyle: pickStyle,
+                    pickingStrategy: pickStrategy
+                )
+                hoveredChildJointIndex = pick.hit
+            } else {
+                hoveredChildJointIndex = nil
+            }
+
 #if DEBUG
             if gizmoDbgRemaining > 0, ringHotAxis != gizmoDbgLastHotAxis {
                 gizmoDbgRemaining -= 1
@@ -360,7 +393,20 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 }
             } else if leftPressedEdge, panelDragState == nil, !suppressPickOneFrame, hasPointer {
                 // Bone pick on press edge when not starting a gizmo drag.
-                let pickStyle: RenderDebugSkeletonStyle = .rods3D(radiusModel: 0.03, sides: 10, capped: true)
+                let pickStyle: RenderDebugSkeletonStyle = {
+                    switch ctx.tools.getSkeletonStyleMode() {
+                    case .legacyGreenRods:
+                        return .rods3D(radiusModel: 0.03, sides: 10, capped: true)
+                    case .whiteRodsWithSpheres:
+                        return .rods3DJointSpheres(
+                            rodRadiusModel: 0.012,
+                            rodSides: 10,
+                            sphereRadiusScale: 1.2,
+                            sphereSlices: 10,
+                            sphereStacks: 8
+                        )
+                    }
+                }()
                 let pickStrategy = ctx.tools.getBonePickingStrategy()
                 let pick = gizmoController.cpuPickJointIndexDetailed(
                     positionPxTopLeft: pointerPx,
@@ -431,7 +477,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             orbitInputState = .init()
         }
 
-        return makeFrame(viewportLayout: ctx.viewportLayout)
+        return makeFrame(viewportLayout: ctx.viewportLayout, skeletonStyleMode: ctx.tools.getSkeletonStyleMode())
     }
 
     func onFocusLost() {
@@ -440,19 +486,24 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         panelDragState = nil
         ringDragState = nil
         ringHotAxis = nil
+        hoveredChildJointIndex = nil
         suppressPickOneFrame = false
 #if DEBUG
         gizmoController.debugRingDragActive = false
 #endif
     }
 
-    private func makeFrame(viewportLayout: ViewportSystem.ViewportLayout) -> RenderFrame {
+    private func makeFrame(
+        viewportLayout: ViewportSystem.ViewportLayout,
+        skeletonStyleMode: MotionEditorToolState.SkeletonStyleMode
+    ) -> RenderFrame {
         _ = viewportLayout
 
         let cam = RenderCamera(viewMatrix: orbitRig.viewMatrix, lens: lens)
         let lighting = RenderLightingRig.headlightPoint()
 
         let selectedChild = selectedChildJointIndex
+        let hoveredChild = hoveredChildJointIndex
         let gizmoJoint = selectedChild.map { gizmoController.resolveGizmoJointIndex(selectedChild: $0) }
 
         let activeAxis: RenderGizmoAxis? = {
@@ -471,6 +522,31 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             switch h { case .x: return .x; case .y: return .y; case .z: return .z }
         }()
 
+        let (skelStyle, baseColor, hoverColor, selectedColor): (RenderDebugSkeletonStyle, SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) = {
+            switch skeletonStyleMode {
+            case .legacyGreenRods:
+                return (
+                    .rods3D(radiusModel: 0.03, sides: 10, capped: true),
+                    SIMD3<Float>(0, 1, 0),
+                    SIMD3<Float>(0.10, 0.80, 1.0),
+                    SIMD3<Float>(1.0, 0.92, 0.10)
+                )
+            case .whiteRodsWithSpheres:
+                return (
+                    .rods3DJointSpheres(
+                        rodRadiusModel: 0.012,
+                        rodSides: 10,
+                        sphereRadiusScale: 1.2,
+                        sphereSlices: 10,
+                        sphereStacks: 8
+                    ),
+                    SIMD3<Float>(0.95, 0.95, 0.95),
+                    SIMD3<Float>(0.10, 0.80, 1.0),
+                    SIMD3<Float>(1.0, 0.92, 0.10)
+                )
+            }
+        }()
+
         let item = RenderItem(
             mesh: .glb(name: "fbx-nier"),
             shading: .litLambert,
@@ -479,7 +555,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             jointMatricesModel: gizmoController.paletteJointMatricesModel,
             debugDrawAxes: false,
             debugDrawSkeleton: true,
-            debugSkeletonStyle: .rods3D(radiusModel: 0.03, sides: 10, capped: true),
+            debugSkeletonStyle: skelStyle,
             debugSkeletonDepthMode: .overlay,
             debugSkeletonPickable: false,
             debugSelectedSkeletonBone: selectedChild,
@@ -487,6 +563,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             debugSkeletonGizmoFacingMode: gizmoController.facingMode,
             debugSkeletonGizmoFixedSizeEnabled: gizmoController.fixedSizeEnabled,
             debugSkeletonGizmoFixedDiameterPx: gizmoController.fixedDiameterPx,
+            debugHoveredSkeletonBone: hoveredChild,
+            debugSkeletonBaseColor: baseColor,
+            debugSkeletonHoverColor: hoverColor,
+            debugSkeletonSelectedColor: selectedColor,
             debugShowSkeletonRotationGizmo: (selectedChild != nil),
             debugGizmoHotAxis: hotAxis,
             debugGizmoActiveAxis: activeAxis

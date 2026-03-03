@@ -7,6 +7,7 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
     private let selectedLabel = NSTextField(labelWithString: "")
     private let pickingControl = NSSegmentedControl(labels: ["A1", "B", "C"], trackingMode: .selectOne, target: nil, action: nil)
     private let facingControl = NSSegmentedControl(labels: ["Local", "Screen"], trackingMode: .selectOne, target: nil, action: nil)
+    private let skeletonStyleControl = NSSegmentedControl(labels: ["Legacy", "White"], trackingMode: .selectOne, target: nil, action: nil)
     private let fixedSizeCheck = NSButton(checkboxWithTitle: "Fixed Size", target: nil, action: nil)
     private let fixedSizeLabel = NSTextField(labelWithString: "")
     private let fixedSizeSlider = NSSlider(value: 160, minValue: 80, maxValue: 320, target: nil, action: nil)
@@ -45,6 +46,11 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
             self?.setFixedDiameterPx(px)
         }
         setFixedDiameterPx(tools.getGizmoFixedDiameterPx())
+
+        tools.onSkeletonStyleModeChanged = { [weak self] m in
+            self?.setSkeletonStyleSelection(m)
+        }
+        setSkeletonStyleSelection(tools.getSkeletonStyleMode())
     }
 
     required init?(coder: NSCoder) {
@@ -66,6 +72,9 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         }
         if tools.onGizmoFixedDiameterPxChanged != nil {
             tools.onGizmoFixedDiameterPxChanged = nil
+        }
+        if tools.onSkeletonStyleModeChanged != nil {
+            tools.onSkeletonStyleModeChanged = nil
         }
     }
 
@@ -101,6 +110,10 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         facingControl.action = #selector(onFacingChanged(_:))
         facingControl.selectedSegment = 1 // Screen
 
+        skeletonStyleControl.target = self
+        skeletonStyleControl.action = #selector(onSkeletonStyleChanged(_:))
+        skeletonStyleControl.selectedSegment = 0
+
         fixedSizeCheck.target = self
         fixedSizeCheck.action = #selector(onFixedSizeCheckChanged(_:))
         fixedSizeCheck.state = .off
@@ -129,6 +142,7 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         stack.addArrangedSubview(selectedLabel)
         stack.addArrangedSubview(pickingControl)
         stack.addArrangedSubview(facingControl)
+        stack.addArrangedSubview(skeletonStyleControl)
         stack.addArrangedSubview(fixedSizeCheck)
         stack.addArrangedSubview(fixedSizeLabel)
         stack.addArrangedSubview(fixedSizeSlider)
@@ -254,6 +268,21 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
 
     @objc private func onFixedSizeSliderChanged(_ sender: NSSlider) {
         tools.setGizmoFixedDiameterPx(Float(sender.doubleValue))
+    }
+
+    private func setSkeletonStyleSelection(_ m: MotionEditorToolState.SkeletonStyleMode) {
+        let idx: Int = {
+            switch m {
+            case .legacyGreenRods: return 0
+            case .whiteRodsWithSpheres: return 1
+            }
+        }()
+        skeletonStyleControl.selectedSegment = idx
+    }
+
+    @objc private func onSkeletonStyleChanged(_ sender: NSSegmentedControl) {
+        let m: MotionEditorToolState.SkeletonStyleMode = (sender.selectedSegment == 1) ? .whiteRodsWithSpheres : .legacyGreenRods
+        tools.setSkeletonStyleMode(m)
     }
 }
 

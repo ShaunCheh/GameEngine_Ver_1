@@ -1,6 +1,11 @@
 import Foundation
 
 final class MotionEditorToolState {
+    enum SkeletonStyleMode: String, Equatable, CaseIterable {
+        case legacyGreenRods
+        case whiteRodsWithSpheres
+    }
+
     private let lock = NSLock()
     private var queue: [MotionEditorToolEvent] = []
     private var selectedJointIndex: Int? = nil
@@ -8,6 +13,7 @@ final class MotionEditorToolState {
     private var gizmoFacingMode: RenderGizmoFacingMode = .screen
     private var gizmoFixedSizeEnabled: Bool = false
     private var gizmoFixedDiameterPx: Float = 160.0
+    private var skeletonStyleMode: SkeletonStyleMode = .legacyGreenRods
 
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
@@ -16,6 +22,7 @@ final class MotionEditorToolState {
     var onGizmoFacingModeChanged: ((RenderGizmoFacingMode) -> Void)?
     var onGizmoFixedSizeEnabledChanged: ((Bool) -> Void)?
     var onGizmoFixedDiameterPxChanged: ((Float) -> Void)?
+    var onSkeletonStyleModeChanged: ((SkeletonStyleMode) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -104,6 +111,21 @@ final class MotionEditorToolState {
             return true
         }()
         if changed { onGizmoFixedDiameterPxChanged?(newPx) }
+    }
+
+    func getSkeletonStyleMode() -> SkeletonStyleMode {
+        lock.lock(); defer { lock.unlock() }
+        return skeletonStyleMode
+    }
+
+    func setSkeletonStyleMode(_ m: SkeletonStyleMode) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if skeletonStyleMode == m { return false }
+            skeletonStyleMode = m
+            return true
+        }()
+        if changed { onSkeletonStyleModeChanged?(m) }
     }
 }
 

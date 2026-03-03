@@ -10,7 +10,7 @@ todos:
     status: pending
   - id: renderitem-hover-colors
     content: 扩展 `RenderItem`：hovered joint index + base/hover/selected 三色字段（默认不影响现有 scene）。
-    status: pending
+    status: completed
   - id: renderer-colored-rods
     content: 实现按 segment 着色的 `makeSkeletonRodTriangleVerticesColored`，并在 skeleton debug draw 中使用。
     status: pending
@@ -28,7 +28,7 @@ todos:
     status: pending
   - id: sanity-lints
     content: 对修改文件跑 `ReadLints`，修掉新增问题。
-    status: pending
+    status: completed
 isProject: false
 ---
 

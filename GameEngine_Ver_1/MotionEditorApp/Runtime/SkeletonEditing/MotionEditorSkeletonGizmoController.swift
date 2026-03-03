@@ -811,14 +811,15 @@ final class MotionEditorSkeletonGizmoController {
         let ro = n
 
         let baseRadius: Float = {
-            let minR: Float = 0.02
             switch skeletonStyle {
             case .lines:
-                return minR
+                return 0.02
             case .rods3D(let radiusModel, _, _):
-                return max(minR, radiusModel)
+                return max(0, radiusModel)
+            case .rods3DJointSpheres(let rodRadiusModel, _, _, _, _):
+                return max(0, rodRadiusModel)
             case .octahedral3D(let radiusModel):
-                return max(minR, radiusModel)
+                return max(0, radiusModel)
             }
         }()
 
@@ -916,6 +917,24 @@ final class MotionEditorSkeletonGizmoController {
             return bestT
         }
 
+        @inline(__always)
+        func rayHitSphere(ro: SIMD3<Float>, rd: SIMD3<Float>, center: SIMD3<Float>, radius: Float) -> Float? {
+            let r = max(0, radius)
+            if r <= 0 { return nil }
+            let oc = ro - center
+            // rd is normalized => quadratic is t^2 + 2*b*t + c = 0
+            let b = simd_dot(oc, rd)
+            let c = simd_dot(oc, oc) - r * r
+            let disc = b * b - c
+            if disc < 0 { return nil }
+            let s = sqrt(disc)
+            let t0 = -b - s
+            if t0 >= 0 { return t0 }
+            let t1 = -b + s
+            if t1 >= 0 { return t1 }
+            return nil
+        }
+
         var bestT: Float = .greatestFiniteMagnitude
         var bestJ: Int? = nil
 
@@ -930,6 +949,13 @@ final class MotionEditorSkeletonGizmoController {
             let len = sqrt(len2)
             let radius = min(baseRadius, len * 0.45) // STRICT: match renderer rods3D
             if radius <= 0 { continue }
+
+            let sphereRadiusScale: Float? = {
+                if case .rods3DJointSpheres(_, _, let sphereRadiusScale, _, _) = skeletonStyle {
+                    return sphereRadiusScale
+                }
+                return nil
+            }()
 
             let c = closestRaySegment(ro: ro, rd: rd, a: a, b: b)
             let dist2 = c.dist2
@@ -949,12 +975,35 @@ final class MotionEditorSkeletonGizmoController {
                     bestT = t
                     bestJ = i
                 }
+                if let s = sphereRadiusScale {
+                    let sr = radius * max(0.01, s)
+                    if let t = rayHitSphere(ro: ro, rd: rd, center: a, radius: sr), t < bestT {
+                        bestT = t
+                        bestJ = i
+                    }
+                    if let t = rayHitSphere(ro: ro, rd: rd, center: b, radius: sr), t < bestT {
+                        bestT = t
+                        bestJ = i
+                    }
+                }
 
             case .triangleMeshReserved, .gpuPickReserved:
                 // Reserved: keep behavior safe by falling back to the previous heuristic.
                 if dist2 <= radius * radius, c.t < bestT {
                     bestT = c.t
                     bestJ = i
+                }
+                if let s = sphereRadiusScale {
+                    let sr = radius * max(0.01, s)
+                    let dA2 = simd_length_squared(simd_cross(rd, (a - ro)))
+                    let dB2 = simd_length_squared(simd_cross(rd, (b - ro)))
+                    if dA2 <= sr * sr, c.t < bestT {
+                        bestT = c.t
+                        bestJ = i
+                    } else if dB2 <= sr * sr, c.t < bestT {
+                        bestT = c.t
+                        bestJ = i
+                    }
                 }
             }
         }

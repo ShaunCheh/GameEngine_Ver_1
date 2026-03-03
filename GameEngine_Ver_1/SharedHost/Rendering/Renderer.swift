@@ -52,6 +52,17 @@ enum RenderDebugSkeletonStyle: Equatable {
     ///
     /// Parameters are in MODEL space (same space as `GltfSkeletonLoader` joint positions).
     case rods3D(radiusModel: Float, sides: Int, capped: Bool)
+    /// 3D bone rods with joint spheres (triangles).
+    ///
+    /// Parameters are in MODEL space.
+    case rods3DJointSpheres(
+        rodRadiusModel: Float,
+        rodSides: Int,
+        /// Joint sphere radius = rodRadiusModel * sphereRadiusScale.
+        sphereRadiusScale: Float,
+        sphereSlices: Int,
+        sphereStacks: Int
+    )
     /// Blender-like octahedral bones (two pyramids connected at the base), built from triangles.
     ///
     /// Parameter is in MODEL space (same space as glTF joint positions).
@@ -92,6 +103,14 @@ struct RenderItem {
     var debugSkeletonGizmoFixedSizeEnabled: Bool
     /// Desired gizmo ring diameter in SCREEN pixels (top-left viewport space).
     var debugSkeletonGizmoFixedDiameterPx: Float
+    /// Hovered bone index (child joint index for the parent->child segment), used for debug highlight.
+    var debugHoveredSkeletonBone: Int?
+    /// Base skeleton color (used when not hovered/selected).
+    var debugSkeletonBaseColor: SIMD3<Float>
+    /// Hover highlight skeleton color.
+    var debugSkeletonHoverColor: SIMD3<Float>
+    /// Selected highlight skeleton color.
+    var debugSkeletonSelectedColor: SIMD3<Float>
     /// When true and `debugSelectedSkeletonBone != nil`, draw a rotation gizmo overlay for that bone.
     var debugShowSkeletonRotationGizmo: Bool
     /// Gizmo axis currently hovered by the pointer (for highlighting).
@@ -115,6 +134,10 @@ struct RenderItem {
         debugSkeletonGizmoFacingMode: RenderGizmoFacingMode = .local,
         debugSkeletonGizmoFixedSizeEnabled: Bool = false,
         debugSkeletonGizmoFixedDiameterPx: Float = 160.0,
+        debugHoveredSkeletonBone: Int? = nil,
+        debugSkeletonBaseColor: SIMD3<Float> = SIMD3<Float>(0, 1, 0),
+        debugSkeletonHoverColor: SIMD3<Float> = SIMD3<Float>(0.10, 0.80, 1.0),
+        debugSkeletonSelectedColor: SIMD3<Float> = SIMD3<Float>(1.0, 0.92, 0.10),
         debugShowSkeletonRotationGizmo: Bool = false,
         debugGizmoHotAxis: RenderGizmoAxis? = nil,
         debugGizmoActiveAxis: RenderGizmoAxis? = nil
@@ -134,6 +157,10 @@ struct RenderItem {
         self.debugSkeletonGizmoFacingMode = debugSkeletonGizmoFacingMode
         self.debugSkeletonGizmoFixedSizeEnabled = debugSkeletonGizmoFixedSizeEnabled
         self.debugSkeletonGizmoFixedDiameterPx = debugSkeletonGizmoFixedDiameterPx
+        self.debugHoveredSkeletonBone = debugHoveredSkeletonBone
+        self.debugSkeletonBaseColor = debugSkeletonBaseColor
+        self.debugSkeletonHoverColor = debugSkeletonHoverColor
+        self.debugSkeletonSelectedColor = debugSkeletonSelectedColor
         self.debugShowSkeletonRotationGizmo = debugShowSkeletonRotationGizmo
         self.debugGizmoHotAxis = debugGizmoHotAxis
         self.debugGizmoActiveAxis = debugGizmoActiveAxis
@@ -911,6 +938,8 @@ final class Renderer {
                                         return minR
                                     case .rods3D(let radiusModel, _, _):
                                         return max(minR, radiusModel)
+                                    case .rods3DJointSpheres(let rodRadiusModel, _, _, _, _):
+                                        return max(minR, rodRadiusModel)
                                     case .octahedral3D(let radiusModel):
                                         return max(minR, radiusModel)
                                     }
@@ -1196,7 +1225,7 @@ final class Renderer {
                 for it in items {
                     guard it.debugDrawSkeleton, it.debugSkeletonDepthMode == .overlay else { continue }
                     switch it.debugSkeletonStyle {
-                    case .rods3D(_, _, _), .octahedral3D(_):
+                    case .rods3D(_, _, _), .rods3DJointSpheres(_, _, _, _, _), .octahedral3D(_):
                         return true
                     case .lines:
                         break
@@ -1264,7 +1293,7 @@ final class Renderer {
                 if item.shading == .litLambert { return true }
                 if item.debugDrawSkeleton {
                     switch item.debugSkeletonStyle {
-                    case .rods3D(_, _, _), .octahedral3D(_):
+                    case .rods3D(_, _, _), .rods3DJointSpheres(_, _, _, _, _), .octahedral3D(_):
                         return true
                     case .lines:
                         break
@@ -1413,7 +1442,7 @@ final class Renderer {
                         return nil
                     }()
 
-                    let skelColor = SIMD3<Float>(0, 1, 0)
+                    let skelColor = item.debugSkeletonBaseColor
                     let skelDepthState = (item.debugSkeletonDepthMode == .overlay) ? depthStateOverlayLines : depthStateLines
                     let skelLines = GltfSkeletonLoader.SkeletonLines(
                         jointParents: skel.jointParents,
@@ -1469,6 +1498,78 @@ final class Renderer {
                         enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
 
                         let vc = bindDynamicLineVertices(rodVertices, encoder: enc, at: 0)
+                        if vc > 0 {
+                            enc.setCullMode(.none)
+                            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vc)
+                            enc.setCullMode(.back)
+                        }
+
+                    case .rods3DJointSpheres(let rodRadiusModel, let rodSides, let sphereRadiusScale, let sphereSlices, let sphereStacks):
+                        // Overlay solids are drawn in a dedicated pass with a cleared depth buffer so they
+                        // remain visible through the mesh yet self-occlude correctly.
+                        if item.debugSkeletonDepthMode == .overlay, useOverlaySolidsPass {
+                            break
+                        }
+
+                        let parents = skelLines.jointParents
+                        let hovered = item.debugHoveredSkeletonBone
+                        let selected = item.debugSelectedSkeletonBone
+
+                        @inline(__always)
+                        func colorForChildJoint(_ i: Int) -> SIMD3<Float> {
+                            if selected == i { return item.debugSkeletonSelectedColor }
+                            if hovered == i { return item.debugSkeletonHoverColor }
+                            return item.debugSkeletonBaseColor
+                        }
+
+                        @inline(__always)
+                        func colorForJoint(_ j: Int) -> SIMD3<Float> {
+                            if let s = selected, s >= 0, s < parents.count {
+                                let p = parents[s]
+                                if j == s || j == p { return item.debugSkeletonSelectedColor }
+                            }
+                            if let h = hovered, h >= 0, h < parents.count {
+                                let p = parents[h]
+                                if j == h || j == p { return item.debugSkeletonHoverColor }
+                            }
+                            return item.debugSkeletonBaseColor
+                        }
+
+                        let rodVertices = Self.makeSkeletonRodTriangleVerticesColored(
+                            skeleton: skelLines,
+                            jointMatricesModel: skinMats,
+                            radiusModel: rodRadiusModel,
+                            sides: rodSides,
+                            capped: true,
+                            colorForChildJoint: colorForChildJoint
+                        )
+
+                        let sphereVertices = Self.makeSkeletonJointSphereTriangleVertices(
+                            skeleton: skelLines,
+                            jointMatricesModel: skinMats,
+                            radiusModel: rodRadiusModel * max(0.01, sphereRadiusScale),
+                            slices: sphereSlices,
+                            stacks: sphereStacks,
+                            colorForJoint: colorForJoint
+                        )
+
+                        let solidVertices = rodVertices + sphereVertices
+                        if solidVertices.isEmpty { break }
+
+                        enc.setRenderPipelineState(pipelineLit)
+                        let solidDepthState = (item.debugSkeletonDepthMode == .depthTest) ? depthStateOverlaySolids : depthStateOverlayLines
+                        enc.setDepthStencilState(solidDepthState)
+
+                        let mv3 = simd_float3x3(columns: (
+                            SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
+                            SIMD3<Float>(viewModel.columns.1.x, viewModel.columns.1.y, viewModel.columns.1.z),
+                            SIMD3<Float>(viewModel.columns.2.x, viewModel.columns.2.y, viewModel.columns.2.z)
+                        ))
+                        let normalMatrix = simd_transpose(simd_inverse(mv3))
+                        var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
+                        enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
+
+                        let vc = bindDynamicLineVertices(solidVertices, encoder: enc, at: 0)
                         if vc > 0 {
                             enc.setCullMode(.none)
                             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vc)
@@ -1682,7 +1783,7 @@ final class Renderer {
                     let hasOverlaySolids = passItems.contains(where: { it in
                         guard it.debugDrawSkeleton, it.debugSkeletonDepthMode == .overlay else { return false }
                         switch it.debugSkeletonStyle {
-                        case .rods3D(_, _, _), .octahedral3D(_):
+                        case .rods3D(_, _, _), .rods3DJointSpheres(_, _, _, _, _), .octahedral3D(_):
                             return true
                         case .lines:
                             return false
@@ -1722,7 +1823,7 @@ final class Renderer {
                             return nil
                         }()
 
-                        let skelColor = SIMD3<Float>(0, 1, 0)
+                        let skelColor = item.debugSkeletonBaseColor
                         let solidVertices: [VertexPCN] = {
                             switch item.debugSkeletonStyle {
                             case .rods3D(let radiusModel, let sides, let capped):
@@ -1738,6 +1839,52 @@ final class Renderer {
                                     sides: sides,
                                     capped: capped
                                 )
+                            case .rods3DJointSpheres(let rodRadiusModel, let rodSides, let sphereRadiusScale, let sphereSlices, let sphereStacks):
+                                let skelLines = GltfSkeletonLoader.SkeletonLines(
+                                    jointParents: skel.jointParents,
+                                    jointPositionsModel: skel.jointBindPositionsModel
+                                )
+                                let parents = skelLines.jointParents
+                                let hovered = item.debugHoveredSkeletonBone
+                                let selected = item.debugSelectedSkeletonBone
+
+                                @inline(__always)
+                                func colorForChildJoint(_ i: Int) -> SIMD3<Float> {
+                                    if selected == i { return item.debugSkeletonSelectedColor }
+                                    if hovered == i { return item.debugSkeletonHoverColor }
+                                    return item.debugSkeletonBaseColor
+                                }
+
+                                @inline(__always)
+                                func colorForJoint(_ j: Int) -> SIMD3<Float> {
+                                    if let s = selected, s >= 0, s < parents.count {
+                                        let p = parents[s]
+                                        if j == s || j == p { return item.debugSkeletonSelectedColor }
+                                    }
+                                    if let h = hovered, h >= 0, h < parents.count {
+                                        let p = parents[h]
+                                        if j == h || j == p { return item.debugSkeletonHoverColor }
+                                    }
+                                    return item.debugSkeletonBaseColor
+                                }
+
+                                let rodVertices = Self.makeSkeletonRodTriangleVerticesColored(
+                                    skeleton: skelLines,
+                                    jointMatricesModel: skinMats,
+                                    radiusModel: rodRadiusModel,
+                                    sides: rodSides,
+                                    capped: true,
+                                    colorForChildJoint: colorForChildJoint
+                                )
+                                let sphereVertices = Self.makeSkeletonJointSphereTriangleVertices(
+                                    skeleton: skelLines,
+                                    jointMatricesModel: skinMats,
+                                    radiusModel: rodRadiusModel * max(0.01, sphereRadiusScale),
+                                    slices: sphereSlices,
+                                    stacks: sphereStacks,
+                                    colorForJoint: colorForJoint
+                                )
+                                return rodVertices + sphereVertices
                             case .octahedral3D(let radiusModel):
                                 return Self.makeSkeletonOctahedralTriangleVertices(
                                     skeleton: skel,
@@ -2888,6 +3035,196 @@ final class Renderer {
                     out.append(VertexPCN(position: b, color: color, normal: nEnd))
                     out.append(VertexPCN(position: b0, color: color, normal: nEnd))
                     out.append(VertexPCN(position: b1, color: color, normal: nEnd))
+                }
+            }
+        }
+
+        return out
+    }
+
+    private static func makeSkeletonRodTriangleVerticesColored(
+        skeleton: GltfSkeletonLoader.SkeletonLines,
+        /// Optional skinning palette in MODEL space.
+        jointMatricesModel: [simd_float4x4]?,
+        /// Rod radius in MODEL space.
+        radiusModel: Float,
+        /// Number of sides around the rod (>= 3).
+        sides: Int,
+        /// Whether to draw flat end caps.
+        capped: Bool,
+        /// Color per segment (child joint index = i in parent->child).
+        colorForChildJoint: (Int) -> SIMD3<Float>
+    ) -> [VertexPCN] {
+        let parents = skeleton.jointParents
+        let bindPos = skeleton.jointPositionsModel
+        guard parents.count == bindPos.count, !bindPos.isEmpty else { return [] }
+
+        let pos: [SIMD3<Float>] = {
+            guard let jm = jointMatricesModel, jm.count == bindPos.count else { return bindPos }
+            var out: [SIMD3<Float>] = []
+            out.reserveCapacity(bindPos.count)
+            for i in 0..<bindPos.count {
+                let p = bindPos[i]
+                let hp = simd_mul(jm[i], SIMD4<Float>(p.x, p.y, p.z, 1))
+                out.append(SIMD3<Float>(hp.x, hp.y, hp.z))
+            }
+            return out
+        }()
+
+        let segs = max(3, sides)
+        let baseRadius = max(0, radiusModel)
+        if baseRadius <= 0 { return [] }
+
+        let twoPi: Float = Float.pi * 2
+
+        var out: [VertexPCN] = []
+        out.reserveCapacity(pos.count * segs * (capped ? 12 : 6))
+
+        for i in 0..<pos.count {
+            let pIdx = parents[i]
+            if pIdx < 0 || pIdx >= pos.count { continue }
+
+            let a = pos[pIdx]
+            let b = pos[i]
+            let ab = b - a
+            let len2 = simd_length_squared(ab)
+            if len2 < 1e-10 { continue }
+            let len = sqrt(len2)
+            let w = ab / len // axis (unit)
+
+            let r = min(baseRadius, len * 0.45)
+            if r <= 0 { continue }
+
+            var ref = SIMD3<Float>(0, 0, 1)
+            if Swift.abs(w.z) > 0.999 { ref = SIMD3<Float>(0, 1, 0) }
+            var u = simd_cross(ref, w)
+            if simd_length_squared(u) < 1e-10 {
+                ref = SIMD3<Float>(1, 0, 0)
+                u = simd_cross(ref, w)
+            }
+            if simd_length_squared(u) < 1e-10 { continue }
+            u = simd_normalize(u)
+            let v = simd_cross(w, u)
+
+            let color = colorForChildJoint(i)
+
+            for s in 0..<segs {
+                let t0 = (Float(s) / Float(segs)) * twoPi
+                let t1 = (Float(s + 1) / Float(segs)) * twoPi
+
+                let c0 = cosf(t0), s0 = sinf(t0)
+                let c1 = cosf(t1), s1 = sinf(t1)
+
+                let n0 = u * c0 + v * s0 // unit (MODEL)
+                let n1 = u * c1 + v * s1 // unit (MODEL)
+
+                let o0 = n0 * r
+                let o1 = n1 * r
+
+                let a0 = a + o0
+                let a1 = a + o1
+                let b0 = b + o0
+                let b1 = b + o1
+
+                out.append(VertexPCN(position: a0, color: color, normal: n0))
+                out.append(VertexPCN(position: b0, color: color, normal: n0))
+                out.append(VertexPCN(position: b1, color: color, normal: n1))
+
+                out.append(VertexPCN(position: a0, color: color, normal: n0))
+                out.append(VertexPCN(position: b1, color: color, normal: n1))
+                out.append(VertexPCN(position: a1, color: color, normal: n1))
+
+                if capped {
+                    let nStart = -w
+                    out.append(VertexPCN(position: a, color: color, normal: nStart))
+                    out.append(VertexPCN(position: a1, color: color, normal: nStart))
+                    out.append(VertexPCN(position: a0, color: color, normal: nStart))
+
+                    let nEnd = w
+                    out.append(VertexPCN(position: b, color: color, normal: nEnd))
+                    out.append(VertexPCN(position: b0, color: color, normal: nEnd))
+                    out.append(VertexPCN(position: b1, color: color, normal: nEnd))
+                }
+            }
+        }
+
+        return out
+    }
+
+    private static func makeSkeletonJointSphereTriangleVertices(
+        skeleton: GltfSkeletonLoader.SkeletonLines,
+        /// Optional skinning palette in MODEL space.
+        jointMatricesModel: [simd_float4x4]?,
+        /// Sphere radius in MODEL space.
+        radiusModel: Float,
+        /// Longitude divisions (>= 3).
+        slices: Int,
+        /// Latitude divisions (>= 2).
+        stacks: Int,
+        colorForJoint: (Int) -> SIMD3<Float>
+    ) -> [VertexPCN] {
+        let bindPos = skeleton.jointPositionsModel
+        guard !bindPos.isEmpty else { return [] }
+
+        let pos: [SIMD3<Float>] = {
+            guard let jm = jointMatricesModel, jm.count == bindPos.count else { return bindPos }
+            var out: [SIMD3<Float>] = []
+            out.reserveCapacity(bindPos.count)
+            for i in 0..<bindPos.count {
+                let p = bindPos[i]
+                let hp = simd_mul(jm[i], SIMD4<Float>(p.x, p.y, p.z, 1))
+                out.append(SIMD3<Float>(hp.x, hp.y, hp.z))
+            }
+            return out
+        }()
+
+        let r = max(0, radiusModel)
+        if r <= 0 { return [] }
+
+        let sl = max(3, slices)
+        let st = max(2, stacks)
+        let twoPi: Float = Float.pi * 2
+
+        var out: [VertexPCN] = []
+        out.reserveCapacity(pos.count * sl * st * 6)
+
+        for j in 0..<pos.count {
+            let c = pos[j]
+            let color = colorForJoint(j)
+
+            for si in 0..<st {
+                let t0 = (Float(si) / Float(st)) * Float.pi
+                let t1 = (Float(si + 1) / Float(st)) * Float.pi
+
+                let y0 = cosf(t0)
+                let y1 = cosf(t1)
+                let sr0 = sinf(t0)
+                let sr1 = sinf(t1)
+
+                for li in 0..<sl {
+                    let p0 = (Float(li) / Float(sl)) * twoPi
+                    let p1 = (Float(li + 1) / Float(sl)) * twoPi
+
+                    let cx0 = cosf(p0), sx0 = sinf(p0)
+                    let cx1 = cosf(p1), sx1 = sinf(p1)
+
+                    let n00 = SIMD3<Float>(sr0 * cx0, y0, sr0 * sx0)
+                    let n10 = SIMD3<Float>(sr1 * cx0, y1, sr1 * sx0)
+                    let n11 = SIMD3<Float>(sr1 * cx1, y1, sr1 * sx1)
+                    let n01 = SIMD3<Float>(sr0 * cx1, y0, sr0 * sx1)
+
+                    let v00 = c + n00 * r
+                    let v10 = c + n10 * r
+                    let v11 = c + n11 * r
+                    let v01 = c + n01 * r
+
+                    out.append(VertexPCN(position: v00, color: color, normal: n00))
+                    out.append(VertexPCN(position: v10, color: color, normal: n10))
+                    out.append(VertexPCN(position: v11, color: color, normal: n11))
+
+                    out.append(VertexPCN(position: v00, color: color, normal: n00))
+                    out.append(VertexPCN(position: v11, color: color, normal: n11))
+                    out.append(VertexPCN(position: v01, color: color, normal: n01))
                 }
             }
         }
