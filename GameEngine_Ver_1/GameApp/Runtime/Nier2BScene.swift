@@ -183,6 +183,10 @@ final class Nier2BScene: GameScene {
     // Scheme C Phase C: lazy derived-asset init (proxies + animation indices) now that `update(...)` receives AssetManager.
     private var didInitDerivedAssets: Bool = false
 
+    // MARK: - Trigger HUD (top message)
+
+    private var hudTopMessage: String? = nil
+
     init() {
         self.frameState = .init(viewMatrix: matrix_identity_float4x4,
                                 modelMatrix: matrix_identity_float4x4)
@@ -271,6 +275,21 @@ final class Nier2BScene: GameScene {
             }
         }
 
+        // Trigger volumes (v1): code-defined default for validating the pipeline.
+        do {
+            let trig = w.createEntity()
+            w.triggers.volumes[trig] = TriggerVolumeComponent(
+                aabbWorld: PhysicsAABB(
+                    min: SIMD3<Float>(0.9, -0.6, 0.0),
+                    max: SIMD3<Float>(1.7, 0.6, 1.2)
+                ),
+                nearDistance: 1.2,
+                nearTextTopHud: "靠近区域",
+                enterTextTopHud: "进入区域",
+                priority: 0
+            )
+        }
+
         // Phase 1 (XPBD rigid bodies prototype): spawn a capsule body so we can see it fall/collide via debug draw.
         /* do {
             let capsule = w.createEntity()
@@ -306,6 +325,37 @@ final class Nier2BScene: GameScene {
         // Static colliders for validation: derive from World data (Phase 1).
         world.physics.solver.staticColliders = world.physics.staticCollidersOrdered
         updateViewMatrix()
+    }
+
+    func buildOverlayUI(ctx: SceneOverlayUIContext) -> RenderUIDrawList? {
+        guard let text = hudTopMessage, !text.isEmpty else { return nil }
+        let s = max(1.0, ctx.display.scale)
+        let safeTopPx = ctx.display.safeAreaInsets.top * s
+
+        let marginPx: CGFloat = 12 * s
+        let padX: CGFloat = 12 * s
+        let padY: CGFloat = 7 * s
+
+        let size = ctx.fontAtlas.measure(text: text)
+        var w = size.width + padX * 2
+        var h = size.height + padY * 2
+        if !w.isFinite || w < 0 { w = 0 }
+        if !h.isFinite || h < 0 { h = 0 }
+
+        let x = (ctx.windowSizePx.width - w) * 0.5
+        let y = safeTopPx + marginPx
+
+        var b = RenderUIBuilder(fontAtlas: ctx.fontAtlas)
+        let rect = CGRect(x: x, y: y, width: w, height: h)
+        b.addFilledRect(rect, color: SIMD4<Float>(0, 0, 0, 0.65))
+        b.addStrokeRect(rect, color: SIMD4<Float>(1, 1, 1, 0.35), thickness: 1)
+
+        let tx = rect.midX - size.width * 0.5
+        let ty = rect.midY - size.height * 0.5
+        b.addText(text, topLeftPx: CGPoint(x: tx, y: ty), color: SIMD4<Float>(1, 1, 1, 0.95))
+
+        let dl = b.finishDrawList()
+        return dl.isEmpty ? nil : dl
     }
 
     func update(input: InputSystem.InputSnapshot, viewportRectPxTopLeft: CGRect, assets: AssetManager) {
@@ -394,6 +444,9 @@ final class Nier2BScene: GameScene {
         case .thirdPerson:
             updateThirdPerson(input: input, dt: dt, assets: assets)
         }
+
+        // Triggers (v1): evaluate using authoritative character transform position.
+        hudTopMessage = TriggerSystem.step(world: &world, characterEntity: characterEntity)
 
 #if os(macOS)
         prevPressedKeys = input.pressedKeys

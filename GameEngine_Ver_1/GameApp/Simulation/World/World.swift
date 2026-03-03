@@ -126,6 +126,7 @@ struct World {
     var lighting: LightingStore = .init()
     var debugDraw: DebugDrawStore = .init()
     var physics: PhysicsStore = .init()
+    var triggers: TriggerStore = .init()
     var animations: AnimationStore = .init()
     var ragdolls: RagdollStore = .init()
 
@@ -149,6 +150,10 @@ struct World {
         physics.collisionProxyCharacters[id] = nil
         physics.thirdPersonControllers[id] = nil
         physics.groundedPrev[id] = nil
+
+        // Trigger components (best-effort cleanup).
+        triggers.volumes[id] = nil
+        triggers.states[id] = nil
 
         // Constraints are keyed by their own entity ids, so remove if this entity *is* a constraint.
         physics.xpbdBallSocketJoints[id] = nil
