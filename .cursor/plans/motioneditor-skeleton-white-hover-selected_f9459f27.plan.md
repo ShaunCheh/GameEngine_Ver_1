@@ -2,6 +2,9 @@
 name: motioneditor-skeleton-white-hover-selected
 overview: 在 MotionEditor 中把骨骼从“绿色粗圆柱”改为“更细的 3D 白色骨骼 + 端点球”，并加入 hover（偏蓝）/selected（偏黄）状态指示；hover 使用 CPU picking，选择最近骨骼段（考虑骨骼遮挡，不考虑模型遮挡）。
 todos:
+  - id: toolstate-skeleton-style-toggle
+    content: 在 `MotionEditorToolState` 增加骨骼样式枚举（Legacy vs White+Spheres）与 observer/get/set，并在 iOS/macOS 面板增加切换控件双向绑定。
+    status: pending
   - id: add-style-rods-spheres
     content: 给 `RenderDebugSkeletonStyle` 增加 `.rods3DJointSpheres(...)` 并补齐所有 switch 分支。
     status: pending
@@ -18,7 +21,7 @@ todos:
     content: 在 `MotionEditorPhase1Runtime.tick` 增加 hover CPU picking，维护 `hoveredChildJointIndex`（最近段）。
     status: pending
   - id: motioneditor-style-switch
-    content: 把 MotionEditor 的 `debugSkeletonStyle` 改为 `.rods3DJointSpheres`，颜色改为白/蓝/黄，并把 hovered 写入 RenderItem。
+    content: 在 `MotionEditorPhase1Runtime` 每帧从 ToolState 读取骨骼样式开关：Legacy(现有绿 rods3D) vs White(细白 rods+spheres)；同时写入 hovered/selected 颜色与 RenderItem 字段。
     status: pending
   - id: sanity-lints
     content: 对修改文件跑 `ReadLints`，修掉新增问题。
@@ -40,11 +43,32 @@ isProject: false
 ## 方案核心
 
 - 继续用 `RenderItem.debugDrawSkeleton` 的 3D debug skeleton 通道。
+- 增加一个 **面板样式开关**：允许在 MotionEditor 内切换骨骼显示风格（Legacy vs White+Spheres），便于对比与回退。
 - 在 `RenderItem` 中新增“hover/selected 颜色配置 + hovered joint index”等字段。
 - 在 `Renderer` 的骨骼生成函数中按 segment 的 child joint index 选择颜色，并额外生成 joint spheres。
 - MotionEditor runtime 每帧（非拖拽/非面板操作时）做一次 **CPU hover picking**，把 `hoveredChildJointIndex` 写入 `RenderItem`。
 
 ## 需要改动的文件与要点
+
+### 0) MotionEditor panel 增加“骨骼样式切换”开关（ToolState 驱动）
+
+文件：
+
+- `GameEngine_Ver_1/MotionEditorApp/Tools/MotionEditorToolState.swift`
+- `GameEngine_Ver_1/MotionEditorApp/UI/iOS/MotionEditorGizmoPanelView_iOS.swift`
+- `GameEngine_Ver_1/MotionEditorApp/UI/macOS/MotionEditorGizmoPanelView_macOS.swift`
+
+改动要点：
+
+- ToolState 新增枚举（示例）：
+  - `enum MotionEditorSkeletonStyleMode { case legacyGreenRods, whiteRodsWithSpheres }`
+- 增加状态与 observer：
+  - `get/setSkeletonStyleMode(...)`
+  - `onSkeletonStyleModeChanged`
+- 面板增加控件：
+  - iOS：`UISegmentedControl(["Legacy","White"])` 或开关（推荐 segmented，语义更明确）
+  - macOS：`NSSegmentedControl` 或 checkbox（推荐 segmented）
+- runtime 每帧读取该状态决定输出哪种 `debugSkeletonStyle` 与颜色策略（见第 4 节）。
 
 ### 1) 扩展 `RenderDebugSkeletonStyle`
 
@@ -85,9 +109,9 @@ isProject: false
   - 调用 `gizmoController.cpuPickJointIndexDetailed(...)`（使用当前工具的 pickingStrategy，返回 hit 即 hover）
   - 采用与渲染一致的骨骼半径：把之前硬编码的 `.rods3D(radiusModel: 0.03, ...)` 改为新的更小值（例如 0.012），并在 hover pick 与 click pick 共用同一个 `pickStyle`。
 - 构建 `RenderItem` 时：
-  - `debugSkeletonStyle` 改为 `.rods3DJointSpheres(...)`（更细 + 球）
-  - `debugSkeletonBaseColor` 设为白（如 `SIMD3<Float>(0.95,0.95,0.95)`）
-  - `debugSkeletonHoverColor` / `debugSkeletonSelectedColor` 设为蓝/黄
+  - 根据 ToolState 的 `SkeletonStyleMode` 切换：
+    - `legacyGreenRods`：保持当前 `.rods3D(...)`（半径可保留旧值）+ baseColor=绿（不启用端点球）
+    - `whiteRodsWithSpheres`：使用 `.rods3DJointSpheres(...)` + baseColor=白 + hover/selected 蓝/黄
   - 写入 `debugHoveredSkeletonBone = hoveredChildJointIndex`
   - 现有 `debugSelectedSkeletonBone` 继续用于 selected。
 
