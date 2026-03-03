@@ -2564,12 +2564,12 @@ final class Renderer {
         // - View space (RH): points in front typically have smaller (more negative) z.
         // - We treat a ring point as "front" when its view-space z is <= the center's view-space z.
         //
-        // However, when a ring plane is nearly face-on to the camera, viewZ varies very little around the ring and
-        // numeric jitter can cause segments to flicker between front/back. In that face-on case, we switch the split
-        // axis to view-space X (stable) while still showing half a ring.
-        let centerView4 = simd_mul(viewModel, SIMD4<Float>(center.x, center.y, center.z, 1))
-        let centerViewX = centerView4.x
-        let centerViewZ = centerView4.z
+        // When the ring plane is nearly face-on to the camera, this split becomes ill-conditioned (viewZ varies very
+        // little around the ring). In that face-on case, we show a FULL ring to avoid flicker/discontinuities.
+        let centerViewZ: Float = {
+            let c4 = simd_mul(viewModel, SIMD4<Float>(center.x, center.y, center.z, 1))
+            return c4.z
+        }()
         let faceOnThreshold: Float = 0.95
         let view3 = simd_float3x3(columns: (
             SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
@@ -2578,22 +2578,19 @@ final class Renderer {
         ))
 
         @inline(__always)
-        func clipSegmentToFrontHalf(p0: SIMD3<Float>, p1: SIMD3<Float>, useViewX: Bool) -> (SIMD3<Float>, SIMD3<Float>)? {
-            let v0 = simd_mul(viewModel, SIMD4<Float>(p0.x, p0.y, p0.z, 1))
-            let v1 = simd_mul(viewModel, SIMD4<Float>(p1.x, p1.y, p1.z, 1))
-            let a0 = useViewX ? v0.x : v0.z
-            let a1 = useViewX ? v1.x : v1.z
-            let aC = useViewX ? centerViewX : centerViewZ
-            let f0 = a0 <= aC
-            let f1 = a1 <= aC
+        func clipSegmentToFrontHalf(p0: SIMD3<Float>, p1: SIMD3<Float>) -> (SIMD3<Float>, SIMD3<Float>)? {
+            let z0 = simd_mul(viewModel, SIMD4<Float>(p0.x, p0.y, p0.z, 1)).z
+            let z1 = simd_mul(viewModel, SIMD4<Float>(p1.x, p1.y, p1.z, 1)).z
+            let f0 = z0 <= centerViewZ
+            let f1 = z1 <= centerViewZ
             if f0 && f1 { return (p0, p1) }
             if !f0 && !f1 { return nil }
-            let da = a1 - a0
-            if abs(da) < 1e-8 {
-                // Degenerate along the split axis; keep whichever endpoint is front.
+            let dz = z1 - z0
+            if abs(dz) < 1e-8 {
+                // Degenerate along viewZ; keep whichever endpoint is front.
                 return f0 ? (p0, p0) : (p1, p1)
             }
-            let t = (aC - a0) / da // [0,1] ideally
+            let t = (centerViewZ - z0) / dz // [0,1] ideally
             let alpha = max(0, min(1, t))
             let pc = p0 + (p1 - p0) * alpha
             return f0 ? (p0, pc) : (pc, p1)
@@ -2619,7 +2616,7 @@ final class Renderer {
                 return nv
             }()
             let faceOn = abs(normalView.z) >= faceOnThreshold
-            let useViewXSplit = faceOn // face-on: use viewX half split; otherwise use viewZ split.
+            let effectiveHalfRingOnly = halfRingOnly && !faceOn
 
             for i in 0..<segs {
                 let t0 = (Float(i) / Float(segs)) * twoPi
@@ -2636,8 +2633,8 @@ final class Renderer {
                 let base1 = center + rDir1 * radius
 
                 // Half-ring culling in MODEL space, based on view-space z.
-                if halfRingOnly {
-                    guard let clipped = clipSegmentToFrontHalf(p0: base0, p1: base1, useViewX: useViewXSplit) else { continue }
+                if effectiveHalfRingOnly {
+                    guard let clipped = clipSegmentToFrontHalf(p0: base0, p1: base1) else { continue }
                     let p0 = clipped.0
                     let p1 = clipped.1
                     // If the segment is degenerate after clipping, skip to avoid tiny triangles.

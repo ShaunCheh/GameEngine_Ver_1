@@ -391,7 +391,6 @@ final class MotionEditorSkeletonGizmoController {
             SIMD3<Float>(viewModel.columns.2.x, viewModel.columns.2.y, viewModel.columns.2.z)
         ))
         let centerView4 = simd_mul(viewModel, SIMD4<Float>(frame.center.x, frame.center.y, frame.center.z, 1))
-        let centerViewX = centerView4.x
         let centerViewZ = centerView4.z
 
         @inline(__always)
@@ -426,19 +425,16 @@ final class MotionEditorSkeletonGizmoController {
         }
 
         @inline(__always)
-        func clipSegmentToFrontHalf(p0: SIMD3<Float>, p1: SIMD3<Float>, useViewX: Bool) -> (SIMD3<Float>, SIMD3<Float>)? {
-            let v0 = simd_mul(viewModel, SIMD4<Float>(p0.x, p0.y, p0.z, 1))
-            let v1 = simd_mul(viewModel, SIMD4<Float>(p1.x, p1.y, p1.z, 1))
-            let a0 = useViewX ? v0.x : v0.z
-            let a1 = useViewX ? v1.x : v1.z
-            let aC = useViewX ? centerViewX : centerViewZ
-            let f0 = a0 <= aC
-            let f1 = a1 <= aC
+        func clipSegmentToFrontHalf(p0: SIMD3<Float>, p1: SIMD3<Float>) -> (SIMD3<Float>, SIMD3<Float>)? {
+            let z0 = simd_mul(viewModel, SIMD4<Float>(p0.x, p0.y, p0.z, 1)).z
+            let z1 = simd_mul(viewModel, SIMD4<Float>(p1.x, p1.y, p1.z, 1)).z
+            let f0 = z0 <= centerViewZ
+            let f1 = z1 <= centerViewZ
             if f0 && f1 { return (p0, p1) }
             if !f0 && !f1 { return nil }
-            let da = a1 - a0
-            if abs(da) < 1e-8 { return f0 ? (p0, p0) : (p1, p1) }
-            let t = (aC - a0) / da
+            let dz = z1 - z0
+            if abs(dz) < 1e-8 { return f0 ? (p0, p0) : (p1, p1) }
+            let t = (centerViewZ - z0) / dz
             let alpha = max(0, min(1, t))
             let pc = p0 + (p1 - p0) * alpha
             return f0 ? (p0, pc) : (pc, p1)
@@ -446,14 +442,14 @@ final class MotionEditorSkeletonGizmoController {
 
         @inline(__always)
         func scoreForRing(u: SIMD3<Float>, v: SIMD3<Float>) -> Float {
-            // Face-on detection (same rule as renderer): if ring plane normal points to camera, split by viewX.
+            // Face-on detection (same rule as renderer): if ring plane normal points to camera, show FULL ring.
             var normalModel = simd_cross(u, v)
             let nl2 = simd_length_squared(normalModel)
             if nl2 > 1e-12 { normalModel /= sqrt(nl2) } else { normalModel = SIMD3<Float>(0, 0, 1) }
             var normalView = simd_mul(view3, normalModel)
             let nv2 = simd_length_squared(normalView)
             if nv2 > 1e-12 { normalView /= sqrt(nv2) } else { normalView = SIMD3<Float>(0, 0, 1) }
-            let useViewXSplit = abs(normalView.z) >= faceOnThreshold
+            let faceOn = abs(normalView.z) >= faceOnThreshold
 
             var best: Float = .greatestFiniteMagnitude
             for i in 0..<segs {
@@ -461,12 +457,17 @@ final class MotionEditorSkeletonGizmoController {
                 let t1 = (Float(i + 1) / Float(segs)) * twoPi
                 let c0 = cosf(t0), s0 = sinf(t0)
                 let c1 = cosf(t1), s1 = sinf(t1)
-                let q0 = frame.center + (u * (c0 * frame.radius) + v * (s0 * frame.radius))
-                let q1 = frame.center + (u * (c1 * frame.radius) + v * (s1 * frame.radius))
-                guard let clipped = clipSegmentToFrontHalf(p0: q0, p1: q1, useViewX: useViewXSplit) else { continue }
-                let p0 = clipped.0
-                let p1 = clipped.1
-                if simd_length_squared(p1 - p0) < 1e-10 { continue }
+                let p0 = frame.center + (u * (c0 * frame.radius) + v * (s0 * frame.radius))
+                let p1 = frame.center + (u * (c1 * frame.radius) + v * (s1 * frame.radius))
+                if !faceOn {
+                    guard let clipped = clipSegmentToFrontHalf(p0: p0, p1: p1) else { continue }
+                    let q0 = clipped.0
+                    let q1 = clipped.1
+                    if simd_length_squared(q1 - q0) < 1e-10 { continue }
+                    let c = closestRaySegment(ro: ro, rd: rd, a: q0, b: q1)
+                    if c.dist2 < best { best = c.dist2 }
+                    continue
+                }
                 let c = closestRaySegment(ro: ro, rd: rd, a: p0, b: p1)
                 if c.dist2 < best { best = c.dist2 }
             }
