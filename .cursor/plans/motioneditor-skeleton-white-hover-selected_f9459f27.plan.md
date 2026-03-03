@@ -18,7 +18,10 @@ todos:
     content: 实现 joint spheres（lat-long）三角形生成，并在 `.rods3DJointSpheres` 中叠加绘制。
     status: pending
   - id: motioneditor-hover-pick
-    content: 在 `MotionEditorPhase1Runtime.tick` 增加 hover CPU picking，维护 `hoveredChildJointIndex`（最近段）。
+    content: 在 `MotionEditorPhase1Runtime.tick` 增加 hover CPU picking，维护 `hoveredChildJointIndex`（最近命中）。命中几何必须随骨骼样式切换，并在 White 样式下支持 rods + 两端球共同命中。
+    status: pending
+  - id: motioneditor-click-pick-style
+    content: 让 click pick 也使用与 hover 相同的“随样式切换”的命中几何（White 样式 rods + 两端球），避免 WYSIWYG 不一致。
     status: pending
   - id: motioneditor-style-switch
     content: 在 `MotionEditorPhase1Runtime` 每帧从 ToolState 读取骨骼样式开关：Legacy(现有绿 rods3D) vs White(细白 rods+spheres)；同时写入 hovered/selected 颜色与 RenderItem 字段。
@@ -36,6 +39,7 @@ isProject: false
 - **默认**：3D 骨骼（rods）改为更细、颜色为白色；每段骨骼两端显示球（joint sphere）。
 - **hover 命中**：该骨骼段（parent->child）变为偏蓝（同时端点球也变色）。
 - **selected**：该骨骼段变为偏黄（优先级高于 hover）。
+- **命中随样式切换（WYSIWYG）**：hover/click 的命中几何必须与当前显示一致；White 样式下 **圆柱段 + 两端球** 都可命中。
 - **遮挡规则**：
   - 不考虑模型遮挡（与现有 CPU picking 一致）
   - 但要考虑骨骼遮挡：hover 取 ray 方向上最近命中的骨骼段（A1 已按最小 t 选中）。
@@ -107,7 +111,10 @@ isProject: false
 - 增加状态：`hoveredChildJointIndex: Int?`
 - 每帧更新 hover（条件：有 pointer、未在 ringDragState/panelDragState 中、且不在 suppressPickOneFrame）：
   - 调用 `gizmoController.cpuPickJointIndexDetailed(...)`（使用当前工具的 pickingStrategy，返回 hit 即 hover）
-  - 采用与渲染一致的骨骼半径：把之前硬编码的 `.rods3D(radiusModel: 0.03, ...)` 改为新的更小值（例如 0.012），并在 hover pick 与 click pick 共用同一个 `pickStyle`。
+  - **命中区域随样式切换**：
+    - Legacy：沿用现有 rods3D 的命中（可保留旧半径或稍调小）
+    - White：命中几何包含 **圆柱段 + 两端球**，并与渲染半径一致（建议 rodsRadiusModel≈0.012；sphereRadiusModel≈rodsRadiusModel*1.2）
+  - hover 与 click 必须共用同一套 pick 配置（样式 -> pickGeometry），避免“看起来变细但仍按旧粗半径命中”的错觉。
 - 构建 `RenderItem` 时：
   - 根据 ToolState 的 `SkeletonStyleMode` 切换：
     - `legacyGreenRods`：保持当前 `.rods3D(...)`（半径可保留旧值）+ baseColor=绿（不启用端点球）
