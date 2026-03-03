@@ -41,6 +41,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var ringDragState: RingDragState? = nil
     private var ringHotAxis: MotionEditorSkeletonGizmoController.GizmoAxis? = nil
 
+#if DEBUG
+    private var gizmoDbgLastPointerPx: CGPoint? = nil
+    private var gizmoDbgLastHotAxis: MotionEditorSkeletonGizmoController.GizmoAxis? = nil
+    private var gizmoDbgRemaining: Int = 600
+#endif
+
     init() {
         var rig = OrbitCameraRig(target: SIMD3<Float>(0, 0, 1.0), distance: 3.2)
         // Match `Nier2BSkeletonViewerScene` initial camera tilt.
@@ -131,18 +137,36 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let hasPointer = input.hasPointerPositionPx
         let pointerPx = input.pointerPositionPx
 
+#if DEBUG
+        let pointerDeltaPx: (dx: Float, dy: Float, dist: Float)? = {
+            guard hasPointer else { return nil }
+            guard let last = gizmoDbgLastPointerPx else { return (0, 0, 0) }
+            let dx = Float(pointerPx.x - last.x)
+            let dy = Float(pointerPx.y - last.y)
+            let dist = sqrt(dx * dx + dy * dy)
+            return (dx, dy, dist)
+        }()
+        if hasPointer { gizmoDbgLastPointerPx = pointerPx }
+#endif
+
         // Ring drag state machine (CPU): hover + drag to rotate.
         if var st = ringDragState {
             if leftReleasedEdge {
                 ringDragState = nil
+#if DEBUG
+                if gizmoDbgRemaining > 0 {
+                    gizmoDbgRemaining -= 1
+                    print("[GizmoDbg][dragEnd] axis=\(st.axis) accumDeg=\(st.accumAngleRad * (180.0 / Float.pi))")
+                }
+#endif
             } else if leftIsDown, hasPointer {
-                if let angle = gizmoController.gizmoAngleAtPointerPx(
+                if let angle = gizmoController.gizmoAngleAtPointerPxUsingLatchedFrame(
                     positionPxTopLeft: pointerPx,
                     viewportRectPxTopLeft: vpRect,
                     lens: lens,
                     viewMatrix: orbitRig.viewMatrix,
                     modelMatrix: matrix_identity_float4x4,
-                    jointIndex: st.jointIndex,
+                    frame: st.frame,
                     axis: st.axis
                 ) {
                     let twoPi = Float.pi * 2
@@ -156,6 +180,37 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     let delta = wrapDelta(angle - st.prevAngleRad)
                     st.prevAngleRad = angle
                     st.accumAngleRad += delta
+
+#if DEBUG
+                    if gizmoDbgRemaining > 0 {
+                        let moved = (pointerDeltaPx?.dist ?? 0) > 0.25
+                        let deltaAbs = abs(delta)
+                        if moved || deltaAbs > 1e-5 {
+                            gizmoDbgRemaining -= 1
+                            let angleDeg = angle * (180.0 / Float.pi)
+                            let deltaDeg = delta * (180.0 / Float.pi)
+                            let accumDeg = st.accumAngleRad * (180.0 / Float.pi)
+                            let pxDist = pointerDeltaPx?.dist ?? 0
+                            let degPerPxStr: String = {
+                                if pxDist < 0.25 { return "NA" }
+                                let v = deltaDeg / max(1e-4, pxDist)
+                                return String(format: "%.4f", v)
+                            }()
+                            let dx = pointerDeltaPx?.dx ?? 0
+                            let dy = pointerDeltaPx?.dy ?? 0
+                            let r = st.frame.radius
+                            print(
+                                String(format: "[GizmoDbg][drag] axis=%@ ptr=(%.1f,%.1f) dPx=(%.2f,%.2f) |d|=%.2f angleDeg=%.3f dDeg=%.3f accumDeg=%.3f radius=%.4f",
+                                       "\(st.axis)",
+                                       Float(pointerPx.x), Float(pointerPx.y),
+                                       dx, dy, pxDist,
+                                       angleDeg, deltaDeg, accumDeg, r
+                                )
+                                + " degPerPx=\(degPerPxStr)"
+                            )
+                        }
+                    }
+#endif
 
                     let snapStep = max(1e-6, gizmoController.snapStepDeg * (Float.pi / 180))
                     let targetAngle: Float = {
@@ -202,6 +257,18 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 )
             }
 
+#if DEBUG
+            if gizmoDbgRemaining > 0, ringHotAxis != gizmoDbgLastHotAxis {
+                gizmoDbgRemaining -= 1
+                let ptrStr: String = {
+                    guard hasPointer else { return "-" }
+                    return String(format: "(%.1f,%.1f)", Float(pointerPx.x), Float(pointerPx.y))
+                }()
+                print("[GizmoDbg][hoverAxis] prev=\(String(describing: gizmoDbgLastHotAxis)) now=\(String(describing: ringHotAxis)) ptr=\(ptrStr)")
+                gizmoDbgLastHotAxis = ringHotAxis
+            }
+#endif
+
             // Press edge: try to start ring drag first.
             if leftPressedEdge, panelDragState == nil, let selectedChildJointIndex, let axis = ringHotAxis, hasPointer {
                 let gizmoJoint = gizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
@@ -222,13 +289,13 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         viewMatrix: orbitRig.viewMatrix,
                         modelMatrix: matrix_identity_float4x4
                     )
-                    if let startAngle = gizmoController.gizmoAngleAtPointerPx(
+                    if let startAngle = gizmoController.gizmoAngleAtPointerPxUsingLatchedFrame(
                         positionPxTopLeft: pointerPx,
                         viewportRectPxTopLeft: vpRect,
                         lens: lens,
                         viewMatrix: orbitRig.viewMatrix,
                         modelMatrix: matrix_identity_float4x4,
-                        jointIndex: gizmoJoint,
+                        frame: frame,
                         axis: axis
                     ) {
                         ringDragState = RingDragState(
@@ -243,6 +310,18 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                             startExtraRot: gizmoController.getExtraLocalRotation(jointIndex: gizmoJoint)
                         )
                         ringHotAxis = nil
+#if DEBUG
+                        if gizmoDbgRemaining > 0 {
+                            gizmoDbgRemaining -= 1
+                            print(String(
+                                format: "[GizmoDbg][dragStart] axis=%@ ptr=(%.1f,%.1f) startAngleDeg=%.3f radius=%.4f",
+                                "\(axis)",
+                                Float(pointerPx.x), Float(pointerPx.y),
+                                startAngle * (180.0 / Float.pi),
+                                frame.radius
+                            ))
+                        }
+#endif
                     }
                 }
             } else if leftPressedEdge, panelDragState == nil, !suppressPickOneFrame, hasPointer {
