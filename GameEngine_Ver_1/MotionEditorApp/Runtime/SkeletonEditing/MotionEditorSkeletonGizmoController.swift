@@ -21,6 +21,8 @@ final class MotionEditorSkeletonGizmoController {
     var facingMode: RenderGizmoFacingMode = .screen
     var dragMode: GizmoDragMode = .delta
     var snapStepDeg: Float = 15.0
+    var fixedSizeEnabled: Bool = false
+    var fixedDiameterPx: Float = 160.0
 
     private var cachedSkeleton: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
     private var cachedSkeletonLines: GltfSkeletonLoader.SkeletonLines? = nil
@@ -354,8 +356,22 @@ final class MotionEditorSkeletonGizmoController {
         jointIndex: Int
     ) -> GizmoAxis? {
         guard let ray = gizmoRayModel(positionPxTopLeft: p, viewportRectPxTopLeft: vp, lens: lens, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
-        guard let frame = gizmoFrameForJoint(jointIndex, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
+        guard var frame = gizmoFrameForJoint(jointIndex, viewMatrix: viewMatrix, modelMatrix: modelMatrix) else { return nil }
         let viewModel = viewMatrix * modelMatrix
+        if fixedSizeEnabled {
+            let aspect = Float(vp.width / vp.height)
+            let proj = lens.projectionMatrix(aspect: aspect)
+            if let r = GizmoSizing.modelRadiusForScreenDiameterPx(
+                centerModel: frame.center,
+                diameterPx: fixedDiameterPx,
+                viewModel: viewModel,
+                proj: proj,
+                viewportRectPxTopLeft: vp,
+                clampRadiusModel: 0.03...0.60
+            ) {
+                frame.radius = r
+            }
+        }
         let tubeRadiusModel = estimateGizmoTubeRadiusModel(
             centerModel: frame.center,
             viewportRectPxTopLeft: vp,

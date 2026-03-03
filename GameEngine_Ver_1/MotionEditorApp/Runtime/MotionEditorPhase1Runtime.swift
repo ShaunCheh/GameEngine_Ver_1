@@ -75,6 +75,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         gizmoController.targetJoint = .parent
         gizmoController.facingMode = ctx.tools.getGizmoFacingMode()
         gizmoController.snapStepDeg = 15.0
+        gizmoController.fixedSizeEnabled = ctx.tools.getGizmoFixedSizeEnabled()
+        gizmoController.fixedDiameterPx = ctx.tools.getGizmoFixedDiameterPx()
 
         // Consume native panel events (slider-driven rotation edits).
         let toolEvents = ctx.tools.drainEvents()
@@ -367,6 +369,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             debugSelectedSkeletonBone: selectedChild,
             debugSkeletonGizmoJointIndex: gizmoJoint,
             debugSkeletonGizmoFacingMode: gizmoController.facingMode,
+            debugSkeletonGizmoFixedSizeEnabled: gizmoController.fixedSizeEnabled,
+            debugSkeletonGizmoFixedDiameterPx: gizmoController.fixedDiameterPx,
             debugShowSkeletonRotationGizmo: (selectedChild != nil),
             debugGizmoHotAxis: hotAxis,
             debugGizmoActiveAxis: activeAxis

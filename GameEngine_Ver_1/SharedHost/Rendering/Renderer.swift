@@ -88,6 +88,10 @@ struct RenderItem {
     var debugSkeletonGizmoJointIndex: Int?
     /// Gizmo facing mode (screen billboard vs joint-local axes).
     var debugSkeletonGizmoFacingMode: RenderGizmoFacingMode
+    /// When true, gizmo ring diameter is fixed in SCREEN pixels (not bone-length based).
+    var debugSkeletonGizmoFixedSizeEnabled: Bool
+    /// Desired gizmo ring diameter in SCREEN pixels (top-left viewport space).
+    var debugSkeletonGizmoFixedDiameterPx: Float
     /// When true and `debugSelectedSkeletonBone != nil`, draw a rotation gizmo overlay for that bone.
     var debugShowSkeletonRotationGizmo: Bool
     /// Gizmo axis currently hovered by the pointer (for highlighting).
@@ -109,6 +113,8 @@ struct RenderItem {
         debugSelectedSkeletonBone: Int? = nil,
         debugSkeletonGizmoJointIndex: Int? = nil,
         debugSkeletonGizmoFacingMode: RenderGizmoFacingMode = .local,
+        debugSkeletonGizmoFixedSizeEnabled: Bool = false,
+        debugSkeletonGizmoFixedDiameterPx: Float = 160.0,
         debugShowSkeletonRotationGizmo: Bool = false,
         debugGizmoHotAxis: RenderGizmoAxis? = nil,
         debugGizmoActiveAxis: RenderGizmoAxis? = nil
@@ -126,6 +132,8 @@ struct RenderItem {
         self.debugSelectedSkeletonBone = debugSelectedSkeletonBone
         self.debugSkeletonGizmoJointIndex = debugSkeletonGizmoJointIndex
         self.debugSkeletonGizmoFacingMode = debugSkeletonGizmoFacingMode
+        self.debugSkeletonGizmoFixedSizeEnabled = debugSkeletonGizmoFixedSizeEnabled
+        self.debugSkeletonGizmoFixedDiameterPx = debugSkeletonGizmoFixedDiameterPx
         self.debugShowSkeletonRotationGizmo = debugShowSkeletonRotationGizmo
         self.debugGizmoHotAxis = debugGizmoHotAxis
         self.debugGizmoActiveAxis = debugGizmoActiveAxis
@@ -1535,6 +1543,8 @@ final class Renderer {
                             hotAxis: item.debugGizmoHotAxis,
                             activeAxis: item.debugGizmoActiveAxis,
                             gizmoFacingMode: item.debugSkeletonGizmoFacingMode,
+                            fixedSizeEnabled: item.debugSkeletonGizmoFixedSizeEnabled,
+                            fixedDiameterPx: item.debugSkeletonGizmoFixedDiameterPx,
                             basisOverrideModel: basisOverrideModel,
                             viewModel: viewModel,
                             proj: proj,
@@ -1831,6 +1841,8 @@ final class Renderer {
                             hotAxis: item.debugGizmoHotAxis,
                             activeAxis: item.debugGizmoActiveAxis,
                             gizmoFacingMode: item.debugSkeletonGizmoFacingMode,
+                            fixedSizeEnabled: item.debugSkeletonGizmoFixedSizeEnabled,
+                            fixedDiameterPx: item.debugSkeletonGizmoFixedDiameterPx,
                             basisOverrideModel: basisOverrideModel,
                             viewModel: viewModel,
                             proj: proj,
@@ -2411,6 +2423,8 @@ final class Renderer {
         hotAxis: RenderGizmoAxis?,
         activeAxis: RenderGizmoAxis?,
         gizmoFacingMode: RenderGizmoFacingMode,
+        fixedSizeEnabled: Bool,
+        fixedDiameterPx: Float,
         /// Optional override basis in MODEL space (used for screen-facing/billboard gizmo).
         basisOverrideModel: (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>)? = nil,
         /// View*Model matrix for this item, used for pixel-scale estimation.
@@ -2482,6 +2496,18 @@ final class Renderer {
 
         let boneLen = simd_length(posJ - posP)
         let radius: Float = {
+            if fixedSizeEnabled {
+                if let r = GizmoSizing.modelRadiusForScreenDiameterPx(
+                    centerModel: center,
+                    diameterPx: fixedDiameterPx,
+                    viewModel: viewModel,
+                    proj: proj,
+                    viewportRectPxTopLeft: viewportRectPxTopLeft,
+                    clampRadiusModel: 0.03...0.60
+                ) {
+                    return r
+                }
+            }
             let minR: Float = 0.06
             let maxR: Float = 0.18
             let r = boneLen * 0.35

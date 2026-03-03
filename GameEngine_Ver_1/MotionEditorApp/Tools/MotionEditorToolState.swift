@@ -6,12 +6,16 @@ final class MotionEditorToolState {
     private var selectedJointIndex: Int? = nil
     private var bonePickingStrategy: MotionEditorBonePickingStrategy = .rayCappedCylinderA1
     private var gizmoFacingMode: RenderGizmoFacingMode = .screen
+    private var gizmoFixedSizeEnabled: Bool = false
+    private var gizmoFixedDiameterPx: Float = 160.0
 
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
     var onSelectedJointChanged: ((Int?) -> Void)?
     var onBonePickingStrategyChanged: ((MotionEditorBonePickingStrategy) -> Void)?
     var onGizmoFacingModeChanged: ((RenderGizmoFacingMode) -> Void)?
+    var onGizmoFixedSizeEnabledChanged: ((Bool) -> Void)?
+    var onGizmoFixedDiameterPxChanged: ((Float) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -69,6 +73,37 @@ final class MotionEditorToolState {
             return true
         }()
         if changed { onGizmoFacingModeChanged?(m) }
+    }
+
+    func getGizmoFixedSizeEnabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return gizmoFixedSizeEnabled
+    }
+
+    func setGizmoFixedSizeEnabled(_ on: Bool) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if gizmoFixedSizeEnabled == on { return false }
+            gizmoFixedSizeEnabled = on
+            return true
+        }()
+        if changed { onGizmoFixedSizeEnabledChanged?(on) }
+    }
+
+    func getGizmoFixedDiameterPx() -> Float {
+        lock.lock(); defer { lock.unlock() }
+        return gizmoFixedDiameterPx
+    }
+
+    func setGizmoFixedDiameterPx(_ px: Float) {
+        let newPx = max(1.0, px.isFinite ? px : gizmoFixedDiameterPx)
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if abs(gizmoFixedDiameterPx - newPx) < 1e-4 { return false }
+            gizmoFixedDiameterPx = newPx
+            return true
+        }()
+        if changed { onGizmoFixedDiameterPxChanged?(newPx) }
     }
 }
 

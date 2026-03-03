@@ -7,6 +7,9 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
     private let selectedLabel = UILabel()
     private let pickingControl = UISegmentedControl(items: ["A1", "B", "C"])
     private let facingControl = UISegmentedControl(items: ["Local", "Screen"])
+    private let fixedSizeSwitch = UISwitch()
+    private let fixedSizeLabel = UILabel()
+    private let fixedSizeSlider = UISlider()
     private let sliderX = UISlider()
     private let sliderY = UISlider()
     private let sliderZ = UISlider()
@@ -30,6 +33,16 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
             self?.setFacingSelection(m, animated: false)
         }
         setFacingSelection(tools.getGizmoFacingMode(), animated: false)
+
+        tools.onGizmoFixedSizeEnabledChanged = { [weak self] on in
+            self?.setFixedSizeEnabled(on, animated: false)
+        }
+        setFixedSizeEnabled(tools.getGizmoFixedSizeEnabled(), animated: false)
+
+        tools.onGizmoFixedDiameterPxChanged = { [weak self] px in
+            self?.setFixedDiameterPx(px, animated: false)
+        }
+        setFixedDiameterPx(tools.getGizmoFixedDiameterPx(), animated: false)
     }
 
     required init?(coder: NSCoder) {
@@ -45,6 +58,12 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
         }
         if tools.onGizmoFacingModeChanged != nil {
             tools.onGizmoFacingModeChanged = nil
+        }
+        if tools.onGizmoFixedSizeEnabledChanged != nil {
+            tools.onGizmoFixedSizeEnabledChanged = nil
+        }
+        if tools.onGizmoFixedDiameterPxChanged != nil {
+            tools.onGizmoFixedDiameterPxChanged = nil
         }
     }
 
@@ -76,11 +95,31 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
         facingControl.selectedSegmentIndex = 1 // Screen
         facingControl.addTarget(self, action: #selector(onFacingChanged(_:)), for: .valueChanged)
 
+        fixedSizeLabel.text = "Fixed Size"
+        fixedSizeLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        fixedSizeLabel.textColor = .secondaryLabel
+
+        fixedSizeSwitch.isOn = false
+        fixedSizeSwitch.addTarget(self, action: #selector(onFixedSizeSwitchChanged(_:)), for: .valueChanged)
+
+        fixedSizeSlider.minimumValue = 80
+        fixedSizeSlider.maximumValue = 320
+        fixedSizeSlider.value = 160
+        fixedSizeSlider.isContinuous = true
+        fixedSizeSlider.addTarget(self, action: #selector(onFixedSizeSliderChanged(_:)), for: .valueChanged)
+
+        let fixedRow = UIStackView(arrangedSubviews: [fixedSizeLabel, fixedSizeSwitch])
+        fixedRow.axis = .horizontal
+        fixedRow.alignment = .center
+        fixedRow.distribution = .equalSpacing
+
         let stack = UIStackView(arrangedSubviews: [
             title,
             selectedLabel,
             pickingControl,
             facingControl,
+            fixedRow,
+            fixedSizeSlider,
             makeAxisRow(axis: .x, label: "X (deg)", color: .systemRed, slider: sliderX),
             makeAxisRow(axis: .y, label: "Y (deg)", color: .systemGreen, slider: sliderY),
             makeAxisRow(axis: .z, label: "Z (deg)", color: .systemBlue, slider: sliderZ),
@@ -162,6 +201,26 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
     @objc private func onFacingChanged(_ sender: UISegmentedControl) {
         let m: RenderGizmoFacingMode = (sender.selectedSegmentIndex == 0) ? .local : .screen
         tools.setGizmoFacingMode(m)
+    }
+
+    private func setFixedSizeEnabled(_ on: Bool, animated: Bool) {
+        fixedSizeSwitch.setOn(on, animated: animated)
+        fixedSizeSlider.isEnabled = on
+        fixedSizeLabel.textColor = on ? .label : .secondaryLabel
+    }
+
+    @objc private func onFixedSizeSwitchChanged(_ sender: UISwitch) {
+        tools.setGizmoFixedSizeEnabled(sender.isOn)
+    }
+
+    private func setFixedDiameterPx(_ px: Float, animated: Bool) {
+        let v = max(fixedSizeSlider.minimumValue, min(fixedSizeSlider.maximumValue, px))
+        fixedSizeSlider.setValue(v, animated: animated)
+        fixedSizeLabel.text = String(format: "Fixed Size (Ø %.0f px)", v)
+    }
+
+    @objc private func onFixedSizeSliderChanged(_ sender: UISlider) {
+        tools.setGizmoFixedDiameterPx(sender.value)
     }
 
     private func axisForSlider(_ s: UISlider) -> MotionEditorGizmoAxis? {

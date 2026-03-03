@@ -4,28 +4,28 @@ overview: 在 MotionEditor 面板增加“固定 gizmo 大小”开关与滑条�
 todos:
   - id: add-gizmosizing
     content: 新增 `SharedHost/Rendering/GizmoSizing.swift`：实现屏幕直径(px) -> model 半径的统一换算。
-    status: pending
+    status: completed
   - id: toolstate-fixedsize
     content: "`MotionEditorToolState` 增加 fixedSizeEnabled + fixedDiameterPx（含 observer/get/set）。"
-    status: pending
+    status: completed
   - id: panel-fixedsize-ui
     content: iOS/macOS 面板增加 Fixed Size 开关 + Diameter(px) slider，并与 ToolState 双向绑定。
-    status: pending
+    status: completed
   - id: renderitem-fields
     content: "`RenderItem` 增加 debugSkeletonGizmoFixedSizeEnabled/debugSkeletonGizmoFixedDiameterPx 字段与默认值。"
-    status: pending
+    status: completed
   - id: renderer-use-fixedsize
     content: "`Renderer.makeSkeletonRotationGizmoRingTriangleVertices` 在 fixedOn 时用 GizmoSizing 算 radius；否则沿用 boneLen 半径。"
-    status: pending
+    status: completed
   - id: controller-use-fixedsize
     content: "`MotionEditorSkeletonGizmoController` 在 gizmoHitTestAxis wrapper 中对 frame.radius 做 fixed override（调用 GizmoSizing），并新增 controller 属性接 runtime 写入。"
-    status: pending
+    status: completed
   - id: runtime-wire-fixedsize
     content: "`MotionEditorPhase1Runtime` 每帧从 tools 读取 fixed size，写入 controller + RenderItem；可选：ringDragState.frame.radius 同步 override。"
-    status: pending
+    status: completed
   - id: sanity-lints
     content: 对改动文件跑 `ReadLints`，确保无编译级问题。
-    status: pending
+    status: completed
 isProject: false
 ---
 
