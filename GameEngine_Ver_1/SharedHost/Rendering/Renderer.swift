@@ -2564,8 +2564,9 @@ final class Renderer {
         // - When dragging (activeAxis != nil): show only the active axis as a full ring, hide others.
         //
         // Our default half-ring split uses view-space Z:
-        // - View space (RH): points in front typically have smaller (more negative) z.
-        // - We treat a ring point as "front" when its view-space z is <= the center's view-space z.
+        // - View space (RH): points in front have negative z.
+        // - For "camera-facing / nearer" half, we keep points that are CLOSER to the camera than the center.
+        //   In this convention, that means z is greater (closer to 0): z >= centerViewZ.
         //
         // When the ring plane is nearly face-on to the camera, this split becomes ill-conditioned (viewZ varies very
         // little around the ring). In that face-on case, we show a FULL ring to avoid flicker/discontinuities.
@@ -2584,8 +2585,8 @@ final class Renderer {
         func clipSegmentToFrontHalf(p0: SIMD3<Float>, p1: SIMD3<Float>) -> (SIMD3<Float>, SIMD3<Float>)? {
             let z0 = simd_mul(viewModel, SIMD4<Float>(p0.x, p0.y, p0.z, 1)).z
             let z1 = simd_mul(viewModel, SIMD4<Float>(p1.x, p1.y, p1.z, 1)).z
-            let f0 = z0 <= centerViewZ
-            let f1 = z1 <= centerViewZ
+            let f0 = z0 >= centerViewZ
+            let f1 = z1 >= centerViewZ
             if f0 && f1 { return (p0, p1) }
             if !f0 && !f1 { return nil }
             let dz = z1 - z0
@@ -2688,8 +2689,8 @@ final class Renderer {
                 if backDashedWhenVisible && !faceOn {
                     let z0 = simd_mul(viewModel, SIMD4<Float>(base0.x, base0.y, base0.z, 1)).z
                     let z1 = simd_mul(viewModel, SIMD4<Float>(base1.x, base1.y, base1.z, 1)).z
-                    let front0 = z0 <= centerViewZ
-                    let front1 = z1 <= centerViewZ
+                    let front0 = z0 >= centerViewZ
+                    let front1 = z1 >= centerViewZ
 
                     @inline(__always)
                     func emitBackIfDashed(p0: SIMD3<Float>, p1: SIMD3<Float>) {

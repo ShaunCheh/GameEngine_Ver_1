@@ -428,8 +428,10 @@ final class MotionEditorSkeletonGizmoController {
         func clipSegmentToFrontHalf(p0: SIMD3<Float>, p1: SIMD3<Float>) -> (SIMD3<Float>, SIMD3<Float>)? {
             let z0 = simd_mul(viewModel, SIMD4<Float>(p0.x, p0.y, p0.z, 1)).z
             let z1 = simd_mul(viewModel, SIMD4<Float>(p1.x, p1.y, p1.z, 1)).z
-            let f0 = z0 <= centerViewZ
-            let f1 = z1 <= centerViewZ
+            // In our RH view space, points in front have negative z, and nearer means z is closer to 0 (greater).
+            // So the "camera-facing / nearer" half is z >= centerViewZ.
+            let f0 = z0 >= centerViewZ
+            let f1 = z1 >= centerViewZ
             if f0 && f1 { return (p0, p1) }
             if !f0 && !f1 { return nil }
             let dz = z1 - z0
@@ -484,8 +486,8 @@ final class MotionEditorSkeletonGizmoController {
                 // Local mode: allow back-half picking, but keep front-half priority.
                 let z0 = simd_mul(viewModel, SIMD4<Float>(p0.x, p0.y, p0.z, 1)).z
                 let z1 = simd_mul(viewModel, SIMD4<Float>(p1.x, p1.y, p1.z, 1)).z
-                let front0 = z0 <= centerViewZ
-                let front1 = z1 <= centerViewZ
+                let front0 = z0 >= centerViewZ
+                let front1 = z1 >= centerViewZ
 
                 @inline(__always)
                 func considerFront(a: SIMD3<Float>, b: SIMD3<Float>) {
