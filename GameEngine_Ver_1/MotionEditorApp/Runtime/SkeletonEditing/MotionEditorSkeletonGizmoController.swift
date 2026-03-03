@@ -441,7 +441,7 @@ final class MotionEditorSkeletonGizmoController {
         }
 
         @inline(__always)
-        func scoreForRing(u: SIMD3<Float>, v: SIMD3<Float>) -> Float {
+        func scoreForRingFrontBack(u: SIMD3<Float>, v: SIMD3<Float>) -> (front: Float, back: Float) {
             // Face-on detection (same rule as renderer): if ring plane normal points to camera, show FULL ring.
             var normalModel = simd_cross(u, v)
             let nl2 = simd_length_squared(normalModel)
@@ -451,7 +451,11 @@ final class MotionEditorSkeletonGizmoController {
             if nv2 > 1e-12 { normalView /= sqrt(nv2) } else { normalView = SIMD3<Float>(0, 0, 1) }
             let faceOn = abs(normalView.z) >= faceOnThreshold
 
-            var best: Float = .greatestFiniteMagnitude
+            // Keep in sync with Renderer dashed-back-half style.
+            let backDashStride: Int = 2
+
+            var bestFront: Float = .greatestFiniteMagnitude
+            var bestBack: Float = .greatestFiniteMagnitude
             for i in 0..<segs {
                 let t0 = (Float(i) / Float(segs)) * twoPi
                 let t1 = (Float(i + 1) / Float(segs)) * twoPi
@@ -459,35 +463,96 @@ final class MotionEditorSkeletonGizmoController {
                 let c1 = cosf(t1), s1 = sinf(t1)
                 let p0 = frame.center + (u * (c0 * frame.radius) + v * (s0 * frame.radius))
                 let p1 = frame.center + (u * (c1 * frame.radius) + v * (s1 * frame.radius))
-                if !faceOn {
+
+                if faceOn {
+                    let c = closestRaySegment(ro: ro, rd: rd, a: p0, b: p1)
+                    if c.dist2 < bestFront { bestFront = c.dist2 }
+                    continue
+                }
+
+                if facingMode == .screen {
+                    // Screen mode keeps front-half only behavior.
                     guard let clipped = clipSegmentToFrontHalf(p0: p0, p1: p1) else { continue }
                     let q0 = clipped.0
                     let q1 = clipped.1
                     if simd_length_squared(q1 - q0) < 1e-10 { continue }
                     let c = closestRaySegment(ro: ro, rd: rd, a: q0, b: q1)
-                    if c.dist2 < best { best = c.dist2 }
+                    if c.dist2 < bestFront { bestFront = c.dist2 }
                     continue
                 }
-                let c = closestRaySegment(ro: ro, rd: rd, a: p0, b: p1)
-                if c.dist2 < best { best = c.dist2 }
+
+                // Local mode: allow back-half picking, but keep front-half priority.
+                let z0 = simd_mul(viewModel, SIMD4<Float>(p0.x, p0.y, p0.z, 1)).z
+                let z1 = simd_mul(viewModel, SIMD4<Float>(p1.x, p1.y, p1.z, 1)).z
+                let front0 = z0 <= centerViewZ
+                let front1 = z1 <= centerViewZ
+
+                @inline(__always)
+                func considerFront(a: SIMD3<Float>, b: SIMD3<Float>) {
+                    if simd_length_squared(b - a) < 1e-10 { return }
+                    let c = closestRaySegment(ro: ro, rd: rd, a: a, b: b)
+                    if c.dist2 < bestFront { bestFront = c.dist2 }
+                }
+
+                @inline(__always)
+                func considerBackDashed(a: SIMD3<Float>, b: SIMD3<Float>) {
+                    if backDashStride > 0, (i % backDashStride) != 0 { return } // keep dashed holes non-pickable
+                    if simd_length_squared(b - a) < 1e-10 { return }
+                    let c = closestRaySegment(ro: ro, rd: rd, a: a, b: b)
+                    if c.dist2 < bestBack { bestBack = c.dist2 }
+                }
+
+                if front0 && front1 {
+                    considerFront(a: p0, b: p1)
+                } else if !front0 && !front1 {
+                    considerBackDashed(a: p0, b: p1)
+                } else {
+                    let dz = z1 - z0
+                    if abs(dz) < 1e-8 {
+                        if front0 { considerFront(a: p0, b: p0) }
+                        else { considerBackDashed(a: p0, b: p0) }
+                    } else {
+                        let t = (centerViewZ - z0) / dz
+                        let alpha = max(0, min(1, t))
+                        let pc = p0 + (p1 - p0) * alpha
+                        if front0 {
+                            considerFront(a: p0, b: pc)
+                            considerBackDashed(a: pc, b: p1)
+                        } else {
+                            considerBackDashed(a: p0, b: pc)
+                            considerFront(a: pc, b: p1)
+                        }
+                    }
+                }
             }
-            return best
+            return (bestFront, bestBack)
         }
 
         // X ring: YZ plane; Y ring: XZ plane; Z ring: XY plane.
-        let d2x = scoreForRing(u: frame.y, v: frame.z)
-        let d2y = scoreForRing(u: frame.x, v: frame.z)
-        let d2z = scoreForRing(u: frame.x, v: frame.y)
+        let dx = scoreForRingFrontBack(u: frame.y, v: frame.z)
+        let dy = scoreForRingFrontBack(u: frame.x, v: frame.z)
+        let dz = scoreForRingFrontBack(u: frame.x, v: frame.y)
 
-        var best: (axis: GizmoAxis, d2: Float)? = nil
-        if d2x < hitRadius2 { best = (axis: .x, d2: d2x) }
-        if d2y < hitRadius2 {
-            if best == nil || d2y < best!.d2 { best = (axis: .y, d2: d2y) }
+        // Front-half priority: prefer any front hit over any back hit.
+        var bestFront: (axis: GizmoAxis, d2: Float)? = nil
+        if dx.front < hitRadius2 { bestFront = (axis: .x, d2: dx.front) }
+        if dy.front < hitRadius2 {
+            if bestFront == nil || dy.front < bestFront!.d2 { bestFront = (axis: .y, d2: dy.front) }
         }
-        if d2z < hitRadius2 {
-            if best == nil || d2z < best!.d2 { best = (axis: .z, d2: d2z) }
+        if dz.front < hitRadius2 {
+            if bestFront == nil || dz.front < bestFront!.d2 { bestFront = (axis: .z, d2: dz.front) }
         }
-        return best?.axis
+        if let bestFront { return bestFront.axis }
+
+        var bestBack: (axis: GizmoAxis, d2: Float)? = nil
+        if dx.back < hitRadius2 { bestBack = (axis: .x, d2: dx.back) }
+        if dy.back < hitRadius2 {
+            if bestBack == nil || dy.back < bestBack!.d2 { bestBack = (axis: .y, d2: dy.back) }
+        }
+        if dz.back < hitRadius2 {
+            if bestBack == nil || dz.back < bestBack!.d2 { bestBack = (axis: .z, d2: dz.back) }
+        }
+        return bestBack?.axis
     }
 
     func gizmoAngleAtPointerPx(

@@ -4,16 +4,16 @@ overview: 在 Local 朝向模式下，把“背半环”改为可见但弱化（
 todos:
   - id: renderer-backhalf-style
     content: 在 `Renderer.makeSkeletonRotationGizmoRingTriangleVertices` 增加 facingMode 参数，并在 Local+idle 时绘制背半环（变暗+虚线），faceOn/activeAxis 规则保持不变。
-    status: pending
+    status: completed
   - id: update-renderer-callers
     content: 更新 `Renderer.swift` 两处调用点，把 `item.debugSkeletonGizmoFacingMode` 传入新参数。
-    status: pending
+    status: completed
   - id: hittest-backhalf-front-priority
     content: 在 `MotionEditorSkeletonGizmoController.gizmoHitTestAxis` 中：Local 模式允许背半环命中但前半环优先，并与渲染虚线一致（背半环跳段）。
-    status: pending
+    status: completed
   - id: sanity-lints
     content: 对修改文件跑一次 `ReadLints`，确保无编译级问题。
-    status: pending
+    status: completed
 isProject: false
 ---
 

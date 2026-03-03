@@ -1534,6 +1534,7 @@ final class Renderer {
                             jointIndex: gizmoJoint,
                             hotAxis: item.debugGizmoHotAxis,
                             activeAxis: item.debugGizmoActiveAxis,
+                            gizmoFacingMode: item.debugSkeletonGizmoFacingMode,
                             basisOverrideModel: basisOverrideModel,
                             viewModel: viewModel,
                             proj: proj,
@@ -1829,6 +1830,7 @@ final class Renderer {
                             jointIndex: gizmoJoint,
                             hotAxis: item.debugGizmoHotAxis,
                             activeAxis: item.debugGizmoActiveAxis,
+                            gizmoFacingMode: item.debugSkeletonGizmoFacingMode,
                             basisOverrideModel: basisOverrideModel,
                             viewModel: viewModel,
                             proj: proj,
@@ -2408,6 +2410,7 @@ final class Renderer {
         jointIndex: Int,
         hotAxis: RenderGizmoAxis?,
         activeAxis: RenderGizmoAxis?,
+        gizmoFacingMode: RenderGizmoFacingMode,
         /// Optional override basis in MODEL space (used for screen-facing/billboard gizmo).
         basisOverrideModel: (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>)? = nil,
         /// View*Model matrix for this item, used for pixel-scale estimation.
@@ -2597,7 +2600,7 @@ final class Renderer {
         }
 
         @inline(__always)
-        func addTorus(color: SIMD3<Float>, u: SIMD3<Float>, v: SIMD3<Float>, halfRingOnly: Bool) {
+        func addTorus(color: SIMD3<Float>, u: SIMD3<Float>, v: SIMD3<Float>, halfRingOnly: Bool, backDashedWhenVisible: Bool) {
             // Orthonormalize u,v to reduce distortion if caller basis has drift.
             var uu = u
             var vv = v
@@ -2617,6 +2620,40 @@ final class Renderer {
             }()
             let faceOn = abs(normalView.z) >= faceOnThreshold
             let effectiveHalfRingOnly = halfRingOnly && !faceOn
+
+            // Local-mode back-half style (used only when we are NOT half-ring-only).
+            // We keep this in RGB-only space (no alpha in the unlit shader), so we implement:
+            // - back half: dimmed color + dashed by skipping segments.
+            let backDimFactor: Float = 0.35
+            let backDashStride: Int = 2 // keep in sync with hit-test
+
+            @inline(__always)
+            func emitSegment(p0: SIMD3<Float>, p1: SIMD3<Float>, r0: SIMD3<Float>, r1: SIMD3<Float>, segColor: SIMD3<Float>) {
+                for j in 0..<sides {
+                    let s0 = (Float(j) / Float(sides)) * twoPi
+                    let s1 = (Float(j + 1) / Float(sides)) * twoPi
+                    let cs0 = cosf(s0), ss0 = sinf(s0)
+                    let cs1 = cosf(s1), ss1 = sinf(s1)
+
+                    let off00 = (r0 * cs0 + normal * ss0) * tubeRadiusModel
+                    let off01 = (r0 * cs1 + normal * ss1) * tubeRadiusModel
+                    let off10 = (r1 * cs0 + normal * ss0) * tubeRadiusModel
+                    let off11 = (r1 * cs1 + normal * ss1) * tubeRadiusModel
+
+                    let q00 = p0 + off00
+                    let q01 = p0 + off01
+                    let q10 = p1 + off10
+                    let q11 = p1 + off11
+
+                    out.append(VertexPCN(position: q00, color: segColor, normal: n))
+                    out.append(VertexPCN(position: q10, color: segColor, normal: n))
+                    out.append(VertexPCN(position: q11, color: segColor, normal: n))
+
+                    out.append(VertexPCN(position: q00, color: segColor, normal: n))
+                    out.append(VertexPCN(position: q11, color: segColor, normal: n))
+                    out.append(VertexPCN(position: q01, color: segColor, normal: n))
+                }
+            }
 
             for i in 0..<segs {
                 let t0 = (Float(i) / Float(segs)) * twoPi
@@ -2643,75 +2680,79 @@ final class Renderer {
                     // Recompute radial dirs from clipped endpoints (they remain in ring plane).
                     let r0 = simd_normalize(p0 - center)
                     let r1 = simd_normalize(p1 - center)
+                    emitSegment(p0: p0, p1: p1, r0: r0, r1: r1, segColor: color)
+                    continue
+                }
 
-                    for j in 0..<sides {
-                        let s0 = (Float(j) / Float(sides)) * twoPi
-                        let s1 = (Float(j + 1) / Float(sides)) * twoPi
-                        let cs0 = cosf(s0), ss0 = sinf(s0)
-                        let cs1 = cosf(s1), ss1 = sinf(s1)
+                // Full ring path. Optionally style the back half as dim+dashed (Local mode only).
+                if backDashedWhenVisible && !faceOn {
+                    let z0 = simd_mul(viewModel, SIMD4<Float>(base0.x, base0.y, base0.z, 1)).z
+                    let z1 = simd_mul(viewModel, SIMD4<Float>(base1.x, base1.y, base1.z, 1)).z
+                    let front0 = z0 <= centerViewZ
+                    let front1 = z1 <= centerViewZ
 
-                        let off00 = (r0 * cs0 + normal * ss0) * tubeRadiusModel
-                        let off01 = (r0 * cs1 + normal * ss1) * tubeRadiusModel
-                        let off10 = (r1 * cs0 + normal * ss0) * tubeRadiusModel
-                        let off11 = (r1 * cs1 + normal * ss1) * tubeRadiusModel
+                    @inline(__always)
+                    func emitBackIfDashed(p0: SIMD3<Float>, p1: SIMD3<Float>) {
+                        if backDashStride > 0, (i % backDashStride) != 0 { return }
+                        if simd_length_squared(p1 - p0) < 1e-10 { return }
+                        let r0 = simd_normalize(p0 - center)
+                        let r1 = simd_normalize(p1 - center)
+                        emitSegment(p0: p0, p1: p1, r0: r0, r1: r1, segColor: color * backDimFactor)
+                    }
 
-                        let q00 = p0 + off00
-                        let q01 = p0 + off01
-                        let q10 = p1 + off10
-                        let q11 = p1 + off11
-
-                        out.append(VertexPCN(position: q00, color: color, normal: n))
-                        out.append(VertexPCN(position: q10, color: color, normal: n))
-                        out.append(VertexPCN(position: q11, color: color, normal: n))
-
-                        out.append(VertexPCN(position: q00, color: color, normal: n))
-                        out.append(VertexPCN(position: q11, color: color, normal: n))
-                        out.append(VertexPCN(position: q01, color: color, normal: n))
+                    if front0 && front1 {
+                        emitSegment(p0: base0, p1: base1, r0: rDir0, r1: rDir1, segColor: color)
+                    } else if !front0 && !front1 {
+                        emitBackIfDashed(p0: base0, p1: base1)
+                    } else {
+                        let dz = z1 - z0
+                        if abs(dz) < 1e-8 {
+                            // Degenerate around the split; treat as whichever endpoint is front.
+                            if front0 { emitSegment(p0: base0, p1: base0, r0: rDir0, r1: rDir0, segColor: color) }
+                            else { emitBackIfDashed(p0: base0, p1: base0) }
+                        } else {
+                            let t = (centerViewZ - z0) / dz
+                            let alpha = max(0, min(1, t))
+                            let pc = base0 + (base1 - base0) * alpha
+                            if front0 {
+                                if simd_length_squared(pc - base0) >= 1e-10 {
+                                    emitSegment(p0: base0, p1: pc, r0: rDir0, r1: simd_normalize(pc - center), segColor: color)
+                                }
+                                emitBackIfDashed(p0: pc, p1: base1)
+                            } else {
+                                emitBackIfDashed(p0: base0, p1: pc)
+                                if simd_length_squared(base1 - pc) >= 1e-10 {
+                                    emitSegment(p0: pc, p1: base1, r0: simd_normalize(pc - center), r1: rDir1, segColor: color)
+                                }
+                            }
+                        }
                     }
                     continue
                 }
 
-                for j in 0..<sides {
-                    let s0 = (Float(j) / Float(sides)) * twoPi
-                    let s1 = (Float(j + 1) / Float(sides)) * twoPi
-                    let cs0 = cosf(s0), ss0 = sinf(s0)
-                    let cs1 = cosf(s1), ss1 = sinf(s1)
-
-                    // Tube offsets in plane spanned by (rDir, normal).
-                    let off00 = (rDir0 * cs0 + normal * ss0) * tubeRadiusModel
-                    let off01 = (rDir0 * cs1 + normal * ss1) * tubeRadiusModel
-                    let off10 = (rDir1 * cs0 + normal * ss0) * tubeRadiusModel
-                    let off11 = (rDir1 * cs1 + normal * ss1) * tubeRadiusModel
-
-                    let p00 = base0 + off00
-                    let p01 = base0 + off01
-                    let p10 = base1 + off10
-                    let p11 = base1 + off11
-
-                    // Two triangles for the quad (p00,p10,p11,p01).
-                    out.append(VertexPCN(position: p00, color: color, normal: n))
-                    out.append(VertexPCN(position: p10, color: color, normal: n))
-                    out.append(VertexPCN(position: p11, color: color, normal: n))
-
-                    out.append(VertexPCN(position: p00, color: color, normal: n))
-                    out.append(VertexPCN(position: p11, color: color, normal: n))
-                    out.append(VertexPCN(position: p01, color: color, normal: n))
-                }
+                emitSegment(p0: base0, p1: base1, r0: rDir0, r1: rDir1, segColor: color)
             }
         }
 
         if let a = activeAxis {
             // Dragging: draw only active axis as a full ring.
             switch a {
-            case .x: addTorus(color: colX, u: y, v: z, halfRingOnly: false)
-            case .y: addTorus(color: colY, u: x, v: z, halfRingOnly: false)
-            case .z: addTorus(color: colZ, u: x, v: y, halfRingOnly: false)
+            case .x: addTorus(color: colX, u: y, v: z, halfRingOnly: false, backDashedWhenVisible: false)
+            case .y: addTorus(color: colY, u: x, v: z, halfRingOnly: false, backDashedWhenVisible: false)
+            case .z: addTorus(color: colZ, u: x, v: y, halfRingOnly: false, backDashedWhenVisible: false)
             }
         } else {
-            // Hover/idle: draw front half only for all axes.
-            addTorus(color: colX, u: y, v: z, halfRingOnly: true)
-            addTorus(color: colY, u: x, v: z, halfRingOnly: true)
-            addTorus(color: colZ, u: x, v: y, halfRingOnly: true)
+            if gizmoFacingMode == .local {
+                // Hover/idle in LOCAL mode: show back half as dim + dashed (to reduce “gizmo rotates with camera” illusion).
+                addTorus(color: colX, u: y, v: z, halfRingOnly: false, backDashedWhenVisible: true)
+                addTorus(color: colY, u: x, v: z, halfRingOnly: false, backDashedWhenVisible: true)
+                addTorus(color: colZ, u: x, v: y, halfRingOnly: false, backDashedWhenVisible: true)
+            } else {
+                // Hover/idle in SCREEN mode: keep Blender-style front-half only.
+                addTorus(color: colX, u: y, v: z, halfRingOnly: true, backDashedWhenVisible: false)
+                addTorus(color: colY, u: x, v: z, halfRingOnly: true, backDashedWhenVisible: false)
+                addTorus(color: colZ, u: x, v: y, halfRingOnly: true, backDashedWhenVisible: false)
+            }
         }
 
         return out
