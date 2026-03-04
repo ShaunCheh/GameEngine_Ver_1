@@ -1191,6 +1191,12 @@ final class Renderer {
                             }
                         }
                     }
+                } else {
+#if DEBUG
+                    // Purpose: iPadOS 点击/拾取错位定位
+                    // - 如果输入 px 坐标超出 drawable 像素范围，说明 scale/坐标系/viewport 计算存在不一致
+                    print("[Pick] drop request outOfBounds kind=\(pickReq.kind) posTopLeft=\(p) rtWH=(\(W),\(H)) x=\(x) yTop=\(yTop) yMetal=\(yMetal) drawableSize=\(v.drawableSize) viewports=\(layout.viewports.count)")
+#endif
                 }
             }
         }

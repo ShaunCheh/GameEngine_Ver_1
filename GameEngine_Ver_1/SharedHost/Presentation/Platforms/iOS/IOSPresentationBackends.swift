@@ -25,7 +25,7 @@ final class IOSPresentationFeedBackend: PresentationSystem.PresentationFeedPort 
     func refreshSample() {
         guard let view else { return }
 
-        let scale = max(1.0, view.window?.screen.scale ?? UIScreen.main.scale)
+        let screenScale = max(1.0, view.window?.screen.scale ?? UIScreen.main.scale)
         let safe = view.safeAreaInsets
 
         // Important: During app launch / background->foreground transitions, `view.bounds` can be 0
@@ -39,12 +39,49 @@ final class IOSPresentationFeedBackend: PresentationSystem.PresentationFeedPort 
             }
 #endif
             let b = view.bounds.size
-            let px = CGSize(width: b.width * scale, height: b.height * scale)
+            let px = CGSize(width: b.width * screenScale, height: b.height * screenScale)
             if px.width > 1, px.height > 1 { return px }
             return nil
         }()
         guard let pixelSize else { return }
-        let logical = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
+
+        // Derive an effective scale that matches the actual drawable size.
+        //
+        // Why:
+        // - Touch locations arrive in VIEW logical coordinates (points).
+        // - Engine input/UI/picking consumes pixel coordinates (px) by multiplying by `display.scale`.
+        // - On some iPadOS setups, `MTKView.drawableSize` may not match `bounds * screenScale` if
+        //   contentScaleFactor/contentsScale is not what we expect, causing click/pick offsets.
+        let effectiveScale: CGFloat = {
+            let b = view.bounds.size
+            if b.width > 1, b.height > 1 {
+                let sx = pixelSize.width / b.width
+                let sy = pixelSize.height / b.height
+                if sx.isFinite, sy.isFinite, sx > 0.25, sy > 0.25 {
+                    // Use an average; this should be stable even if one axis is slightly off due to rounding.
+                    return max(1.0, (sx + sy) * 0.5)
+                }
+            }
+            return max(1.0, view.contentScaleFactor)
+        }()
+
+#if DEBUG
+        // Purpose: iPadOS 点击/拾取错位定位
+        // - 重点观察：screenScale vs effectiveScale，以及 drawableSize 是否等于 bounds*effectiveScale
+        if let mtk = view as? MTKView {
+            let b = view.bounds.size
+            if b.width > 1, b.height > 1 {
+                let sx = pixelSize.width / b.width
+                let sy = pixelSize.height / b.height
+                let ds = mtk.drawableSize
+                if abs(sx - screenScale) > 0.01 || abs(sy - screenScale) > 0.01 {
+                    print("[Presentation.iOS] scaleMismatch screen=\(screenScale) effective=\(effectiveScale) bounds=\(b) drawableSize=\(ds) sx=\(sx) sy=\(sy) contentScaleFactor=\(view.contentScaleFactor)")
+                }
+            }
+        }
+#endif
+
+        let logical = CGSize(width: pixelSize.width / effectiveScale, height: pixelSize.height / effectiveScale)
 
         let orientation: PresentationSystem.Orientation2D = {
 #if os(iOS)
@@ -64,7 +101,7 @@ final class IOSPresentationFeedBackend: PresentationSystem.PresentationFeedPort 
 
         store.write(.init(
             windowLogicalSize: logical,
-            scale: scale,
+            scale: effectiveScale,
             safeAreaInsets: .init(top: safe.top, left: safe.left, bottom: safe.bottom, right: safe.right),
             orientation: orientation
         ))

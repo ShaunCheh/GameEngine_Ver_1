@@ -56,7 +56,12 @@ final class iOSMTKContentView: MTKView {
             // Purpose: 触摸日志（用于验证平台触摸回调是否正常触发）
             // Note: moved 事件非常频繁，这里默认只打印 began/ended/cancelled，避免刷屏
             if phase != .moved {
-                print("[iOSMTKContentView] touch phase=\(phase) id=\(id) logical=(\(p.x), \(p.y)) ts=\(t.timestamp)")
+                let b = bounds.size
+                let ds = drawableSize
+                let screenScale = window?.screen.scale ?? UIScreen.main.scale
+                let sx = (b.width > 1) ? (ds.width / b.width) : 0
+                let sy = (b.height > 1) ? (ds.height / b.height) : 0
+                print("[iOSMTKContentView] touch phase=\(phase) id=\(id) logical=(\(p.x), \(p.y)) ts=\(t.timestamp) bounds=\(b) drawable=\(ds) screenScale=\(screenScale) contentScaleFactor=\(contentScaleFactor) sx=\(sx) sy=\(sy)")
             }
 #endif
 

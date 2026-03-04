@@ -241,7 +241,7 @@ final class InputIngress: InputIngressPort {
 #if DEBUG
         // Purpose: 触摸日志（用于验证触摸事件已进入引擎输入系统，并且缩放逻辑正确）
         if phase != .moved {
-            print("[InputIngress] touch phase=\(phase) id=\(id) logical=\(locationLogical) scale=\(s) px=\(px)")
+            print("[InputIngress] touch phase=\(phase) id=\(id) logical=\(locationLogical) scale=\(s) px=\(px) activeTouches=\(activeTouchIds.count) primary=\(primaryTouchId.map(String.init) ?? "nil") suppressed=\(touchToMouseSuppressed)")
         }
 #endif
 
