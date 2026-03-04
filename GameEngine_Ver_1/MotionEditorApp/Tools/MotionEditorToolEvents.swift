@@ -20,5 +20,11 @@ enum MotionEditorToolEvent: Equatable {
     case gizmoSliderBegan(axis: MotionEditorGizmoAxis)
     case gizmoSliderChanged(axis: MotionEditorGizmoAxis, valueDeg: Float)
     case gizmoSliderEnded(axis: MotionEditorGizmoAxis)
+
+    // Pose asset actions (Scheme D).
+    case poseRefreshList
+    case poseSave(name: String)
+    case poseLoad(id: String)
+    case poseDelete(id: String)
 }
 

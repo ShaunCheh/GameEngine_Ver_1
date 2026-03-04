@@ -28,6 +28,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
     private var prevPressedMouseButtons: Set<InputSystem.MouseButton> = []
 
+    // Pose storage (Scheme D)
+    private let poseStore: PoseStore = AppSupportPoseStore()
+    private var didInitPoseList: Bool = false
+
     private struct RingDragState {
         var jointIndex: Int
         var axis: MotionEditorSkeletonGizmoController.GizmoAxis
@@ -102,8 +106,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             gizmoController.fixedDiameterPx = ctx.tools.getGizmoFixedDiameterPx()
         }
 
-        // Consume native panel events (slider-driven rotation edits).
+        // Consume native panel events (slider-driven rotation edits + pose actions).
         let toolEvents = ctx.tools.drainEvents()
+
+        // Initialize pose list once when the editor starts ticking.
+        if !didInitPoseList {
+            didInitPoseList = true
+            refreshPoseListUI(tools: ctx.tools, skeletonResourceName: "fbx-nier")
+        }
+
         if ringDragState == nil {
             for e in toolEvents {
                 switch e {
@@ -142,6 +153,52 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         panelDragState = nil
                         suppressPickOneFrame = true
                     }
+
+                case .poseRefreshList:
+                    refreshPoseListUI(tools: ctx.tools, skeletonResourceName: "fbx-nier")
+
+                case .poseSave(let name):
+                    // Ensure skeleton is loaded before exporting pose.
+                    _ = gizmoController.ensureSkeletonLoadedIfNeeded(assets: ctx.assets, resourceName: "fbx-nier")
+                    gizmoController.ensureEditPoseCaches()
+                    if gizmoController.paletteJointMatricesModel == nil {
+                        _ = gizmoController.rebuildPalette()
+                    }
+                    if let pose = gizmoController.exportPoseAsset(resourceName: "fbx-nier", name: name) {
+                        switch poseStore.save(pose) {
+                        case .success:
+                            ctx.tools.setPoseStatusMessage("Saved: " + (pose.name.isEmpty ? pose.id : pose.name))
+                        case .failure(let err):
+                            ctx.tools.setPoseStatusMessage("Save failed: \(err)")
+                        }
+                    } else {
+                        ctx.tools.setPoseStatusMessage("Save failed: no pose data")
+                    }
+                    refreshPoseListUI(tools: ctx.tools, skeletonResourceName: "fbx-nier")
+
+                case .poseLoad(let id):
+                    _ = gizmoController.ensureSkeletonLoadedIfNeeded(assets: ctx.assets, resourceName: "fbx-nier")
+                    gizmoController.ensureEditPoseCaches()
+                    switch poseStore.load(id: id) {
+                    case .success(let pose):
+                        switch gizmoController.importPoseAsset(pose, resourceName: "fbx-nier") {
+                        case .success:
+                            ctx.tools.setPoseStatusMessage("Loaded: " + (pose.name.isEmpty ? pose.id : pose.name))
+                        case .failure(let err):
+                            ctx.tools.setPoseStatusMessage("Load failed: \(err)")
+                        }
+                    case .failure(let err):
+                        ctx.tools.setPoseStatusMessage("Load failed: \(err)")
+                    }
+
+                case .poseDelete(let id):
+                    switch poseStore.delete(id: id) {
+                    case .success:
+                        ctx.tools.setPoseStatusMessage("Deleted: \(id)")
+                    case .failure(let err):
+                        ctx.tools.setPoseStatusMessage("Delete failed: \(err)")
+                    }
+                    refreshPoseListUI(tools: ctx.tools, skeletonResourceName: "fbx-nier")
                 }
             }
         } else {
@@ -580,6 +637,20 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             extraPasses: [],
             ui: nil
         )
+    }
+
+    private func refreshPoseListUI(tools: MotionEditorToolState, skeletonResourceName: String) {
+        switch poseStore.list(skeletonResourceName: skeletonResourceName) {
+        case .success(let poses):
+            let items = poses.map { MotionEditorToolState.PoseMenuItem(id: $0.id, title: $0.titleForMenu) }
+            tools.setPoseList(items)
+            if tools.getSelectedPoseId() == nil {
+                tools.setSelectedPoseId(items.first?.id)
+            }
+        case .failure(let err):
+            tools.setPoseStatusMessage("Pose list failed: \(err)")
+            tools.setPoseList([])
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+import Foundation
 import CoreGraphics
 import simd
 
@@ -36,6 +37,43 @@ final class MotionEditorSkeletonGizmoController {
     private var cachedBindLocalTRS: [(t: SIMD3<Float>, r: simd_quatf, s: SIMD3<Float>)]? = nil
 
     private(set) var paletteJointMatricesModel: [simd_float4x4]? = nil
+
+    // MARK: - PoseAsset IO (Scheme D)
+
+    func exportPoseAsset(resourceName: String, name: String?) -> PoseAsset? {
+        guard let skel = cachedSkeleton else { return nil }
+        ensureEditPoseCaches()
+        guard let extra = cachedExtraLocalRot, extra.count == skel.jointParents.count else { return nil }
+        let poseName = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = extra.map(Quat4f.init)
+        return PoseAsset(
+            name: poseName,
+            skeletonResourceName: resourceName,
+            jointParents: skel.jointParents,
+            jointNodes: skel.jointNodes,
+            extraLocalRot: q
+        )
+    }
+
+    func importPoseAsset(_ pose: PoseAsset, resourceName: String) -> Result<Void, PoseStoreError> {
+        guard let skel = cachedSkeleton else { return .failure(.io("skeletonNotLoaded")) }
+        guard pose.skeletonResourceName == resourceName else {
+            return .failure(.incompatibleSkeleton("resourceNameMismatch pose=\(pose.skeletonResourceName) runtime=\(resourceName)"))
+        }
+        guard pose.jointCount == skel.jointParents.count else {
+            return .failure(.incompatibleSkeleton("jointCountMismatch pose=\(pose.jointCount) runtime=\(skel.jointParents.count)"))
+        }
+        guard pose.jointParents == skel.jointParents else {
+            return .failure(.incompatibleSkeleton("jointParentsMismatch"))
+        }
+        guard pose.extraLocalRot.count == pose.jointCount else {
+            return .failure(.decodeFailed)
+        }
+
+        cachedExtraLocalRot = pose.extraLocalRot.map { $0.simdQuat }
+        _ = rebuildPalette()
+        return .success(())
+    }
 
     struct GizmoFrame {
         var center: SIMD3<Float>

@@ -16,6 +16,16 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
     private let sliderY = TrackingSlider()
     private let sliderZ = TrackingSlider()
 
+    // Pose UI (Scheme D)
+    private let poseTitle = NSTextField(labelWithString: "Pose")
+    private let poseNameField = NSTextField(string: "")
+    private let posePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let poseStatusLabel = NSTextField(labelWithString: "")
+    private let poseSaveButton = NSButton(title: "Save", target: nil, action: nil)
+    private let poseRefreshButton = NSButton(title: "Refresh", target: nil, action: nil)
+    private let poseLoadButton = NSButton(title: "Load", target: nil, action: nil)
+    private let poseDeleteButton = NSButton(title: "Delete", target: nil, action: nil)
+
     init(tools: MotionEditorToolState) {
         self.tools = tools
         super.init(frame: .zero)
@@ -51,6 +61,19 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
             self?.setSkeletonStyleSelection(m)
         }
         setSkeletonStyleSelection(tools.getSkeletonStyleMode())
+
+        tools.onPoseListChanged = { [weak self] items in
+            self?.applyPoseList(items)
+        }
+        tools.onSelectedPoseChanged = { [weak self] id in
+            self?.applySelectedPoseId(id)
+        }
+        tools.onPoseStatusMessageChanged = { [weak self] msg in
+            self?.poseStatusLabel.stringValue = msg
+        }
+        applyPoseList(tools.getPoseList())
+        applySelectedPoseId(tools.getSelectedPoseId())
+        poseStatusLabel.stringValue = tools.getPoseStatusMessage()
     }
 
     required init?(coder: NSCoder) {
@@ -75,6 +98,15 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         }
         if tools.onSkeletonStyleModeChanged != nil {
             tools.onSkeletonStyleModeChanged = nil
+        }
+        if tools.onPoseListChanged != nil {
+            tools.onPoseListChanged = nil
+        }
+        if tools.onSelectedPoseChanged != nil {
+            tools.onSelectedPoseChanged = nil
+        }
+        if tools.onPoseStatusMessageChanged != nil {
+            tools.onPoseStatusMessageChanged = nil
         }
     }
 
@@ -152,6 +184,44 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         stack.addArrangedSubview(rowX)
         stack.addArrangedSubview(rowY)
         stack.addArrangedSubview(rowZ)
+
+        // Pose UI
+        poseTitle.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        poseNameField.placeholderString = "Pose name (optional)"
+        poseNameField.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        posePopup.target = self
+        posePopup.action = #selector(onPosePopupChanged(_:))
+
+        poseStatusLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        poseStatusLabel.textColor = .secondaryLabelColor
+        poseStatusLabel.maximumNumberOfLines = 2
+        poseStatusLabel.lineBreakMode = .byTruncatingTail
+
+        poseSaveButton.bezelStyle = .rounded
+        poseRefreshButton.bezelStyle = .rounded
+        poseLoadButton.bezelStyle = .rounded
+        poseDeleteButton.bezelStyle = .rounded
+
+        poseSaveButton.target = self
+        poseSaveButton.action = #selector(onPoseSaveTapped)
+        poseRefreshButton.target = self
+        poseRefreshButton.action = #selector(onPoseRefreshTapped)
+        poseLoadButton.target = self
+        poseLoadButton.action = #selector(onPoseLoadTapped)
+        poseDeleteButton.target = self
+        poseDeleteButton.action = #selector(onPoseDeleteTapped)
+
+        let poseBtnRow = NSStackView(views: [poseSaveButton, poseRefreshButton, poseLoadButton, poseDeleteButton])
+        poseBtnRow.orientation = .horizontal
+        poseBtnRow.alignment = .centerY
+        poseBtnRow.distribution = .fillEqually
+        poseBtnRow.spacing = 8
+
+        stack.addArrangedSubview(poseTitle)
+        stack.addArrangedSubview(poseNameField)
+        stack.addArrangedSubview(posePopup)
+        stack.addArrangedSubview(poseBtnRow)
+        stack.addArrangedSubview(poseStatusLabel)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
@@ -268,6 +338,60 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
 
     @objc private func onFixedSizeSliderChanged(_ sender: NSSlider) {
         tools.setGizmoFixedDiameterPx(Float(sender.doubleValue))
+    }
+
+    // MARK: - Pose UI
+
+    private func applyPoseList(_ items: [MotionEditorToolState.PoseMenuItem]) {
+        posePopup.removeAllItems()
+        for it in items {
+            posePopup.addItem(withTitle: it.title)
+        }
+        posePopup.isEnabled = !items.isEmpty
+    }
+
+    private func applySelectedPoseId(_ id: String?) {
+        let items = tools.getPoseList()
+        guard let id, let idx = items.firstIndex(where: { $0.id == id }) else {
+            if !items.isEmpty {
+                posePopup.selectItem(at: 0)
+            }
+            return
+        }
+        posePopup.selectItem(at: idx)
+    }
+
+    private func selectedPoseIdFromUI() -> String? {
+        let idx = posePopup.indexOfSelectedItem
+        if idx < 0 { return nil }
+        let items = tools.getPoseList()
+        if idx >= items.count { return nil }
+        return items[idx].id
+    }
+
+    @objc private func onPosePopupChanged(_ sender: NSPopUpButton) {
+        _ = sender
+        tools.setSelectedPoseId(selectedPoseIdFromUI())
+    }
+
+    @objc private func onPoseSaveTapped() {
+        tools.enqueue(.poseSave(name: poseNameField.stringValue))
+    }
+
+    @objc private func onPoseRefreshTapped() {
+        tools.enqueue(.poseRefreshList)
+    }
+
+    @objc private func onPoseLoadTapped() {
+        if let id = selectedPoseIdFromUI() {
+            tools.enqueue(.poseLoad(id: id))
+        }
+    }
+
+    @objc private func onPoseDeleteTapped() {
+        if let id = selectedPoseIdFromUI() {
+            tools.enqueue(.poseDelete(id: id))
+        }
     }
 
     private func setSkeletonStyleSelection(_ m: MotionEditorToolState.SkeletonStyleMode) {

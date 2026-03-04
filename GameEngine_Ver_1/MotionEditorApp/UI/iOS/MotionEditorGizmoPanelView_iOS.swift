@@ -15,6 +15,16 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
     private let sliderY = UISlider()
     private let sliderZ = UISlider()
 
+    // Pose UI (Scheme D)
+    private let poseTitle = UILabel()
+    private let poseNameField = UITextField()
+    private let posePicker = UISegmentedControl(items: [])
+    private let poseStatusLabel = UILabel()
+    private let poseSaveButton = UIButton(type: .system)
+    private let poseRefreshButton = UIButton(type: .system)
+    private let poseLoadButton = UIButton(type: .system)
+    private let poseDeleteButton = UIButton(type: .system)
+
     init(tools: MotionEditorToolState) {
         self.tools = tools
         super.init(frame: .zero)
@@ -49,6 +59,19 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
             self?.setSkeletonStyleSelection(m, animated: false)
         }
         setSkeletonStyleSelection(tools.getSkeletonStyleMode(), animated: false)
+
+        tools.onPoseListChanged = { [weak self] items in
+            self?.applyPoseList(items)
+        }
+        tools.onSelectedPoseChanged = { [weak self] id in
+            self?.applySelectedPoseId(id)
+        }
+        tools.onPoseStatusMessageChanged = { [weak self] msg in
+            self?.poseStatusLabel.text = msg
+        }
+        applyPoseList(tools.getPoseList())
+        applySelectedPoseId(tools.getSelectedPoseId())
+        poseStatusLabel.text = tools.getPoseStatusMessage()
     }
 
     required init?(coder: NSCoder) {
@@ -73,6 +96,15 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
         }
         if tools.onSkeletonStyleModeChanged != nil {
             tools.onSkeletonStyleModeChanged = nil
+        }
+        if tools.onPoseListChanged != nil {
+            tools.onPoseListChanged = nil
+        }
+        if tools.onSelectedPoseChanged != nil {
+            tools.onSelectedPoseChanged = nil
+        }
+        if tools.onPoseStatusMessageChanged != nil {
+            tools.onPoseStatusMessageChanged = nil
         }
     }
 
@@ -125,6 +157,42 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
         fixedRow.alignment = .center
         fixedRow.distribution = .equalSpacing
 
+        // Pose UI
+        poseTitle.text = "Pose"
+        poseTitle.font = .systemFont(ofSize: 13, weight: .semibold)
+
+        poseNameField.placeholder = "Pose name (optional)"
+        poseNameField.borderStyle = .roundedRect
+        poseNameField.autocorrectionType = .no
+        poseNameField.autocapitalizationType = .none
+        poseNameField.clearButtonMode = .whileEditing
+
+        posePicker.addTarget(self, action: #selector(onPosePickerChanged(_:)), for: .valueChanged)
+        posePicker.selectedSegmentIndex = UISegmentedControl.noSegment
+
+        poseStatusLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        poseStatusLabel.textColor = .secondaryLabel
+        poseStatusLabel.numberOfLines = 2
+        poseStatusLabel.text = ""
+
+        poseSaveButton.setTitle("Save", for: .normal)
+        poseSaveButton.addTarget(self, action: #selector(onPoseSaveTapped), for: .touchUpInside)
+
+        poseRefreshButton.setTitle("Refresh", for: .normal)
+        poseRefreshButton.addTarget(self, action: #selector(onPoseRefreshTapped), for: .touchUpInside)
+
+        poseLoadButton.setTitle("Load", for: .normal)
+        poseLoadButton.addTarget(self, action: #selector(onPoseLoadTapped), for: .touchUpInside)
+
+        poseDeleteButton.setTitle("Delete", for: .normal)
+        poseDeleteButton.addTarget(self, action: #selector(onPoseDeleteTapped), for: .touchUpInside)
+
+        let poseBtnRow = UIStackView(arrangedSubviews: [poseSaveButton, poseRefreshButton, poseLoadButton, poseDeleteButton])
+        poseBtnRow.axis = .horizontal
+        poseBtnRow.alignment = .center
+        poseBtnRow.distribution = .fillEqually
+        poseBtnRow.spacing = 8
+
         let stack = UIStackView(arrangedSubviews: [
             title,
             selectedLabel,
@@ -136,6 +204,11 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
             makeAxisRow(axis: .x, label: "X (deg)", color: .systemRed, slider: sliderX),
             makeAxisRow(axis: .y, label: "Y (deg)", color: .systemGreen, slider: sliderY),
             makeAxisRow(axis: .z, label: "Z (deg)", color: .systemBlue, slider: sliderZ),
+            poseTitle,
+            poseNameField,
+            posePicker,
+            poseBtnRow,
+            poseStatusLabel,
         ])
         stack.axis = .vertical
         stack.spacing = 10
@@ -250,6 +323,69 @@ final class MotionEditorGizmoPanelView_iOS: UIView {
     @objc private func onSkeletonStyleChanged(_ sender: UISegmentedControl) {
         let m: MotionEditorToolState.SkeletonStyleMode = (sender.selectedSegmentIndex == 1) ? .whiteRodsWithSpheres : .legacyGreenRods
         tools.setSkeletonStyleMode(m)
+    }
+
+    // MARK: - Pose UI
+
+    private func applyPoseList(_ items: [MotionEditorToolState.PoseMenuItem]) {
+        posePicker.removeAllSegments()
+        let maxItems = min(items.count, 4)
+        for i in 0..<maxItems {
+            posePicker.insertSegment(withTitle: items[i].title, at: i, animated: false)
+        }
+        posePicker.isEnabled = (maxItems > 0)
+        if maxItems == 0 {
+            posePicker.selectedSegmentIndex = UISegmentedControl.noSegment
+        }
+    }
+
+    private func applySelectedPoseId(_ id: String?) {
+        let items = tools.getPoseList()
+        let maxItems = min(items.count, 4)
+        guard maxItems > 0, let id else {
+            posePicker.selectedSegmentIndex = UISegmentedControl.noSegment
+            return
+        }
+        if let idx = items.prefix(maxItems).firstIndex(where: { $0.id == id }) {
+            posePicker.selectedSegmentIndex = idx
+        } else {
+            posePicker.selectedSegmentIndex = 0
+        }
+    }
+
+    private func selectedPoseIdFromUI() -> String? {
+        let items = tools.getPoseList()
+        let idx = posePicker.selectedSegmentIndex
+        if idx < 0 { return nil }
+        let maxItems = min(items.count, 4)
+        if idx >= maxItems { return nil }
+        return items[idx].id
+    }
+
+    @objc private func onPosePickerChanged(_ sender: UISegmentedControl) {
+        _ = sender
+        tools.setSelectedPoseId(selectedPoseIdFromUI())
+    }
+
+    @objc private func onPoseSaveTapped() {
+        let name = poseNameField.text ?? ""
+        tools.enqueue(.poseSave(name: name))
+    }
+
+    @objc private func onPoseRefreshTapped() {
+        tools.enqueue(.poseRefreshList)
+    }
+
+    @objc private func onPoseLoadTapped() {
+        if let id = selectedPoseIdFromUI() {
+            tools.enqueue(.poseLoad(id: id))
+        }
+    }
+
+    @objc private func onPoseDeleteTapped() {
+        if let id = selectedPoseIdFromUI() {
+            tools.enqueue(.poseDelete(id: id))
+        }
     }
 
     private func axisForSlider(_ s: UISlider) -> MotionEditorGizmoAxis? {

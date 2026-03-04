@@ -15,6 +15,15 @@ final class MotionEditorToolState {
     private var gizmoFixedDiameterPx: Float = 160.0
     private var skeletonStyleMode: SkeletonStyleMode = .legacyGreenRods
 
+    // Pose UI state (Scheme D).
+    struct PoseMenuItem: Equatable {
+        var id: String
+        var title: String
+    }
+    private var poseList: [PoseMenuItem] = []
+    private var selectedPoseId: String? = nil
+    private var poseStatusMessage: String = ""
+
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
     var onSelectedJointChanged: ((Int?) -> Void)?
@@ -23,6 +32,9 @@ final class MotionEditorToolState {
     var onGizmoFixedSizeEnabledChanged: ((Bool) -> Void)?
     var onGizmoFixedDiameterPxChanged: ((Float) -> Void)?
     var onSkeletonStyleModeChanged: ((SkeletonStyleMode) -> Void)?
+    var onPoseListChanged: (([PoseMenuItem]) -> Void)?
+    var onSelectedPoseChanged: ((String?) -> Void)?
+    var onPoseStatusMessageChanged: ((String) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -35,6 +47,60 @@ final class MotionEditorToolState {
         let out = queue
         queue.removeAll(keepingCapacity: true)
         return out
+    }
+
+    // MARK: - Pose UI
+
+    func getPoseList() -> [PoseMenuItem] {
+        lock.lock(); defer { lock.unlock() }
+        return poseList
+    }
+
+    func setPoseList(_ items: [PoseMenuItem]) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if poseList == items { return false }
+            poseList = items
+            // Auto-fix selection if needed.
+            if let sel = selectedPoseId, !poseList.contains(where: { $0.id == sel }) {
+                selectedPoseId = poseList.first?.id
+            }
+            return true
+        }()
+        if changed {
+            onPoseListChanged?(items)
+            onSelectedPoseChanged?(getSelectedPoseId())
+        }
+    }
+
+    func getSelectedPoseId() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return selectedPoseId
+    }
+
+    func setSelectedPoseId(_ id: String?) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if selectedPoseId == id { return false }
+            selectedPoseId = id
+            return true
+        }()
+        if changed { onSelectedPoseChanged?(id) }
+    }
+
+    func getPoseStatusMessage() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return poseStatusMessage
+    }
+
+    func setPoseStatusMessage(_ msg: String) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if poseStatusMessage == msg { return false }
+            poseStatusMessage = msg
+            return true
+        }()
+        if changed { onPoseStatusMessageChanged?(msg) }
     }
 
     func getSelectedJointIndex() -> Int? {
