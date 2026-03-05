@@ -29,6 +29,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         var triangleCount: Int
     }
     private var fbxPreviewMeshes: [FbxPreviewMeshEntry] = []
+    private var fbxPreviewSkeletonLines: [RenderLineVertex] = []
 
     private func isFinite3(_ v: SIMD3<Float>) -> Bool {
         v.x.isFinite && v.y.isFinite && v.z.isFinite
@@ -688,7 +689,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             camera: cam,
             lighting: lighting,
             items: [item] + previewItems,
-            debugLineBatches: [],
+            debugLineBatches: fbxPreviewSkeletonLines.isEmpty
+                ? []
+                : [RenderLineBatch(vertices: fbxPreviewSkeletonLines, depthMode: .overlay)],
             extraPasses: [],
             ui: nil
         )
@@ -809,6 +812,32 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 }
             } catch {
                 tools.appendFbxImportLogLine("[FBXMesh] extract FAILED error=\(error)")
+            }
+
+            // Phase 2: extract skeleton (rest pose) and draw debug lines.
+            do {
+                let skel = try FBXSkeletonExtractor.extractSkeleton(doc: doc)
+                let jointCount = skel.joints.count
+                let rootCount = skel.jointParents.filter { $0 < 0 }.count
+                tools.appendFbxImportLogLine("[FBXSkeleton] joints=\(jointCount) roots=\(rootCount)")
+
+                var lines: [RenderLineVertex] = []
+                lines.reserveCapacity(jointCount * 2)
+                let col = SIMD3<Float>(0.15, 0.95, 0.35)
+                for i in 0..<jointCount {
+                    let p = skel.jointParents[i]
+                    if p < 0 { continue }
+                    let aM = skel.jointGlobalRest[p]
+                    let bM = skel.jointGlobalRest[i]
+                    let a = SIMD3<Float>(aM.columns.3.x, aM.columns.3.y, aM.columns.3.z)
+                    let b = SIMD3<Float>(bM.columns.3.x, bM.columns.3.y, bM.columns.3.z)
+                    lines.append(RenderLineVertex(positionWorld: a, color: col))
+                    lines.append(RenderLineVertex(positionWorld: b, color: col))
+                }
+                fbxPreviewSkeletonLines = lines
+            } catch {
+                fbxPreviewSkeletonLines = []
+                tools.appendFbxImportLogLine("[FBXSkeleton] extract FAILED error=\(error)")
             }
 
             let lines = FBXDump.makeSummaryLines(doc)
