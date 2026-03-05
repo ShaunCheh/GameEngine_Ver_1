@@ -340,7 +340,7 @@ enum FBXMeshExtractor {
     private static func geometryDisplayName(_ geo: FBXNode) -> String {
         // Prefer the first string property that is non-empty and not "Mesh".
         for p in geo.properties {
-            if case .string(let s) = p, !s.isEmpty, s != "Mesh" { return s }
+            if case .string(let s) = p, !s.isEmpty, s != "Mesh" { return sanitizeDisplayString(s) }
         }
         return "Geometry(\(geometryId(geo)))"
     }
@@ -380,6 +380,19 @@ enum FBXMeshExtractor {
         if i < 0 { return 0 }
         if i >= max { return max - 1 }
         return i
+    }
+
+    private static func sanitizeDisplayString(_ s: String) -> String {
+        // FBX exporters may embed NUL/control bytes into the "name::type" string.
+        // Keep this strictly for diagnostics/logging.
+        let prefix = s.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? s
+        let filtered = prefix.unicodeScalars.filter { u in
+            // Keep printable ASCII + common Unicode; drop C0 controls.
+            if u.value < 0x20 { return u == "\n" || u == "\t" }
+            return true
+        }
+        let cleaned = String(String.UnicodeScalarView(filtered))
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

@@ -19,6 +19,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
     // Phase 1: FBX static mesh preview (rigid).
     private var fbxPreviewMeshName: String? = nil
+    private var fbxPreviewMeshCenter: SIMD3<Float> = .zero
 
     private struct PanelDragState {
         var jointIndex: Int
@@ -601,12 +602,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         // Optional imported FBX mesh preview (rigid, no skeleton overlay).
         let previewItems: [RenderItem] = {
             guard let name = fbxPreviewMeshName else { return [] }
-            var m = matrix_identity_float4x4
-            m.columns.3.x = 1.8 // offset to the right of the skeleton viewer
+            // Recenter imported mesh around origin to avoid "axis here, mesh far away".
+            let offset = SIMD3<Float>(1.8, 0, 0) // keep it to the right of the skeleton viewer
+            let m = simd_float4x4.translation(offset - fbxPreviewMeshCenter)
             return [
                 RenderItem(
                     mesh: .fbxTemp(name: name),
-                    shading: .litLambert,
+                    // Use unlit first to validate geometry independent of normal mapping.
+                    shading: .unlitVertexColor,
                     modelMatrix: m,
                     skinningMode: .none,
                     jointMatricesModel: nil,
@@ -683,6 +686,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 let sum = extracted.summary
                 tools.appendFbxImportLogLine("[FBXMesh] selected id=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) normals=\(sum.hasNormals) uvs=\(sum.hasUVs)")
                 tools.appendFbxImportLogLine("[FBXMesh] bounds min=\(sum.boundsMin) max=\(sum.boundsMax)")
+                let center = (sum.boundsMin + sum.boundsMax) * 0.5
+                fbxPreviewMeshCenter = center
+                tools.appendFbxImportLogLine("[FBXMesh] center=\(center)")
+
+                let diag = makeMeshDiag(mesh: extracted.mesh)
+                tools.appendFbxImportLogLine("[FBXMeshDiag] nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)/\(max(1, sum.triangleCount))")
 
                 let tempName = "A2/2A"
                 assets.setFbxTempMesh(name: tempName, mesh: extracted.mesh)
@@ -704,6 +713,45 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             tools.appendFbxImportLogLine("[FBXImport] FAILED dtMs=\(dtMs)")
             tools.appendFbxImportLogLine("[FBXImport] error=\(error)")
         }
+    }
+
+    private struct MeshDiag {
+        var nanPos: Int
+        var nanNrm: Int
+        var degenerateTris: Int
+    }
+
+    private func makeMeshDiag(mesh: FBXMeshExtractor.MeshData) -> MeshDiag {
+        func isBad(_ v: SIMD3<Float>) -> Bool {
+            !(v.x.isFinite && v.y.isFinite && v.z.isFinite)
+        }
+
+        let nanPos = mesh.positions.reduce(0) { $0 + (isBad($1) ? 1 : 0) }
+        let nanNrm = mesh.normals.reduce(0) { $0 + (isBad($1) ? 1 : 0) }
+
+        var degenerate = 0
+        if mesh.indices.count >= 3 {
+            for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+                let i0 = Int(mesh.indices[t + 0])
+                let i1 = Int(mesh.indices[t + 1])
+                let i2 = Int(mesh.indices[t + 2])
+                if i0 < 0 || i1 < 0 || i2 < 0 || i0 >= mesh.positions.count || i1 >= mesh.positions.count || i2 >= mesh.positions.count {
+                    degenerate += 1
+                    continue
+                }
+                let p0 = mesh.positions[i0]
+                let p1 = mesh.positions[i1]
+                let p2 = mesh.positions[i2]
+                let e1 = p1 - p0
+                let e2 = p2 - p0
+                let a2 = simd_length_squared(simd_cross(e1, e2))
+                if !a2.isFinite || a2 < 1e-10 {
+                    degenerate += 1
+                }
+            }
+        }
+
+        return MeshDiag(nanPos: nanPos, nanNrm: nanNrm, degenerateTris: degenerate)
     }
 }
 
