@@ -25,6 +25,18 @@ final class MotionEditorToolState {
 
     private var fbxPreviewScale: Float = 1.0
 
+    struct FbxPreviewMeshListItem: Equatable {
+        var index: Int
+        /// `RenderMeshResource.fbxTemp(name:)` name.
+        var resourceName: String
+        /// Human-readable label shown in the panel (e.g. includes Model name).
+        var displayName: String
+        var triangleCount: Int
+    }
+
+    private var fbxPreviewMeshList: [FbxPreviewMeshListItem] = []
+    private var fbxPreviewSelectedMeshIndex: Int? = nil
+
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
     var onSelectedJointChanged: ((Int?) -> Void)?
@@ -35,6 +47,8 @@ final class MotionEditorToolState {
     var onSkeletonStyleModeChanged: ((SkeletonStyleMode) -> Void)?
     var onFbxImportLogTextChanged: ((String) -> Void)?
     var onFbxPreviewScaleChanged: ((Float) -> Void)?
+    var onFbxPreviewMeshListChanged: (([FbxPreviewMeshListItem]) -> Void)?
+    var onFbxPreviewSelectedMeshIndexChanged: ((Int?) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -121,6 +135,53 @@ final class MotionEditorToolState {
             return true
         }()
         if changed { onFbxPreviewScaleChanged?(clamped) }
+    }
+
+    // MARK: - FBX preview mesh list + selection
+
+    func getFbxPreviewMeshList() -> [FbxPreviewMeshListItem] {
+        lock.lock(); defer { lock.unlock() }
+        return fbxPreviewMeshList
+    }
+
+    func setFbxPreviewMeshList(_ list: [FbxPreviewMeshListItem]) {
+        var selectionBecameInvalid: Bool = false
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if fbxPreviewMeshList == list { return false }
+            fbxPreviewMeshList = list
+            // Clamp selection if the list shrank.
+            if let sel = fbxPreviewSelectedMeshIndex {
+                if sel < 0 || sel >= fbxPreviewMeshList.count {
+                    fbxPreviewSelectedMeshIndex = nil
+                    selectionBecameInvalid = true
+                }
+            }
+            return true
+        }()
+        if changed { onFbxPreviewMeshListChanged?(list) }
+        if selectionBecameInvalid { onFbxPreviewSelectedMeshIndexChanged?(nil) }
+    }
+
+    func getFbxPreviewSelectedMeshIndex() -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        return fbxPreviewSelectedMeshIndex
+    }
+
+    func setFbxPreviewSelectedMeshIndex(_ idx: Int?) {
+        let (changed, newValue): (Bool, Int?) = {
+            lock.lock(); defer { lock.unlock() }
+            if idx == fbxPreviewSelectedMeshIndex { return (false, fbxPreviewSelectedMeshIndex) }
+            if let idx {
+                if idx < 0 || idx >= fbxPreviewMeshList.count { return (false, fbxPreviewSelectedMeshIndex) }
+                fbxPreviewSelectedMeshIndex = idx
+                return (true, idx)
+            } else {
+                fbxPreviewSelectedMeshIndex = nil
+                return (true, nil)
+            }
+        }()
+        if changed { onFbxPreviewSelectedMeshIndexChanged?(newValue) }
     }
 
     func getSelectedJointIndex() -> Int? {

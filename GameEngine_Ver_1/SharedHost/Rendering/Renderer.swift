@@ -235,6 +235,14 @@ final class Renderer {
         var viewportSizePx: SIMD2<Float>
     }
 
+    private struct OutlineUniforms {
+        /// (1 / width, 1 / height) in pixels.
+        var invTexSize: SIMD2<Float>
+        var thicknessPx: UInt32
+        var color: SIMD3<Float>
+        var _pad: UInt32
+    }
+
     // MARK: - Core
 
     private let device: MTLDevice
@@ -291,6 +299,17 @@ final class Renderer {
 
 #if DEBUG
     private var pickDebugLogRemaining: Int = 40
+
+    // MARK: - Screen-space outline (mesh selection)
+
+    private let pipelineMask: MTLRenderPipelineState
+    private let pipelineOutline: MTLRenderPipelineState
+    private let pipelineOutline1x: MTLRenderPipelineState
+    private let samplerOutline: MTLSamplerState
+
+    private var outlineMaskTexture: MTLTexture? = nil
+    private var outlineMaskTexWidth: Int = 0
+    private var outlineMaskTexHeight: Int = 0
     private var gizmoDebugLogRemaining: Int = 40
 #endif
 
@@ -461,6 +480,50 @@ final class Renderer {
             fatalError("Failed to create UI sampler")
         }
         self.samplerUI = samp
+
+        // Screen-space outline pipelines:
+        // - mask: render selected mesh into an offscreen RGBA8 mask (single-sample)
+        // - outline: fullscreen overlay sampling the mask (MSAA + 1x variants)
+        self.pipelineMask = Self.makePipelineExplicit(
+            device: device,
+            vertexFnName: "vertex_main",
+            fragmentFnName: "fragment_mask",
+            vertexDescriptor: vdPCN,
+            colorPixelFormat: .rgba8Unorm,
+            depthPixelFormat: .invalid,
+            sampleCount: 1,
+            label: "Pipeline.Outline.Mask.RGBA8"
+        )
+
+        let vdFS = MTLVertexDescriptor()
+        self.pipelineOutline = Self.makePipelineUI(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_fullscreen",
+            fragmentFnName: "fragment_outline",
+            vertexDescriptor: vdFS,
+            label: "Pipeline.Outline.Overlay"
+        )
+        self.pipelineOutline1x = Self.makePipelineUI(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_fullscreen",
+            fragmentFnName: "fragment_outline",
+            vertexDescriptor: vdFS,
+            label: "Pipeline.Outline.Overlay1x",
+            sampleCount: 1
+        )
+
+        let sampOutlineDesc = MTLSamplerDescriptor()
+        sampOutlineDesc.minFilter = .nearest
+        sampOutlineDesc.magFilter = .nearest
+        sampOutlineDesc.mipFilter = .notMipmapped
+        sampOutlineDesc.sAddressMode = .clampToEdge
+        sampOutlineDesc.tAddressMode = .clampToEdge
+        guard let sampOutline = device.makeSamplerState(descriptor: sampOutlineDesc) else {
+            fatalError("Failed to create outline sampler")
+        }
+        self.samplerOutline = sampOutline
     }
     
     // MARK: - Dynamic buffer helpers
@@ -583,6 +646,28 @@ final class Renderer {
         pickTexHeight = height
 
         return (idTex, depthTex)
+    }
+
+    private func getOrCreateOutlineMaskTexture(width: Int, height: Int) -> MTLTexture? {
+        guard width > 1, height > 1 else { return nil }
+        if let t = outlineMaskTexture,
+           outlineMaskTexWidth == width,
+           outlineMaskTexHeight == height {
+            return t
+        }
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
+                                                            width: width,
+                                                            height: height,
+                                                            mipmapped: false)
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .private
+        guard let t = device.makeTexture(descriptor: desc) else { return nil }
+        t.label = "Outline.Mask.RGBA8"
+        outlineMaskTexture = t
+        outlineMaskTexWidth = width
+        outlineMaskTexHeight = height
+        return t
     }
 
     /// Uploads lighting uniforms into a per-frame ring buffer and binds it as a fragment buffer.
@@ -779,6 +864,7 @@ final class Renderer {
         drawFrame(camera: frame.camera,
                   lighting: frame.lighting,
                   items: frame.items,
+                  outline: frame.outline,
                   debugLineBatches: frame.debugLineBatches,
                   extraPasses: frame.extraPasses,
                   ui: frame.ui)
@@ -788,6 +874,7 @@ final class Renderer {
         camera: RenderCamera,
         lighting: RenderLightingRig,
         items: [RenderItem],
+        outline: RenderOutlineRequest? = nil,
         debugLineBatches: [RenderLineBatch] = [],
         extraPasses: [RenderPass] = [],
         ui: RenderUIFrame? = nil
@@ -1199,6 +1286,73 @@ final class Renderer {
                     // - 如果输入 px 坐标超出 drawable 像素范围，说明 scale/坐标系/viewport 计算存在不一致
                     print("[Pick] drop request outOfBounds kind=\(pickReq.kind) posTopLeft=\(p) rtWH=(\(W),\(H)) x=\(x) yTop=\(yTop) yMetal=\(yMetal) drawableSize=\(v.drawableSize) viewports=\(layout.viewports.count)")
 #endif
+                }
+            }
+        }
+
+        // Screen-space outline (optional):
+        // Render the selected mesh into an offscreen mask, then overlay an outline later.
+        if let outline {
+            let W = Int(rtW)
+            let H = Int(rtH)
+            if let maskTex = getOrCreateOutlineMaskTexture(width: W, height: H) {
+                let maskDesc = MTLRenderPassDescriptor()
+                maskDesc.colorAttachments[0].texture = maskTex
+                maskDesc.colorAttachments[0].loadAction = .clear
+                maskDesc.colorAttachments[0].storeAction = .store
+                maskDesc.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+
+                if let maskEnc = cmd.makeRenderCommandEncoder(descriptor: maskDesc) {
+                    maskEnc.label = "OutlineMaskEncoder"
+                    maskEnc.setCullMode(.none)
+                    maskEnc.setFrontFacing(.counterClockwise)
+                    maskEnc.setRenderPipelineState(pipelineMask)
+
+                    // Draw the outline mesh into the mask using the same per-viewport projection.
+                    let mesh = getOrLoadMesh(outline.mesh)
+                    for vp in layout.viewports {
+                        let r = vp.rectPxTopLeft.intersection(rtBoundsPxTopLeft)
+                        if r.size.width <= 0 || r.size.height <= 0 { continue }
+
+                        let metalY = Double(windowPxH - (r.origin.y + r.size.height))
+                        maskEnc.setViewport(MTLViewport(
+                            originX: Double(r.origin.x),
+                            originY: metalY,
+                            width: Double(r.size.width),
+                            height: Double(r.size.height),
+                            znear: 0,
+                            zfar: 1
+                        ))
+                        let x0 = max(0, min(Int(floor(r.minX)), W))
+                        let y0 = max(0, min(Int(floor(r.minY)), H))
+                        let x1 = max(0, min(Int(ceil(r.maxX)), W))
+                        let y1 = max(0, min(Int(ceil(r.maxY)), H))
+                        let scissor = MTLScissorRect(
+                            x: x0,
+                            y: y0,
+                            width: max(0, x1 - x0),
+                            height: max(0, y1 - y0)
+                        )
+                        maskEnc.setScissorRect(scissor)
+
+                        let aspect = Float(r.size.width / r.size.height)
+                        let proj = camera.projectionMatrix(aspect: aspect)
+                        let viewModel = camera.viewMatrix * outline.modelMatrix
+                        let mvp = proj * viewModel
+
+                        var u = Uniforms(mvp: mvp)
+                        maskEnc.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+                        maskEnc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
+                        maskEnc.drawIndexedPrimitives(
+                            type: .triangle,
+                            indexCount: mesh.indexCount,
+                            indexType: .uint32,
+                            indexBuffer: mesh.indexBuffer,
+                            indexBufferOffset: 0
+                        )
+                    }
+
+                    maskEnc.endEncoding()
                 }
             }
         }
@@ -1698,6 +1852,34 @@ final class Renderer {
                          debugLineBatches: pass.debugLineBatches)
         }
 
+        // Screen-space outline overlay (optional): drawn after 3D, before UI.
+        if !useOverlaySolidsPass, let outline, let maskTex = outlineMaskTexture {
+            let W = rtW
+            let H = rtH
+            if W > 1, H > 1 {
+                enc.setViewport(MTLViewport(originX: 0,
+                                            originY: 0,
+                                            width: Double(W),
+                                            height: Double(H),
+                                            znear: 0,
+                                            zfar: 1))
+                enc.setRenderPipelineState(pipelineOutline)
+                enc.setDepthStencilState(depthStateOverlayLines)
+                enc.setCullMode(.none)
+                enc.setFragmentTexture(maskTex, index: 0)
+                enc.setFragmentSamplerState(samplerOutline, index: 0)
+                var u = OutlineUniforms(
+                    invTexSize: SIMD2<Float>(1.0 / Float(W), 1.0 / Float(H)),
+                    thicknessPx: UInt32(max(1, outline.thicknessPx)),
+                    color: outline.color,
+                    _pad: 0
+                )
+                enc.setFragmentBytes(&u, length: MemoryLayout<OutlineUniforms>.stride, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.setCullMode(.back)
+            }
+        }
+
         // 4) UI overlay (optional): drawn once in full-window pixel space.
         //
         // If we're going to run an overlay solids pass (for 3D skeleton rods), we draw UI there so it
@@ -2046,6 +2228,34 @@ final class Renderer {
                     drawOverlayGizmoRectPass(rectPxTopLeft: pass.rectPxTopLeft,
                                              camera: pass.camera,
                                              items: pass.items)
+                }
+
+                // Screen-space outline overlay (optional): draw after overlay solids/gizmo, before UI.
+                if let outline, let maskTex = outlineMaskTexture {
+                    let W = rtW
+                    let H = rtH
+                    if W > 1, H > 1 {
+                        enc2.setViewport(MTLViewport(originX: 0,
+                                                     originY: 0,
+                                                     width: Double(W),
+                                                     height: Double(H),
+                                                     znear: 0,
+                                                     zfar: 1))
+                        enc2.setRenderPipelineState(pipelineOutline1x)
+                        enc2.setDepthStencilState(depthStateOverlayLines)
+                        enc2.setCullMode(.none)
+                        enc2.setFragmentTexture(maskTex, index: 0)
+                        enc2.setFragmentSamplerState(samplerOutline, index: 0)
+                        var u = OutlineUniforms(
+                            invTexSize: SIMD2<Float>(1.0 / Float(W), 1.0 / Float(H)),
+                            thicknessPx: UInt32(max(1, outline.thicknessPx)),
+                            color: outline.color,
+                            _pad: 0
+                        )
+                        enc2.setFragmentBytes(&u, length: MemoryLayout<OutlineUniforms>.stride, index: 0)
+                        enc2.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                        enc2.setCullMode(.back)
+                    }
                 }
 
                 // UI overlay (optional): drawn once in full-window pixel space.

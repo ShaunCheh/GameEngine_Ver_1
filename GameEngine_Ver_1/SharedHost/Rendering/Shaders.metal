@@ -227,3 +227,66 @@ fragment float4 fragment_ui(VertexOutUI in [[stage_in]],
     return float4(in.color.rgb, in.color.a * a);
 }
 
+// MARK: - Screen-space outline (mask + fullscreen edge detect)
+
+fragment float4 fragment_mask(VertexOut in [[stage_in]])
+{
+    // Purpose: mask pass for selection outline. Any drawn fragment writes 1.0.
+    return float4(1.0, 1.0, 1.0, 1.0);
+}
+
+struct VertexOutFS {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex VertexOutFS vertex_fullscreen(uint vid [[vertex_id]])
+{
+    // Fullscreen triangle (no vertex buffer):
+    // 0: (-1,-1) uv(0,0)
+    // 1: ( 3,-1) uv(2,0)
+    // 2: (-1, 3) uv(0,2)
+    float2 pos;
+    float2 uv;
+    if (vid == 0) { pos = float2(-1.0, -1.0); uv = float2(0.0, 0.0); }
+    else if (vid == 1) { pos = float2( 3.0, -1.0); uv = float2(2.0, 0.0); }
+    else { pos = float2(-1.0,  3.0); uv = float2(0.0, 2.0); }
+
+    VertexOutFS out;
+    out.position = float4(pos, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+struct OutlineUniforms {
+    float2 invTexSize;   // (1/width, 1/height)
+    uint thicknessPx;    // >= 1
+    float3 color;        // rgb
+    uint _pad;
+};
+
+fragment float4 fragment_outline(VertexOutFS in [[stage_in]],
+                                 texture2d<float> maskTex [[texture(0)]],
+                                 sampler s [[sampler(0)]],
+                                 constant OutlineUniforms& u [[buffer(0)]])
+{
+    const float m = maskTex.sample(s, in.uv).r;
+    // Only draw outline OUTSIDE the mask, not filled.
+    if (m > 0.5) { return float4(0.0); }
+
+    const int t = (int)max((uint)1, u.thicknessPx);
+    const float2 step = u.invTexSize;
+
+    float neighbor = 0.0;
+    for (int dy = -t; dy <= t; ++dy) {
+        for (int dx = -t; dx <= t; ++dx) {
+            const float2 uv2 = in.uv + float2((float)dx, (float)dy) * step;
+            neighbor = max(neighbor, maskTex.sample(s, uv2).r);
+        }
+    }
+    if (neighbor > 0.5) {
+        return float4(u.color, 1.0);
+    }
+    return float4(0.0);
+}
+

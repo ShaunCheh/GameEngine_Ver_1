@@ -21,6 +21,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewMeshName: String? = nil
     private var fbxPreviewMeshCenter: SIMD3<Float> = .zero
     private var fbxPreviewMeshScale: Float = 1.0
+    private var fbxPreviewSelectedMeshIndex: Int? = nil
     private struct FbxPreviewMeshEntry {
         var name: String
         var boundsMin: SIMD3<Float>
@@ -143,6 +144,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             case .fbxPreviewScaleCommit:
                 fbxPreviewMeshScale = ctx.tools.getFbxPreviewScale()
 
+            case .fbxPreviewSelectMesh(let idx):
+                let clamped: Int? = {
+                    if idx < 0 { return nil }
+                    if idx >= fbxPreviewMeshes.count { return nil }
+                    return idx
+                }()
+                fbxPreviewSelectedMeshIndex = clamped
+                ctx.tools.setFbxPreviewSelectedMeshIndex(clamped)
+
             case .gizmoSliderBegan, .gizmoSliderChanged, .gizmoSliderEnded:
                 break
             }
@@ -188,6 +198,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     }
 
                 case .fbxImportRunA2_2A, .fbxImportClearLog, .fbxPreviewScaleCommit:
+                    break
+
+                case .fbxPreviewSelectMesh:
                     break
                 }
             }
@@ -620,6 +633,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         )
 
         // Optional imported FBX mesh preview (rigid, no skeleton overlay).
+        var outline: RenderOutlineRequest? = nil
         let previewItems: [RenderItem] = {
             guard !fbxPreviewMeshes.isEmpty else { return [] }
 
@@ -631,6 +645,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 // Keep the UI scale slider as an additional uniform scale (default 1.0).
                 let s = simd_float4x4.scaleUniform(fbxPreviewMeshScale)
                 let m = e.modelGlobal * s
+                if let sel = fbxPreviewSelectedMeshIndex, sel == i {
+                    outline = RenderOutlineRequest(
+                        mesh: .fbxTemp(name: e.name),
+                        modelMatrix: m,
+                        color: SIMD3<Float>(1, 0, 0),
+                        thicknessPx: 2
+                    )
+                }
 
                 items.append(
                     RenderItem(
@@ -668,6 +690,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             camera: cam,
             lighting: lighting,
             items: [item] + previewItems,
+            outline: outline,
             debugLineBatches: fbxPreviewSkeletonLines.isEmpty
                 ? []
                 : [RenderLineBatch(vertices: fbxPreviewSkeletonLines, depthMode: .overlay)],
@@ -679,6 +702,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private func runFbxImportA2_2A(tools: MotionEditorToolState, assets: AssetManager) {
         let debugName = "A2/2A.fbx"
         let t0 = CFAbsoluteTimeGetCurrent()
+
+        // Reset selection/UI list immediately so the panel reflects the new run.
+        tools.setFbxPreviewMeshList([])
+        tools.setFbxPreviewSelectedMeshIndex(nil)
+        fbxPreviewSelectedMeshIndex = nil
 
         tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
         tools.appendFbxImportLogLine("[FBXImport] features: zlibArrays=enabled")
@@ -725,6 +753,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 // Register each mesh as its own temp resource name.
                 var maxTris = 0
                 var maxTrisIndex: Int? = nil
+                var bestListIndex: Int? = nil
+                var bestListTris: Int = -1
 
                 // Track overall world bounds for camera targeting (using Model transforms).
                 var worldMin = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude)
@@ -779,6 +809,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                                 modelGlobal: modelGlobal
                             )
                         )
+
+                        let listIndex = fbxPreviewMeshes.count - 1
+                        if sum.triangleCount > bestListTris {
+                            bestListTris = sum.triangleCount
+                            bestListIndex = listIndex
+                        }
                     }
 
                     // Log a compact per-mesh line (cap to avoid spamming).
@@ -815,18 +851,34 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     fbxPreviewMeshCenter = centerWorld
                 }
 
-                // Keep a "selected" mesh for legacy fields/diagnostics: choose largest triangle mesh.
-                if let idx = maxTrisIndex {
-                    if idx < fbxPreviewMeshes.count {
-                        fbxPreviewMeshName = fbxPreviewMeshes[idx].name
-                        tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(idx) resource=.fbxTemp(name: \"\(fbxPreviewMeshes[idx].name)\")")
-                    } else if !fbxPreviewMeshes.isEmpty {
-                        // Fallback if some meshes were skipped: pick first visible entry.
-                        fbxPreviewMeshName = fbxPreviewMeshes[0].name
-                        tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=fallback0 resource=.fbxTemp(name: \"\(fbxPreviewMeshes[0].name)\")")
-                    } else {
-                        tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=none (no visible meshes)")
-                    }
+                // Publish mesh list to panel UI.
+                let listItems: [MotionEditorToolState.FbxPreviewMeshListItem] = fbxPreviewMeshes.enumerated().map { (i, e) in
+                    let dn = e.modelName ?? "geoId=\(e.geometryId)"
+                    return MotionEditorToolState.FbxPreviewMeshListItem(
+                        index: i,
+                        resourceName: e.name,
+                        displayName: dn,
+                        triangleCount: e.triangleCount
+                    )
+                }
+                tools.setFbxPreviewMeshList(listItems)
+
+                // Select mesh: keep prior selection if valid, else pick the largest visible mesh.
+                let preferred = tools.getFbxPreviewSelectedMeshIndex()
+                let selected: Int? = {
+                    if let p = preferred, p >= 0, p < fbxPreviewMeshes.count { return p }
+                    if let b = bestListIndex, b >= 0, b < fbxPreviewMeshes.count { return b }
+                    if !fbxPreviewMeshes.isEmpty { return 0 }
+                    return nil
+                }()
+                fbxPreviewSelectedMeshIndex = selected
+                tools.setFbxPreviewSelectedMeshIndex(selected)
+                if let s = selected, s >= 0, s < fbxPreviewMeshes.count {
+                    fbxPreviewMeshName = fbxPreviewMeshes[s].name
+                    tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(s) resource=.fbxTemp(name: \"\(fbxPreviewMeshes[s].name)\")")
+                } else {
+                    fbxPreviewMeshName = nil
+                    tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=none (no visible meshes)")
                 }
 
                 // Sync initial scale from ToolState once preview meshes become available.

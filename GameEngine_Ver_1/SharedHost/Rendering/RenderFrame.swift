@@ -5,6 +5,7 @@
 /// - Keep `Renderer` API unchanged for now; scenes can optionally build this and still pass
 ///   `.camera/.lighting/.items` into `Renderer.drawFrame(...)`.
 import CoreGraphics
+import simd
 
 /// A 3D render pass into a sub-rect of the window (pixel space, top-left origin).
 ///
@@ -37,6 +38,8 @@ struct RenderFrame {
     var camera: RenderCamera
     var lighting: RenderLightingRig
     var items: [RenderItem]
+    /// Optional screen-space outline overlay request (drawn after 3D items, before UI).
+    var outline: RenderOutlineRequest?
     /// Optional debug-draw line batches (WORLD space).
     var debugLineBatches: [RenderLineBatch]
     /// Optional extra 3D passes (sub-rects with their own cameras), drawn after the main viewports.
@@ -48,6 +51,7 @@ struct RenderFrame {
         camera: RenderCamera,
         lighting: RenderLightingRig,
         items: [RenderItem],
+        outline: RenderOutlineRequest? = nil,
         debugLineBatches: [RenderLineBatch] = [],
         extraPasses: [RenderPass] = [],
         ui: RenderUIFrame? = nil
@@ -55,9 +59,22 @@ struct RenderFrame {
         self.camera = camera
         self.lighting = lighting
         self.items = items
+        self.outline = outline
         self.debugLineBatches = debugLineBatches
         self.extraPasses = extraPasses
         self.ui = ui
     }
+}
+
+/// A request to draw a screen-space outline around a single mesh.
+///
+/// Notes:
+/// - The outline is an overlay effect (not geometric wireframe).
+/// - Thickness is specified in SCREEN pixels.
+struct RenderOutlineRequest: Equatable {
+    var mesh: RenderMeshResource
+    var modelMatrix: simd_float4x4
+    var color: SIMD3<Float>
+    var thicknessPx: Int
 }
 

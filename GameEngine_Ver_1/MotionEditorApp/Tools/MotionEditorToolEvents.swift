@@ -28,5 +28,8 @@ enum MotionEditorToolEvent: Equatable {
     case fbxImportClearLog
     /// Commit the current FBX preview scale from `MotionEditorToolState` to Runtime cache.
     case fbxPreviewScaleCommit
+
+    /// Select a mesh entry in the FBX preview list by index.
+    case fbxPreviewSelectMesh(index: Int)
 }
 

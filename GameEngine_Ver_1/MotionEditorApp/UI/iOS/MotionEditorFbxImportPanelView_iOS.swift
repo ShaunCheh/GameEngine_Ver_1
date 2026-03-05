@@ -1,7 +1,7 @@
 #if os(iOS) || os(visionOS)
 import UIKit
 
-final class MotionEditorFbxImportPanelView_iOS: UIView {
+final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, UITableViewDelegate {
     private let tools: MotionEditorToolState
 
     var onRequestClose: (() -> Void)?
@@ -10,6 +10,9 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
     private let statusLabel = UILabel()
     private let scaleLabel = UILabel()
     private let scaleSlider = UISlider()
+    private let meshTable = UITableView(frame: .zero, style: .plain)
+    private var meshList: [MotionEditorToolState.FbxPreviewMeshListItem] = []
+    private var selectedMeshIndex: Int? = nil
     private var lastScaleCommitTs: CFAbsoluteTime = 0
 
     init(tools: MotionEditorToolState) {
@@ -27,8 +30,24 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
                 self?.setScaleUI(scale: scale, setSlider: true)
             }
         }
+        tools.onFbxPreviewMeshListChanged = { [weak self] list in
+            DispatchQueue.main.async {
+                self?.meshList = list
+                self?.meshTable.reloadData()
+            }
+        }
+        tools.onFbxPreviewSelectedMeshIndexChanged = { [weak self] idx in
+            DispatchQueue.main.async {
+                self?.selectedMeshIndex = idx
+                self?.syncMeshSelectionUI()
+            }
+        }
         setLogText(tools.getFbxImportLogText())
         setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
+        meshList = tools.getFbxPreviewMeshList()
+        selectedMeshIndex = tools.getFbxPreviewSelectedMeshIndex()
+        meshTable.reloadData()
+        syncMeshSelectionUI()
     }
 
     required init?(coder: NSCoder) {
@@ -41,6 +60,12 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
         }
         if tools.onFbxPreviewScaleChanged != nil {
             tools.onFbxPreviewScaleChanged = nil
+        }
+        if tools.onFbxPreviewMeshListChanged != nil {
+            tools.onFbxPreviewMeshListChanged = nil
+        }
+        if tools.onFbxPreviewSelectedMeshIndexChanged != nil {
+            tools.onFbxPreviewSelectedMeshIndexChanged = nil
         }
     }
 
@@ -93,6 +118,15 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
         scaleRow.distribution = .fill
         scaleLabel.setContentHuggingPriority(.required, for: .horizontal)
 
+        meshTable.translatesAutoresizingMaskIntoConstraints = false
+        meshTable.dataSource = self
+        meshTable.delegate = self
+        meshTable.backgroundColor = .clear
+        meshTable.separatorStyle = .singleLine
+        meshTable.separatorInset = UIEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        meshTable.rowHeight = 22
+        meshTable.register(UITableViewCell.self, forCellReuseIdentifier: "MeshCell")
+
         textView.isEditable = false
         textView.isSelectable = true
         textView.isScrollEnabled = true
@@ -102,7 +136,7 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
         textView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         textView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
 
-        let stack = UIStackView(arrangedSubviews: [title, row, scaleRow, statusLabel, textView])
+        let stack = UIStackView(arrangedSubviews: [title, row, scaleRow, statusLabel, meshTable, textView])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -113,6 +147,7 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
             stack.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -12),
             stack.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 12),
             stack.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -12),
+            meshTable.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
             textView.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
         ])
     }
@@ -157,6 +192,46 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
 
     @objc private func onCloseTapped() {
         onRequestClose?()
+    }
+
+    // MARK: - Mesh list (UITableView)
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        meshList.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "MeshCell", for: indexPath)
+        let it = meshList[indexPath.row]
+        var cfg = cell.defaultContentConfiguration()
+        cfg.text = "\(it.index): \(it.displayName)  tris=\(it.triangleCount)"
+        cfg.textProperties.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        cfg.textProperties.color = .label
+        cell.contentConfiguration = cfg
+        cell.backgroundColor = .clear
+        cell.selectionStyle = .default
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        let idx = indexPath.row
+        if selectedMeshIndex == idx { return }
+        tools.setFbxPreviewSelectedMeshIndex(idx)
+        tools.enqueue(.fbxPreviewSelectMesh(index: idx))
+        statusLabel.text = "Selected mesh #\(idx)"
+    }
+
+    private func syncMeshSelectionUI() {
+        guard let idx = selectedMeshIndex, idx >= 0, idx < meshList.count else {
+            if let sel = meshTable.indexPathForSelectedRow {
+                meshTable.deselectRow(at: sel, animated: false)
+            }
+            return
+        }
+        let ip = IndexPath(row: idx, section: 0)
+        if meshTable.indexPathForSelectedRow != ip {
+            meshTable.selectRow(at: ip, animated: false, scrollPosition: .none)
+        }
     }
 
     // MARK: - Scale UI
