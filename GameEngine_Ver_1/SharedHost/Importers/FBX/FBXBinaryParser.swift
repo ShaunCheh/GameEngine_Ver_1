@@ -1,4 +1,6 @@
 import Foundation
+import Compression
+import zlib
 
 enum FBXBinaryParser {
     enum FBXError: Error, CustomStringConvertible {
@@ -6,7 +8,7 @@ enum FBXBinaryParser {
         case badMagic(debugName: String)
         case unsupportedVersion(version: Int, debugName: String)
         case corrupt(message: String, debugName: String, nodePath: String?)
-        case compressedArrayNotSupported(debugName: String, nodePath: String, type: Character, encoding: Int, compressedBytes: Int, elementCount: Int)
+        case compressedArrayDecodeFailed(debugName: String, nodePath: String, type: Character, compressedBytes: Int, elementCount: Int, expectedBytes: Int, decodedBytes: Int)
 
         var description: String {
             switch self {
@@ -21,8 +23,8 @@ enum FBXBinaryParser {
                     return "FBX corrupt: \(msg) file=\(n) nodePath=\(path)"
                 }
                 return "FBX corrupt: \(msg) file=\(n)"
-            case .compressedArrayNotSupported(let n, let path, let type, let encoding, let bytes, let count):
-                return "FBX compressed array unsupported: type=\(type) encoding=\(encoding) bytes=\(bytes) count=\(count) file=\(n) nodePath=\(path)"
+            case .compressedArrayDecodeFailed(let n, let path, let type, let compressedBytes, let count, let expectedBytes, let decodedBytes):
+                return "FBX compressed array decode failed: type=\(type) bytes=\(compressedBytes) count=\(count) expectedBytes=\(expectedBytes) decodedBytes=\(decodedBytes) file=\(n) nodePath=\(path)"
             }
         }
     }
@@ -193,17 +195,158 @@ enum FBXBinaryParser {
         let h = try readArrayHeader(&r)
         let payload = try r.readData(count: h.byteLen)
 
-        if h.encoding != 0 {
-            throw FBXError.compressedArrayNotSupported(
-                debugName: debugName,
-                nodePath: nodePath,
-                type: type,
-                encoding: h.encoding,
-                compressedBytes: h.byteLen,
-                elementCount: h.count
-            )
+        switch h.encoding {
+        case 0:
+            return (h.count, payload)
+
+        case 1:
+            let expectedBytes: Int = {
+                switch type {
+                case "f", "i":
+                    return max(0, h.count) * 4
+                case "d", "l":
+                    return max(0, h.count) * 8
+                case "b":
+                    return max(0, h.count) * 1
+                default:
+                    return -1
+                }
+            }()
+            if expectedBytes < 0 {
+                throw FBXError.corrupt(message: "compressed array unsupported elemType=\(type)", debugName: debugName, nodePath: nodePath)
+            }
+
+            let decoded = try decodeZlib(payload,
+                                         expectedBytes: expectedBytes,
+                                         debugName: debugName,
+                                         nodePath: nodePath,
+                                         type: type,
+                                         elementCount: h.count)
+            return (h.count, decoded)
+
+        default:
+            throw FBXError.corrupt(message: "unknown array encoding=\(h.encoding) type=\(type) count=\(h.count) bytes=\(h.byteLen)", debugName: debugName, nodePath: nodePath)
         }
-        return (h.count, payload)
+    }
+
+    private static func decodeZlib(
+        _ compressed: Data,
+        expectedBytes: Int,
+        debugName: String,
+        nodePath: String,
+        type: Character,
+        elementCount: Int
+    ) throws -> Data {
+        if expectedBytes <= 0 {
+            throw FBXError.corrupt(message: "decodeZlib expectedBytes=\(expectedBytes)", debugName: debugName, nodePath: nodePath)
+        }
+
+        func decodeBufferCompression(_ src: Data) -> (decodedBytes: Int, out: Data) {
+            var out = Data(count: expectedBytes)
+            let decoded: Int = out.withUnsafeMutableBytes { dstRaw in
+                src.withUnsafeBytes { srcRaw in
+                    guard let dst = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                          let s = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else { return 0 }
+
+                    return compression_decode_buffer(
+                        dst,
+                        expectedBytes,
+                        s,
+                        src.count,
+                        nil,
+                        COMPRESSION_ZLIB
+                    )
+                }
+            }
+            return (decoded, out)
+        }
+
+        // Attempt A: decode via Compression framework (fast path).
+        let a = decodeBufferCompression(compressed)
+        if a.decodedBytes == expectedBytes { return a.out }
+
+        // Attempt B: robust fallback using zlib inflate with different windowBits.
+        //
+        // FBX binary arrays are documented as "zlib compressed" but in the wild the payload sometimes behaves like:
+        // - zlib stream (RFC1950)              -> windowBits = 15
+        // - raw DEFLATE stream (RFC1951)       -> windowBits = -15
+        // - gzip stream (RFC1952)              -> windowBits = 15+32
+        //
+        // Using libz here is more tolerant than `compression_decode_buffer` in practice.
+        let b = decodeBufferZlibInflate(compressed, expectedBytes: expectedBytes, windowBits: 15)
+        if b.decodedBytes == expectedBytes { return b.out }
+
+        let c = decodeBufferZlibInflate(compressed, expectedBytes: expectedBytes, windowBits: -15)
+        if c.decodedBytes == expectedBytes { return c.out }
+
+        let d = decodeBufferZlibInflate(compressed, expectedBytes: expectedBytes, windowBits: 15 + 32)
+        if d.decodedBytes == expectedBytes { return d.out }
+
+        // As a last attempt, if this looks like a zlib stream, try stripping zlib header+adler and inflate as raw.
+        if looksLikeZlibHeader(compressed), compressed.count > 6 {
+            let raw = compressed.subdata(in: 2..<(compressed.count - 4))
+            let e = decodeBufferZlibInflate(raw, expectedBytes: expectedBytes, windowBits: -15)
+            if e.decodedBytes == expectedBytes { return e.out }
+        }
+
+        // Report the "best" decoded bytes among attempts for diagnostics.
+        let best = max(a.decodedBytes, b.decodedBytes, c.decodedBytes, d.decodedBytes)
+        throw FBXError.compressedArrayDecodeFailed(
+            debugName: debugName,
+            nodePath: nodePath,
+            type: type,
+            compressedBytes: compressed.count,
+            elementCount: elementCount,
+            expectedBytes: expectedBytes,
+            decodedBytes: best
+        )
+    }
+
+    private static func decodeBufferZlibInflate(_ src: Data, expectedBytes: Int, windowBits: Int32) -> (decodedBytes: Int, out: Data) {
+        if expectedBytes <= 0 { return (0, Data()) }
+        var out = Data(count: expectedBytes)
+
+        var stream = z_stream()
+        stream.zalloc = nil
+        stream.zfree = nil
+        stream.opaque = nil
+
+        let initRc = inflateInit2_(&stream, windowBits, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        if initRc != Z_OK {
+            return (0, out)
+        }
+        defer { inflateEnd(&stream) }
+
+        let decodedBytes: Int = out.withUnsafeMutableBytes { dstRaw in
+            src.withUnsafeBytes { srcRaw in
+                guard let dstBase = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                else { return 0 }
+
+                stream.next_in = UnsafeMutablePointer<UInt8>(mutating: srcBase)
+                stream.avail_in = uInt(src.count)
+                stream.next_out = dstBase
+                stream.avail_out = uInt(expectedBytes)
+
+                while true {
+                    let rc = inflate(&stream, Z_FINISH)
+                    if rc == Z_STREAM_END {
+                        break
+                    }
+                    if rc == Z_OK {
+                        // Need more output space, but we intentionally cap at expectedBytes.
+                        break
+                    }
+                    // Error.
+                    return 0
+                }
+
+                return expectedBytes - Int(stream.avail_out)
+            }
+        }
+
+        return (decodedBytes, out)
     }
 
     private static func readArrayInt32(_ r: inout Reader, debugName: String, nodePath: String) throws -> [Int32] {
@@ -382,6 +525,15 @@ private func u64LE(_ data: Data, _ offset: Int) -> UInt64 {
     let b6 = UInt64(data[offset + 6]) << 48
     let b7 = UInt64(data[offset + 7]) << 56
     return b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7
+}
+
+private func looksLikeZlibHeader(_ data: Data) -> Bool {
+    if data.count < 2 { return false }
+    let cmf = Int(data[0])
+    let flg = Int(data[1])
+    // Common zlib CMF for deflate is 0x78. Still validate checksum rule.
+    let header = (cmf << 8) | flg
+    return (header % 31) == 0
 }
 
 private enum ASCII {

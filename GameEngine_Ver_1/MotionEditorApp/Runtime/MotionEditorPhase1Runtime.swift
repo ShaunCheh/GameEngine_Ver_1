@@ -610,6 +610,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let t0 = CFAbsoluteTimeGetCurrent()
 
         tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
+        tools.appendFbxImportLogLine("[FBXImport] features: zlibArrays=enabled")
 
         let candidates: [String?] = [
             nil,
