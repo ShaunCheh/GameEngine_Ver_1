@@ -35,6 +35,29 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewMeshes: [FbxPreviewMeshEntry] = []
     private var fbxPreviewSkeletonLines: [RenderLineVertex] = []
 
+    // Async FBX import: parse/extract off the render thread, then apply results in Runtime tick.
+    private let fbxImportLock = NSLock()
+    private var fbxImportSerial: Int = 0
+    private var fbxImportPendingA2: FbxImportA2Result? = nil
+
+    private struct FbxImportA2Result {
+        var serial: Int
+        var debugName: String
+        var urlPath: String
+        var bytes: Int
+        var extractedAll: [(mesh: FBXMeshExtractor.MeshData, summary: FBXMeshExtractor.MeshSummary)]
+        var placement: FBXModelPlacementExtractor.Placement?
+        var skeletonLines: [RenderLineVertex]
+        var skeletonJointCount: Int
+        var skeletonRootCount: Int
+        var dumpLines: [String]
+        var dtReadMs: Int
+        var dtParseMs: Int
+        var dtExtractMs: Int
+        var dtPlacementMs: Int
+        var dtSkeletonMs: Int
+    }
+
     private func isFinite3(_ v: SIMD3<Float>) -> Bool {
         v.x.isFinite && v.y.isFinite && v.z.isFinite
     }
@@ -136,7 +159,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         for e in toolEvents {
             switch e {
             case .fbxImportRunA2_2A:
-                runFbxImportA2_2A(tools: ctx.tools, assets: ctx.assets)
+                startFbxImportA2_2AAsync(tools: ctx.tools)
+
+            case .fbxImportApplyA2_2A(let serial):
+                applyFbxImportA2_2AIfReady(serial: serial, tools: ctx.tools, assets: ctx.assets)
 
             case .fbxImportClearLog:
                 ctx.tools.clearFbxImportLog()
@@ -201,6 +227,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     break
 
                 case .fbxPreviewSelectMesh:
+                    break
+
+                case .fbxImportApplyA2_2A:
                     break
                 }
             }
@@ -699,9 +728,13 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         )
     }
 
-    private func runFbxImportA2_2A(tools: MotionEditorToolState, assets: AssetManager) {
+    private func startFbxImportA2_2AAsync(tools: MotionEditorToolState) {
         let debugName = "A2/2A.fbx"
-        let t0 = CFAbsoluteTimeGetCurrent()
+        let serial: Int = {
+            fbxImportLock.lock(); defer { fbxImportLock.unlock() }
+            fbxImportSerial += 1
+            return fbxImportSerial
+        }()
 
         // Reset selection/UI list immediately so the panel reflects the new run.
         tools.setFbxPreviewMeshList([])
@@ -710,6 +743,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
         tools.appendFbxImportLogLine("[FBXImport] features: zlibArrays=enabled")
+        tools.appendFbxImportLogLine("[FBXImport] mode=async serial=\(serial)")
 
         let candidates: [String?] = [
             nil,
@@ -735,221 +769,289 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         tools.appendFbxImportLogLine("[FBXImport] url=\(url.path)")
 
-        do {
-            let data = try Data(contentsOf: url)
-            tools.appendFbxImportLogLine("[FBXImport] bytes=\(data.count)")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let t0 = CFAbsoluteTimeGetCurrent()
 
-            let doc = try FBXBinaryParser.parse(data, debugName: debugName)
-            // Phase 1: extract static triangle meshes (rigid) from all Geometry nodes.
             do {
+                let tRead0 = CFAbsoluteTimeGetCurrent()
+                let data = try Data(contentsOf: url)
+                let dtReadMs = Int(((CFAbsoluteTimeGetCurrent() - tRead0) * 1000.0).rounded())
+                tools.appendFbxImportLogLine("[FBXImport] bytes=\(data.count) dtReadMs=\(dtReadMs)")
+
+                let tParse0 = CFAbsoluteTimeGetCurrent()
+                let doc = try FBXBinaryParser.parse(data, debugName: debugName)
+                let dtParseMs = Int(((CFAbsoluteTimeGetCurrent() - tParse0) * 1000.0).rounded())
+                tools.appendFbxImportLogLine("[FBXImport] parsedDom dtParseMs=\(dtParseMs)")
+
+                let tExt0 = CFAbsoluteTimeGetCurrent()
                 let extractedAll = try FBXMeshExtractor.extractAllMeshes(doc: doc)
+                let dtExtractMs = Int(((CFAbsoluteTimeGetCurrent() - tExt0) * 1000.0).rounded())
+                tools.appendFbxImportLogLine("[FBXMesh] extractedMeshes=\(extractedAll.count) dtExtractMs=\(dtExtractMs)")
+
+                let tPl0 = CFAbsoluteTimeGetCurrent()
                 let placement = try? FBXModelPlacementExtractor.extractPlacement(doc: doc)
-                tools.appendFbxImportLogLine("[FBXMesh] extractedMeshes=\(extractedAll.count)")
+                let dtPlacementMs = Int(((CFAbsoluteTimeGetCurrent() - tPl0) * 1000.0).rounded())
+                tools.appendFbxImportLogLine("[FBXMesh] extractedPlacement=\(placement != nil) dtPlacementMs=\(dtPlacementMs)")
 
-                // Clear previous preview list; keep the last single-mesh fields for compatibility.
-                fbxPreviewMeshes.removeAll(keepingCapacity: true)
-                fbxPreviewMeshName = nil
-
-                // Register each mesh as its own temp resource name.
-                var maxTris = 0
-                var maxTrisIndex: Int? = nil
-                var bestListIndex: Int? = nil
-                var bestListTris: Int = -1
-
-                // Track overall world bounds for camera targeting (using Model transforms).
-                var worldMin = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude)
-                var worldMax = SIMD3<Float>(repeating: -Float.greatestFiniteMagnitude)
-
-                for (i, one) in extractedAll.enumerated() {
-                    let sum = one.summary
-                    let tempName = "A2/2A#\(i)"
-                    let localCenter = (sum.boundsMin + sum.boundsMax) * 0.5
-                    let boundsFinite = isFinite3(sum.boundsMin) && isFinite3(sum.boundsMax) && isFinite3(localCenter)
-                    if !boundsFinite {
-                        let diag = makeMeshDiag(mesh: one.mesh)
-                        tools.appendFbxImportLogLine(
-                            "[FBXMesh] #\(i) SKIP nonFiniteBounds"
-                            + " min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter)"
-                            + " nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)"
-                            + " nonFiniteCP=\(sum.nonFiniteControlPointCount)"
-                            + " dropTriNFPos=\(sum.droppedTrianglesNonFinitePos)"
-                            + " sampleCP=\(sum.nonFiniteControlPointSample)"
-                            + " overflowCP=\(sum.overflowControlPointCount)"
-                            + " dropTriOverflow=\(sum.droppedTrianglesOverflowPos)"
-                            + " sampleOverflowCP=\(sum.overflowControlPointSample)"
-                        )
-                    } else {
-                        assets.setFbxTempMesh(name: tempName, mesh: one.mesh)
-                        let geoId = sum.geometryId
-                        let modelId = placement?.modelIdByGeometryId[geoId]
-                        let modelName = modelId.flatMap { placement?.modelNameById[$0] }
-                        let modelGlobal = modelId.flatMap { placement?.modelGlobalById[$0] } ?? matrix_identity_float4x4
-
-                        // Expand overall world bounds using transformed local AABB corners.
-                        let bmin = sum.boundsMin
-                        let bmax = sum.boundsMax
-                        let corners: [SIMD3<Float>] = [
-                            SIMD3<Float>(bmin.x, bmin.y, bmin.z),
-                            SIMD3<Float>(bmax.x, bmin.y, bmin.z),
-                            SIMD3<Float>(bmin.x, bmax.y, bmin.z),
-                            SIMD3<Float>(bmax.x, bmax.y, bmin.z),
-                            SIMD3<Float>(bmin.x, bmin.y, bmax.z),
-                            SIMD3<Float>(bmax.x, bmin.y, bmax.z),
-                            SIMD3<Float>(bmin.x, bmax.y, bmax.z),
-                            SIMD3<Float>(bmax.x, bmax.y, bmax.z),
-                        ]
-                        for c in corners {
-                            let p4 = modelGlobal * SIMD4<Float>(c.x, c.y, c.z, 1)
-                            let p = SIMD3<Float>(p4.x, p4.y, p4.z)
-                            if isFinite3(p) {
-                                worldMin = simd_min(worldMin, p)
-                                worldMax = simd_max(worldMax, p)
-                            }
-                        }
-
-                        fbxPreviewMeshes.append(
-                            FbxPreviewMeshEntry(
-                                name: tempName,
-                                boundsMin: sum.boundsMin,
-                                boundsMax: sum.boundsMax,
-                                triangleCount: sum.triangleCount,
-                                geometryId: geoId,
-                                modelId: modelId,
-                                modelName: modelName,
-                                modelGlobal: modelGlobal
-                            )
-                        )
-
-                        let listIndex = fbxPreviewMeshes.count - 1
-                        if sum.triangleCount > bestListTris {
-                            bestListTris = sum.triangleCount
-                            bestListIndex = listIndex
+                let tSk0 = CFAbsoluteTimeGetCurrent()
+                var skLines: [RenderLineVertex] = []
+                var skJoints = 0
+                var skRoots = 0
+                do {
+                    let skel = try FBXSkeletonExtractor.extractSkeleton(doc: doc)
+                    skJoints = skel.joints.count
+                    skRoots = skel.jointParents.filter { $0 < 0 }.count
+                    let col = SIMD3<Float>(0.15, 0.95, 0.35)
+                    skLines.reserveCapacity(skJoints * 2)
+                    if skJoints > 0 {
+                        for i in 0..<skJoints {
+                            let p = skel.jointParents[i]
+                            if p < 0 { continue }
+                            let aM = skel.jointGlobalRest[p]
+                            let bM = skel.jointGlobalRest[i]
+                            let a = SIMD3<Float>(aM.columns.3.x, aM.columns.3.y, aM.columns.3.z)
+                            let b = SIMD3<Float>(bM.columns.3.x, bM.columns.3.y, bM.columns.3.z)
+                            skLines.append(RenderLineVertex(positionWorld: a, color: col))
+                            skLines.append(RenderLineVertex(positionWorld: b, color: col))
                         }
                     }
-
-                    // Log a compact per-mesh line (cap to avoid spamming).
-                    if i < 24 {
-                        let modelInfo: String = {
-                            let mid = placement?.modelIdByGeometryId[sum.geometryId]
-                            let mname = mid.flatMap { placement?.modelNameById[$0] }
-                            if let mid, let mname { return " model=\(mname)(\(mid))" }
-                            if let mid { return " modelId=\(mid)" }
-                            return ""
-                        }()
-                        let nfInfo: String = {
-                            if sum.nonFiniteControlPointCount <= 0 && sum.droppedTrianglesNonFinitePos <= 0 { return "" }
-                            return " nonFiniteCP=\(sum.nonFiniteControlPointCount) dropTriNFPos=\(sum.droppedTrianglesNonFinitePos) sampleCP=\(sum.nonFiniteControlPointSample)"
-                        }()
-                        let ovInfo: String = {
-                            if sum.overflowControlPointCount <= 0 && sum.droppedTrianglesOverflowPos <= 0 { return "" }
-                            return " overflowCP=\(sum.overflowControlPointCount) dropTriOverflow=\(sum.droppedTrianglesOverflowPos) sampleOverflowCP=\(sum.overflowControlPointSample)"
-                        }()
-                        tools.appendFbxImportLogLine("[FBXMesh] #\(i) id=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) normals=\(sum.hasNormals) uvs=\(sum.hasUVs)\(modelInfo)\(nfInfo)\(ovInfo)")
-                    } else if i == 24 {
-                        tools.appendFbxImportLogLine("[FBXMesh] ... (truncated)")
-                    }
-
-                    if sum.triangleCount > maxTris {
-                        maxTris = sum.triangleCount
-                        maxTrisIndex = i
-                    }
+                } catch {
+                    tools.appendFbxImportLogLine("[FBXSkeleton] extract FAILED error=\(error)")
+                    skLines = []
                 }
+                let dtSkeletonMs = Int(((CFAbsoluteTimeGetCurrent() - tSk0) * 1000.0).rounded())
+                tools.appendFbxImportLogLine("[FBXSkeleton] joints=\(skJoints) roots=\(skRoots) dtSkeletonMs=\(dtSkeletonMs)")
 
-                // Use original FBX placement (Model transforms), not the debug grid normalization.
-                tools.appendFbxImportLogLine("[FBXMesh] placement=fbxModelTransforms (no grid normalization)")
+                let dumpLines = FBXDump.makeSummaryLines(doc)
 
-                // Focus camera on imported content (placement may be far from origin).
-                if isFinite3(worldMin), isFinite3(worldMax),
-                   worldMin.x <= worldMax.x, worldMin.y <= worldMax.y, worldMin.z <= worldMax.z {
-                    let centerWorld = (worldMin + worldMax) * 0.5
-                    let d = worldMax - worldMin
-                    let extent = max(d.x, max(d.y, d.z))
-                    orbitRig.target = centerWorld
-                    orbitRig.distance = max(orbitRig.distance, max(3.0, extent * 1.25))
-                    fbxPreviewMeshCenter = centerWorld
-                }
-
-                // Publish mesh list to panel UI.
-                let listItems: [MotionEditorToolState.FbxPreviewMeshListItem] = fbxPreviewMeshes.enumerated().map { (i, e) in
-                    let dn = e.modelName ?? "geoId=\(e.geometryId)"
-                    return MotionEditorToolState.FbxPreviewMeshListItem(
-                        index: i,
-                        resourceName: e.name,
-                        displayName: dn,
-                        triangleCount: e.triangleCount
-                    )
-                }
-                tools.setFbxPreviewMeshList(listItems)
-
-                // Select mesh: keep prior selection if valid, else pick the largest visible mesh.
-                let preferred = tools.getFbxPreviewSelectedMeshIndex()
-                let selected: Int? = {
-                    if let p = preferred, p >= 0, p < fbxPreviewMeshes.count { return p }
-                    if let b = bestListIndex, b >= 0, b < fbxPreviewMeshes.count { return b }
-                    if !fbxPreviewMeshes.isEmpty { return 0 }
-                    return nil
+                // Discard stale results if a newer import has started.
+                let shouldPublish: Bool = {
+                    self.fbxImportLock.lock(); defer { self.fbxImportLock.unlock() }
+                    return serial == self.fbxImportSerial
                 }()
-                fbxPreviewSelectedMeshIndex = selected
-                tools.setFbxPreviewSelectedMeshIndex(selected)
-                if let s = selected, s >= 0, s < fbxPreviewMeshes.count {
-                    fbxPreviewMeshName = fbxPreviewMeshes[s].name
-                    tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(s) resource=.fbxTemp(name: \"\(fbxPreviewMeshes[s].name)\")")
-                } else {
-                    fbxPreviewMeshName = nil
-                    tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=none (no visible meshes)")
+                if !shouldPublish {
+                    tools.appendFbxImportLogLine("[FBXImport] asyncDone stale serial=\(serial) (discarded)")
+                    return
                 }
 
-                // Sync initial scale from ToolState once preview meshes become available.
-                fbxPreviewMeshScale = tools.getFbxPreviewScale()
+                let res = FbxImportA2Result(
+                    serial: serial,
+                    debugName: debugName,
+                    urlPath: url.path,
+                    bytes: data.count,
+                    extractedAll: extractedAll,
+                    placement: placement,
+                    skeletonLines: skLines,
+                    skeletonJointCount: skJoints,
+                    skeletonRootCount: skRoots,
+                    dumpLines: dumpLines,
+                    dtReadMs: dtReadMs,
+                    dtParseMs: dtParseMs,
+                    dtExtractMs: dtExtractMs,
+                    dtPlacementMs: dtPlacementMs,
+                    dtSkeletonMs: dtSkeletonMs
+                )
 
-                // Optional diag: run on the selected (largest) mesh only.
-                if let idx = maxTrisIndex, idx < extractedAll.count {
-                    let diag = makeMeshDiag(mesh: extractedAll[idx].mesh)
-                    let triCount = max(1, extractedAll[idx].summary.triangleCount)
-                    tools.appendFbxImportLogLine("[FBXMeshDiag] selected nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)/\(triCount)")
-                }
+                self.fbxImportLock.lock()
+                self.fbxImportPendingA2 = res
+                self.fbxImportLock.unlock()
+                tools.enqueue(.fbxImportApplyA2_2A(serial: serial))
+
+                let dtTotalMs = Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded())
+                tools.appendFbxImportLogLine("[FBXImport] asyncDone serial=\(serial) dtTotalMs=\(dtTotalMs)")
             } catch {
-                tools.appendFbxImportLogLine("[FBXMesh] extract FAILED error=\(error)")
+                let dtTotalMs = Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded())
+                tools.appendFbxImportLogLine("[FBXImport] FAILED serial=\(serial) dtMs=\(dtTotalMs)")
+                tools.appendFbxImportLogLine("[FBXImport] error=\(error)")
             }
-
-            // Phase 2: extract skeleton (rest pose) and draw debug lines.
-            do {
-                let skel = try FBXSkeletonExtractor.extractSkeleton(doc: doc)
-                let jointCount = skel.joints.count
-                let rootCount = skel.jointParents.filter { $0 < 0 }.count
-                tools.appendFbxImportLogLine("[FBXSkeleton] joints=\(jointCount) roots=\(rootCount)")
-
-                var lines: [RenderLineVertex] = []
-                lines.reserveCapacity(jointCount * 2)
-                let col = SIMD3<Float>(0.15, 0.95, 0.35)
-                for i in 0..<jointCount {
-                    let p = skel.jointParents[i]
-                    if p < 0 { continue }
-                    let aM = skel.jointGlobalRest[p]
-                    let bM = skel.jointGlobalRest[i]
-                    let a = SIMD3<Float>(aM.columns.3.x, aM.columns.3.y, aM.columns.3.z)
-                    let b = SIMD3<Float>(bM.columns.3.x, bM.columns.3.y, bM.columns.3.z)
-                    lines.append(RenderLineVertex(positionWorld: a, color: col))
-                    lines.append(RenderLineVertex(positionWorld: b, color: col))
-                }
-                fbxPreviewSkeletonLines = lines
-            } catch {
-                fbxPreviewSkeletonLines = []
-                tools.appendFbxImportLogLine("[FBXSkeleton] extract FAILED error=\(error)")
-            }
-
-            let lines = FBXDump.makeSummaryLines(doc)
-            for l in lines {
-                tools.appendFbxImportLogLine(l)
-            }
-
-            let dtMs = Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded())
-            tools.appendFbxImportLogLine("[FBXImport] OK dtMs=\(dtMs)")
-        } catch {
-            let dtMs = Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded())
-            tools.appendFbxImportLogLine("[FBXImport] FAILED dtMs=\(dtMs)")
-            tools.appendFbxImportLogLine("[FBXImport] error=\(error)")
         }
+    }
+
+    private func applyFbxImportA2_2AIfReady(serial: Int, tools: MotionEditorToolState, assets: AssetManager) {
+        let res: FbxImportA2Result? = {
+            fbxImportLock.lock(); defer { fbxImportLock.unlock() }
+            guard let p = fbxImportPendingA2, p.serial == serial else { return nil }
+            fbxImportPendingA2 = nil
+            return p
+        }()
+        guard let res else {
+            tools.appendFbxImportLogLine("[FBXImport] apply skipped (no pending) serial=\(serial)")
+            return
+        }
+
+        let tApply0 = CFAbsoluteTimeGetCurrent()
+
+        let extractedAll = res.extractedAll
+        let placement = res.placement
+
+        // Clear previous preview list; keep the last single-mesh fields for compatibility.
+        fbxPreviewMeshes.removeAll(keepingCapacity: true)
+        fbxPreviewMeshName = nil
+
+        // Register each mesh as its own temp resource name.
+        var maxTris = 0
+        var maxTrisIndex: Int? = nil
+        var bestListIndex: Int? = nil
+        var bestListTris: Int = -1
+
+        // Track overall world bounds for camera targeting (using Model transforms).
+        var worldMin = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude)
+        var worldMax = SIMD3<Float>(repeating: -Float.greatestFiniteMagnitude)
+
+        for (i, one) in extractedAll.enumerated() {
+            let sum = one.summary
+            let tempName = "A2/2A#\(i)"
+            let localCenter = (sum.boundsMin + sum.boundsMax) * 0.5
+            let boundsFinite = isFinite3(sum.boundsMin) && isFinite3(sum.boundsMax) && isFinite3(localCenter)
+            if !boundsFinite {
+                let diag = makeMeshDiag(mesh: one.mesh)
+                tools.appendFbxImportLogLine(
+                    "[FBXMesh] #\(i) SKIP nonFiniteBounds"
+                    + " min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter)"
+                    + " nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)"
+                    + " nonFiniteCP=\(sum.nonFiniteControlPointCount)"
+                    + " dropTriNFPos=\(sum.droppedTrianglesNonFinitePos)"
+                    + " sampleCP=\(sum.nonFiniteControlPointSample)"
+                    + " overflowCP=\(sum.overflowControlPointCount)"
+                    + " dropTriOverflow=\(sum.droppedTrianglesOverflowPos)"
+                    + " sampleOverflowCP=\(sum.overflowControlPointSample)"
+                )
+            } else {
+                assets.setFbxTempMesh(name: tempName, mesh: one.mesh)
+                let geoId = sum.geometryId
+                let modelId = placement?.modelIdByGeometryId[geoId]
+                let modelName = modelId.flatMap { placement?.modelNameById[$0] }
+                let modelGlobal = modelId.flatMap { placement?.modelGlobalById[$0] } ?? matrix_identity_float4x4
+
+                // Expand overall world bounds using transformed local AABB corners.
+                let bmin = sum.boundsMin
+                let bmax = sum.boundsMax
+                let corners: [SIMD3<Float>] = [
+                    SIMD3<Float>(bmin.x, bmin.y, bmin.z),
+                    SIMD3<Float>(bmax.x, bmin.y, bmin.z),
+                    SIMD3<Float>(bmin.x, bmax.y, bmin.z),
+                    SIMD3<Float>(bmax.x, bmax.y, bmin.z),
+                    SIMD3<Float>(bmin.x, bmin.y, bmax.z),
+                    SIMD3<Float>(bmax.x, bmin.y, bmax.z),
+                    SIMD3<Float>(bmin.x, bmax.y, bmax.z),
+                    SIMD3<Float>(bmax.x, bmax.y, bmax.z),
+                ]
+                for c in corners {
+                    let p4 = modelGlobal * SIMD4<Float>(c.x, c.y, c.z, 1)
+                    let p = SIMD3<Float>(p4.x, p4.y, p4.z)
+                    if isFinite3(p) {
+                        worldMin = simd_min(worldMin, p)
+                        worldMax = simd_max(worldMax, p)
+                    }
+                }
+
+                fbxPreviewMeshes.append(
+                    FbxPreviewMeshEntry(
+                        name: tempName,
+                        boundsMin: sum.boundsMin,
+                        boundsMax: sum.boundsMax,
+                        triangleCount: sum.triangleCount,
+                        geometryId: geoId,
+                        modelId: modelId,
+                        modelName: modelName,
+                        modelGlobal: modelGlobal
+                    )
+                )
+
+                let listIndex = fbxPreviewMeshes.count - 1
+                if sum.triangleCount > bestListTris {
+                    bestListTris = sum.triangleCount
+                    bestListIndex = listIndex
+                }
+            }
+
+            // Log a compact per-mesh line (cap to avoid spamming).
+            if i < 24 {
+                let modelInfo: String = {
+                    let mid = placement?.modelIdByGeometryId[sum.geometryId]
+                    let mname = mid.flatMap { placement?.modelNameById[$0] }
+                    if let mid, let mname { return " model=\(mname)(\(mid))" }
+                    if let mid { return " modelId=\(mid)" }
+                    return ""
+                }()
+                let nfInfo: String = {
+                    if sum.nonFiniteControlPointCount <= 0 && sum.droppedTrianglesNonFinitePos <= 0 { return "" }
+                    return " nonFiniteCP=\(sum.nonFiniteControlPointCount) dropTriNFPos=\(sum.droppedTrianglesNonFinitePos) sampleCP=\(sum.nonFiniteControlPointSample)"
+                }()
+                let ovInfo: String = {
+                    if sum.overflowControlPointCount <= 0 && sum.droppedTrianglesOverflowPos <= 0 { return "" }
+                    return " overflowCP=\(sum.overflowControlPointCount) dropTriOverflow=\(sum.droppedTrianglesOverflowPos) sampleOverflowCP=\(sum.overflowControlPointSample)"
+                }()
+                tools.appendFbxImportLogLine("[FBXMesh] #\(i) id=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) normals=\(sum.hasNormals) uvs=\(sum.hasUVs)\(modelInfo)\(nfInfo)\(ovInfo)")
+            } else if i == 24 {
+                tools.appendFbxImportLogLine("[FBXMesh] ... (truncated)")
+            }
+
+            if sum.triangleCount > maxTris {
+                maxTris = sum.triangleCount
+                maxTrisIndex = i
+            }
+        }
+
+        tools.appendFbxImportLogLine("[FBXMesh] placement=fbxModelTransforms (no grid normalization)")
+
+        if isFinite3(worldMin), isFinite3(worldMax),
+           worldMin.x <= worldMax.x, worldMin.y <= worldMax.y, worldMin.z <= worldMax.z {
+            let centerWorld = (worldMin + worldMax) * 0.5
+            let d = worldMax - worldMin
+            let extent = max(d.x, max(d.y, d.z))
+            orbitRig.target = centerWorld
+            orbitRig.distance = max(orbitRig.distance, max(3.0, extent * 1.25))
+            fbxPreviewMeshCenter = centerWorld
+        }
+
+        let listItems: [MotionEditorToolState.FbxPreviewMeshListItem] = fbxPreviewMeshes.enumerated().map { (i, e) in
+            let dn = e.modelName ?? "geoId=\(e.geometryId)"
+            return MotionEditorToolState.FbxPreviewMeshListItem(
+                index: i,
+                resourceName: e.name,
+                displayName: dn,
+                triangleCount: e.triangleCount
+            )
+        }
+        tools.setFbxPreviewMeshList(listItems)
+
+        let preferred = tools.getFbxPreviewSelectedMeshIndex()
+        let selected: Int? = {
+            if let p = preferred, p >= 0, p < fbxPreviewMeshes.count { return p }
+            if let b = bestListIndex, b >= 0, b < fbxPreviewMeshes.count { return b }
+            if !fbxPreviewMeshes.isEmpty { return 0 }
+            return nil
+        }()
+        fbxPreviewSelectedMeshIndex = selected
+        tools.setFbxPreviewSelectedMeshIndex(selected)
+        if let s = selected, s >= 0, s < fbxPreviewMeshes.count {
+            fbxPreviewMeshName = fbxPreviewMeshes[s].name
+            tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(s) resource=.fbxTemp(name: \"\(fbxPreviewMeshes[s].name)\")")
+        } else {
+            fbxPreviewMeshName = nil
+            tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=none (no visible meshes)")
+        }
+
+        fbxPreviewMeshScale = tools.getFbxPreviewScale()
+
+        if let idx = maxTrisIndex, idx < extractedAll.count {
+            let diag = makeMeshDiag(mesh: extractedAll[idx].mesh)
+            let triCount = max(1, extractedAll[idx].summary.triangleCount)
+            tools.appendFbxImportLogLine("[FBXMeshDiag] selected nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)/\(triCount)")
+        }
+
+        fbxPreviewSkeletonLines = res.skeletonLines
+        for l in res.dumpLines { tools.appendFbxImportLogLine(l) }
+
+        let dtApplyMs = Int(((CFAbsoluteTimeGetCurrent() - tApply0) * 1000.0).rounded())
+        tools.appendFbxImportLogLine("[FBXImport] apply OK serial=\(serial) dtApplyMs=\(dtApplyMs)"
+                                     + " dtReadMs=\(res.dtReadMs)"
+                                     + " dtParseMs=\(res.dtParseMs)"
+                                     + " dtExtractMs=\(res.dtExtractMs)"
+                                     + " dtPlacementMs=\(res.dtPlacementMs)"
+                                     + " dtSkeletonMs=\(res.dtSkeletonMs)")
     }
 
     private struct MeshDiag {

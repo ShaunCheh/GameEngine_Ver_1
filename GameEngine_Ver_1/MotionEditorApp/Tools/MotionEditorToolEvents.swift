@@ -24,6 +24,8 @@ enum MotionEditorToolEvent: Equatable {
     // FBX import (Phase 0 pipeline validation).
     /// Trigger parsing an FBX from Bundle source assets (e.g. `SharedHost/Assets/Models/Raw/A2/2A.fbx`).
     case fbxImportRunA2_2A
+    /// Internal: Async FBX import finished parsing; Runtime should apply the pending result.
+    case fbxImportApplyA2_2A(serial: Int)
     /// Clear the FBX import log buffer shown in the left panel.
     case fbxImportClearLog
     /// Commit the current FBX preview scale from `MotionEditorToolState` to Runtime cache.
