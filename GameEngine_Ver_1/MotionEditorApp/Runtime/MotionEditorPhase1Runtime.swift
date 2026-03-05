@@ -54,6 +54,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var gizmoDbgLastPointerPx: CGPoint? = nil
     private var gizmoDbgLastHotAxis: MotionEditorSkeletonGizmoController.GizmoAxis? = nil
     private var gizmoDbgRemaining: Int = 600
+    private var didDumpFbxOnce: Bool = false
 #endif
 
     init() {
@@ -69,6 +70,13 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return makeFrame(viewportLayout: ctx.viewportLayout, skeletonStyleMode: ctx.tools.getSkeletonStyleMode())
         }
         lastConsumedInputSerial = ctx.rawInput.serial
+
+#if DEBUG
+        if !didDumpFbxOnce {
+            didDumpFbxOnce = true
+            debugDumpFbxA2Once()
+        }
+#endif
 
         let vpRect: CGRect = {
             if let first = ctx.viewportLayout.viewports.first {
@@ -581,5 +589,40 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             ui: nil
         )
     }
+
+#if DEBUG
+    private func debugDumpFbxA2Once() {
+        // Phase 0 validation: parse Binary FBX into DOM and print a concise summary.
+        let debugName = "A2/2A.fbx"
+        let candidates: [String?] = [
+            nil,
+            "GameEngine_Ver_1",
+            "GameEngine_Ver_1/SharedHost/Assets/Models/Raw/A2",
+            "SharedHost/Assets/Models/Raw/A2",
+        ]
+
+        let url: URL? = {
+            for subdir in candidates {
+                if let u = Bundle.main.url(forResource: "2A", withExtension: "fbx", subdirectory: subdir) {
+                    return u
+                }
+            }
+            return nil
+        }()
+
+        guard let url else {
+            print("[FBXDump] NOT_FOUND \(debugName) in bundle (searched subdirectories: \(candidates.map { $0 ?? "<root>" }))")
+            return
+        }
+
+        do {
+            let data = try Data(contentsOf: url)
+            let doc = try FBXBinaryParser.parse(data, debugName: debugName)
+            FBXDump.printSummary(doc)
+        } catch {
+            print("[FBXDump] FAILED \(debugName): \(error)")
+        }
+    }
+#endif
 }
 
