@@ -24,6 +24,9 @@ struct OrbitCameraControllerConfig: Equatable {
 
 /// Shared orbit camera controller (zoom + rotate + grab-pan + roll).
 enum OrbitCameraControllerSystem {
+#if DEBUG
+    private static var zoomDbgRemaining: Int = 240
+#endif
     static func step(
         rig: inout OrbitCameraRig,
         lens: PerspectiveLens,
@@ -34,8 +37,30 @@ enum OrbitCameraControllerSystem {
     ) {
         // 1) Zoom (pinch / magnify)
         if input.magnificationDelta != 0 {
-            rig.distance -= Float(input.magnificationDelta) * config.zoomSpeedUnitsPerMagnifyDelta
-            rig.distance = max(config.minDistance, min(config.maxDistance, rig.distance))
+            let pre = rig.distance
+            let delta = Float(input.magnificationDelta) * config.zoomSpeedUnitsPerMagnifyDelta
+            let unclamped = pre - delta
+            let clamped = max(config.minDistance, min(config.maxDistance, unclamped))
+            rig.distance = clamped
+
+#if DEBUG
+            if zoomDbgRemaining > 0 {
+                zoomDbgRemaining -= 1
+                let didClampMin = (clamped <= config.minDistance + 1e-6)
+                let didClampMax = (clamped >= config.maxDistance - 1e-6)
+                print(
+                    "[OrbitZoomDbg]"
+                    + " magDelta=\(input.magnificationDelta)"
+                    + " speed=\(config.zoomSpeedUnitsPerMagnifyDelta)"
+                    + " dist \(pre) -> \(clamped)"
+                    + " unclamped=\(unclamped)"
+                    + " clamp[min=\(config.minDistance) max=\(config.maxDistance)]"
+                    + (didClampMin ? " HIT_MIN" : "")
+                    + (didClampMax ? " HIT_MAX" : "")
+                    + " lens[near=\(lens.nearZ) far=\(lens.farZ)]"
+                )
+            }
+#endif
         }
 
         // 2) Rotation (drag) + iOS two-finger pan centroid (from touch deltas)
