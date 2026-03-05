@@ -70,6 +70,7 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
         textView.isScrollEnabled = true
         textView.alwaysBounceVertical = true
         textView.backgroundColor = .clear
+        textView.textColor = .label
         textView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         textView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
 
@@ -110,11 +111,13 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
     }
 
     @objc private func onRunTapped() {
+        tools.appendFbxImportLogLine("[UI] enqueue fbxImportRunA2_2A")
         tools.enqueue(.fbxImportRunA2_2A)
         statusLabel.text = "Running..."
     }
 
     @objc private func onClearTapped() {
+        tools.appendFbxImportLogLine("[UI] enqueue fbxImportClearLog")
         tools.enqueue(.fbxImportClearLog)
         statusLabel.text = "Cleared."
     }

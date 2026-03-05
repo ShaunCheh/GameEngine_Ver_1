@@ -9,6 +9,7 @@ final class MotionEditorFbxImportPanelView_macOS: NSView {
     private let statusLabel = NSTextField(labelWithString: "")
     private let textView = NSTextView()
     private let scrollView = NSScrollView()
+    private var lastScrollWidth: CGFloat = -1
 
     init(tools: MotionEditorToolState) {
         self.tools = tools
@@ -73,8 +74,14 @@ final class MotionEditorFbxImportPanelView_macOS: NSView {
         textView.isSelectable = true
         textView.isRichText = false
         textView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        textView.backgroundColor = .clear
+        textView.drawsBackground = false
+        textView.textColor = .labelColor
         textView.textContainerInset = NSSize(width: 10, height: 10)
+        textView.isHorizontallyResizable = false
+        textView.isVerticallyResizable = true
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude)
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
@@ -117,15 +124,32 @@ final class MotionEditorFbxImportPanelView_macOS: NSView {
 
     private func setLogText(_ text: String) {
         textView.string = text
+        // Ensure layout before scrolling.
+        if let c = textView.textContainer, let lm = textView.layoutManager {
+            lm.ensureLayout(for: c)
+        }
         textView.scrollToEndOfDocument(nil)
     }
 
+    override func layout() {
+        super.layout()
+        let w = scrollView.contentSize.width
+        if w.isFinite, w > 1, abs(w - lastScrollWidth) > 0.5 {
+            lastScrollWidth = w
+            if let tc = textView.textContainer {
+                tc.containerSize = NSSize(width: w, height: CGFloat.greatestFiniteMagnitude)
+            }
+        }
+    }
+
     @objc private func onRunClicked() {
+        tools.appendFbxImportLogLine("[UI] enqueue fbxImportRunA2_2A")
         tools.enqueue(.fbxImportRunA2_2A)
         statusLabel.stringValue = "Running..."
     }
 
     @objc private func onClearClicked() {
+        tools.appendFbxImportLogLine("[UI] enqueue fbxImportClearLog")
         tools.enqueue(.fbxImportClearLog)
         statusLabel.stringValue = "Cleared."
     }

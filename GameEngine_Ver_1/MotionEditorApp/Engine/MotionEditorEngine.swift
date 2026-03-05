@@ -241,6 +241,7 @@ final class MotionEditorEngine: ShellEngine {
 
     @objc private func onFbxButtonTapped_iOS() {
         fbxPanel?.isHidden = false
+        tools.appendFbxImportLogLine("[UI] tap FBX button")
         tools.enqueue(.fbxImportRunA2_2A)
     }
 #elseif os(macOS)
@@ -286,6 +287,7 @@ final class MotionEditorEngine: ShellEngine {
                 p.topAnchor.constraint(equalTo: view.topAnchor, constant: 56),
                 p.widthAnchor.constraint(equalToConstant: 360),
                 p.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -12),
+                p.heightAnchor.constraint(greaterThanOrEqualToConstant: 320),
             ])
             fbxPanel = p
         }
@@ -307,6 +309,7 @@ final class MotionEditorEngine: ShellEngine {
     @objc private func onFbxButtonTapped_macOS(_ sender: NSButton) {
         _ = sender
         fbxPanel?.isHidden = false
+        tools.appendFbxImportLogLine("[UI] tap FBX button")
         tools.enqueue(.fbxImportRunA2_2A)
     }
 #else
