@@ -23,10 +23,13 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewMeshScale: Float = 1.0
     private struct FbxPreviewMeshEntry {
         var name: String
-        var center: SIMD3<Float>
         var boundsMin: SIMD3<Float>
         var boundsMax: SIMD3<Float>
         var triangleCount: Int
+        var geometryId: Int64
+        var modelId: Int64?
+        var modelName: String?
+        var modelGlobal: simd_float4x4
     }
     private var fbxPreviewMeshes: [FbxPreviewMeshEntry] = []
     private var fbxPreviewSkeletonLines: [RenderLineVertex] = []
@@ -620,38 +623,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let previewItems: [RenderItem] = {
             guard !fbxPreviewMeshes.isEmpty else { return [] }
 
-            // Layout: compact grid inside the current orbit camera FOV.
-            //
-            // Rationale:
-            // - OrbitCameraRig starts at distance ~3.2 with 60° FOV, so world-space width around the target is ~3.7.
-            // - If we space meshes by their raw extents (tens/hundreds), only the first cell is visible.
-            // - We normalize each mesh to a fixed visual size and keep grid spacing small.
-            let cols = 4
-            let rows = Int(ceil(Double(fbxPreviewMeshes.count) / Double(cols)))
-            let targetExtentWorld: Float = 0.9
-            let spacing = max(0.6, targetExtentWorld * 1.35) * max(0.25, fbxPreviewMeshScale)
-            let base = SIMD3<Float>(0.9, 0, 0) // near origin but slightly to the right of skeleton
-
             var items: [RenderItem] = []
             items.reserveCapacity(fbxPreviewMeshes.count)
 
             for (i, e) in fbxPreviewMeshes.enumerated() {
-                let col = i % cols
-                let row = i / cols
-                // Center the grid around `base` so most meshes remain inside the view frustum.
-                let col0 = Float(col) - Float(cols - 1) * 0.5
-                let row0 = Float(row) - Float(max(0, rows - 1)) * 0.5
-                let offset = base + SIMD3<Float>(col0 * spacing, 0, row0 * spacing)
-
-                let d = e.boundsMax - e.boundsMin
-                let extent = max(d.x, max(d.y, d.z))
-                // Normalize each mesh to a fixed extent in world units, then apply the user scale.
-                let normalize: Float = (extent.isFinite && extent > 1e-3) ? (targetExtentWorld / extent) : 1.0
-                let s = simd_float4x4.scaleUniform(fbxPreviewMeshScale * normalize)
-
-                let t0 = simd_float4x4.translation(-e.center)
-                let t1 = simd_float4x4.translation(offset)
-                let m = t1 * s * t0
+                // Place meshes using FBX's original Model transforms (global), not the debug grid layout.
+                // Keep the UI scale slider as an additional uniform scale (default 1.0).
+                let s = simd_float4x4.scaleUniform(fbxPreviewMeshScale)
+                let m = e.modelGlobal * s
 
                 items.append(
                     RenderItem(
@@ -661,7 +640,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         modelMatrix: m,
                         skinningMode: .none,
                         jointMatricesModel: nil,
-                        debugDrawAxes: true,
+                        debugDrawAxes: (i == 0),
                         debugDrawSkeleton: false,
                         debugSkeletonStyle: .lines,
                         debugSkeletonDepthMode: .overlay,
@@ -736,6 +715,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             // Phase 1: extract static triangle meshes (rigid) from all Geometry nodes.
             do {
                 let extractedAll = try FBXMeshExtractor.extractAllMeshes(doc: doc)
+                let placement = try? FBXModelPlacementExtractor.extractPlacement(doc: doc)
                 tools.appendFbxImportLogLine("[FBXMesh] extractedMeshes=\(extractedAll.count)")
 
                 // Clear previous preview list; keep the last single-mesh fields for compatibility.
@@ -746,30 +726,71 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 var maxTris = 0
                 var maxTrisIndex: Int? = nil
 
+                // Track overall world bounds for camera targeting (using Model transforms).
+                var worldMin = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude)
+                var worldMax = SIMD3<Float>(repeating: -Float.greatestFiniteMagnitude)
+
                 for (i, one) in extractedAll.enumerated() {
                     let sum = one.summary
-                    let center = (sum.boundsMin + sum.boundsMax) * 0.5
                     let tempName = "A2/2A#\(i)"
-                    let boundsFinite = isFinite3(sum.boundsMin) && isFinite3(sum.boundsMax) && isFinite3(center)
+                    let localCenter = (sum.boundsMin + sum.boundsMax) * 0.5
+                    let boundsFinite = isFinite3(sum.boundsMin) && isFinite3(sum.boundsMax) && isFinite3(localCenter)
                     if !boundsFinite {
                         let diag = makeMeshDiag(mesh: one.mesh)
-                        tools.appendFbxImportLogLine("[FBXMesh] #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(center) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)")
+                        tools.appendFbxImportLogLine("[FBXMesh] #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)")
                     } else {
                         assets.setFbxTempMesh(name: tempName, mesh: one.mesh)
+                        let geoId = sum.geometryId
+                        let modelId = placement?.modelIdByGeometryId[geoId]
+                        let modelName = modelId.flatMap { placement?.modelNameById[$0] }
+                        let modelGlobal = modelId.flatMap { placement?.modelGlobalById[$0] } ?? matrix_identity_float4x4
+
+                        // Expand overall world bounds using transformed local AABB corners.
+                        let bmin = sum.boundsMin
+                        let bmax = sum.boundsMax
+                        let corners: [SIMD3<Float>] = [
+                            SIMD3<Float>(bmin.x, bmin.y, bmin.z),
+                            SIMD3<Float>(bmax.x, bmin.y, bmin.z),
+                            SIMD3<Float>(bmin.x, bmax.y, bmin.z),
+                            SIMD3<Float>(bmax.x, bmax.y, bmin.z),
+                            SIMD3<Float>(bmin.x, bmin.y, bmax.z),
+                            SIMD3<Float>(bmax.x, bmin.y, bmax.z),
+                            SIMD3<Float>(bmin.x, bmax.y, bmax.z),
+                            SIMD3<Float>(bmax.x, bmax.y, bmax.z),
+                        ]
+                        for c in corners {
+                            let p4 = modelGlobal * SIMD4<Float>(c.x, c.y, c.z, 1)
+                            let p = SIMD3<Float>(p4.x, p4.y, p4.z)
+                            if isFinite3(p) {
+                                worldMin = simd_min(worldMin, p)
+                                worldMax = simd_max(worldMax, p)
+                            }
+                        }
+
                         fbxPreviewMeshes.append(
                             FbxPreviewMeshEntry(
                                 name: tempName,
-                                center: center,
                                 boundsMin: sum.boundsMin,
                                 boundsMax: sum.boundsMax,
-                                triangleCount: sum.triangleCount
+                                triangleCount: sum.triangleCount,
+                                geometryId: geoId,
+                                modelId: modelId,
+                                modelName: modelName,
+                                modelGlobal: modelGlobal
                             )
                         )
                     }
 
                     // Log a compact per-mesh line (cap to avoid spamming).
                     if i < 24 {
-                        tools.appendFbxImportLogLine("[FBXMesh] #\(i) id=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) normals=\(sum.hasNormals) uvs=\(sum.hasUVs)")
+                        let modelInfo: String = {
+                            let mid = placement?.modelIdByGeometryId[sum.geometryId]
+                            let mname = mid.flatMap { placement?.modelNameById[$0] }
+                            if let mid, let mname { return " model=\(mname)(\(mid))" }
+                            if let mid { return " modelId=\(mid)" }
+                            return ""
+                        }()
+                        tools.appendFbxImportLogLine("[FBXMesh] #\(i) id=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) normals=\(sum.hasNormals) uvs=\(sum.hasUVs)\(modelInfo)")
                     } else if i == 24 {
                         tools.appendFbxImportLogLine("[FBXMesh] ... (truncated)")
                     }
@@ -780,21 +801,28 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     }
                 }
 
-                // Auto-fit scale (only if user hasn't adjusted it yet).
-                // NOTE: For multi-mesh grid preview we normalize each mesh to a fixed visual size.
-                // Auto-fit based on raw extents would force scale extremely small and hurt visibility.
-                tools.appendFbxImportLogLine("[FBXMesh] autoFit disabled (gridPreview uses normalization)")
+                // Use original FBX placement (Model transforms), not the debug grid normalization.
+                tools.appendFbxImportLogLine("[FBXMesh] placement=fbxModelTransforms (no grid normalization)")
+
+                // Focus camera on imported content (placement may be far from origin).
+                if isFinite3(worldMin), isFinite3(worldMax),
+                   worldMin.x <= worldMax.x, worldMin.y <= worldMax.y, worldMin.z <= worldMax.z {
+                    let centerWorld = (worldMin + worldMax) * 0.5
+                    let d = worldMax - worldMin
+                    let extent = max(d.x, max(d.y, d.z))
+                    orbitRig.target = centerWorld
+                    orbitRig.distance = max(orbitRig.distance, max(3.0, extent * 1.25))
+                    fbxPreviewMeshCenter = centerWorld
+                }
 
                 // Keep a "selected" mesh for legacy fields/diagnostics: choose largest triangle mesh.
                 if let idx = maxTrisIndex {
                     if idx < fbxPreviewMeshes.count {
                         fbxPreviewMeshName = fbxPreviewMeshes[idx].name
-                        fbxPreviewMeshCenter = fbxPreviewMeshes[idx].center
                         tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(idx) resource=.fbxTemp(name: \"\(fbxPreviewMeshes[idx].name)\")")
                     } else if !fbxPreviewMeshes.isEmpty {
                         // Fallback if some meshes were skipped: pick first visible entry.
                         fbxPreviewMeshName = fbxPreviewMeshes[0].name
-                        fbxPreviewMeshCenter = fbxPreviewMeshes[0].center
                         tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=fallback0 resource=.fbxTemp(name: \"\(fbxPreviewMeshes[0].name)\")")
                     } else {
                         tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=none (no visible meshes)")
