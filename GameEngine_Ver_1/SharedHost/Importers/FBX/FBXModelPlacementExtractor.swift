@@ -21,6 +21,10 @@ enum FBXModelPlacementExtractor {
         var modelNameById: [Int64: String]
         /// Geometry id -> Model id (first binding edge found).
         var modelIdByGeometryId: [Int64: Int64]
+        /// Diagnostics emitted while parsing TRS / building matrices.
+        ///
+        /// Intended for debug UI logs (e.g. MotionEditor FBX panel).
+        var diagnostics: [String]
     }
 
     enum ExtractError: Error, CustomStringConvertible {
@@ -59,11 +63,13 @@ enum FBXModelPlacementExtractor {
 
         var modelById: [Int64: ModelNode] = [:]
         modelById.reserveCapacity(models.count)
+        var diagnostics: [String] = []
+        diagnostics.reserveCapacity(32)
         for m in models {
             guard let id = firstInt64(m.properties) else { continue }
             let name = sanitizeName(firstString(m.properties) ?? "Model(\(id))")
             let modelType = secondString(m.properties) ?? ""
-            let (t, rDeg, s) = parseLclTRS(m)
+            let (t, rDeg, s) = parseLclTRS(m, modelId: id, modelName: name, diagnostics: &diagnostics)
             modelById[id] = ModelNode(
                 id: id,
                 name: name,
@@ -137,7 +143,8 @@ enum FBXModelPlacementExtractor {
         return Placement(
             modelGlobalById: modelGlobalById,
             modelNameById: modelNameById,
-            modelIdByGeometryId: modelIdByGeometryId
+            modelIdByGeometryId: modelIdByGeometryId,
+            diagnostics: diagnostics
         )
     }
 
@@ -164,7 +171,12 @@ enum FBXModelPlacementExtractor {
         return Connection(kind: kind, fromId: ids[0], toId: ids[1])
     }
 
-    private static func parseLclTRS(_ model: FBXNode) -> (t: SIMD3<Float>, rDeg: SIMD3<Float>, s: SIMD3<Float>) {
+    private static func parseLclTRS(
+        _ model: FBXNode,
+        modelId: Int64,
+        modelName: String,
+        diagnostics: inout [String]
+    ) -> (t: SIMD3<Float>, rDeg: SIMD3<Float>, s: SIMD3<Float>) {
         var t = SIMD3<Float>(0, 0, 0)
         var r = SIMD3<Float>(0, 0, 0)
         var s = SIMD3<Float>(1, 1, 1)
@@ -172,18 +184,63 @@ enum FBXModelPlacementExtractor {
         guard let props70 = model.firstChild(named: "Properties70") else {
             return (t, r, s)
         }
+
+        @inline(__always)
+        func isFinite3D(_ v: SIMD3<Double>) -> Bool {
+            v.x.isFinite && v.y.isFinite && v.z.isFinite
+        }
+
+        @inline(__always)
+        func isConvertibleToFloat3D(_ v: SIMD3<Double>) -> Bool {
+            let fMax = Double(Float.greatestFiniteMagnitude)
+            if abs(v.x) > fMax || abs(v.y) > fMax || abs(v.z) > fMax { return false }
+            let fx = Float(v.x), fy = Float(v.y), fz = Float(v.z)
+            return fx.isFinite && fy.isFinite && fz.isFinite
+        }
+
+        @inline(__always)
+        func safeVec3(
+            _ values: [Double],
+            propName: String,
+            defaultValue: SIMD3<Float>,
+            maxAbsReasonable: Double
+        ) -> SIMD3<Float> {
+            if values.count < 3 { return defaultValue }
+            let d = SIMD3<Double>(values[0], values[1], values[2])
+            if !isFinite3D(d) {
+                if diagnostics.count < 128 {
+                    diagnostics.append("[FBXPlacement] bad \(propName) nonFinite model=\(modelName)(\(modelId)) v=\(d)")
+                }
+                return defaultValue
+            }
+            if !isConvertibleToFloat3D(d) {
+                if diagnostics.count < 128 {
+                    diagnostics.append("[FBXPlacement] bad \(propName) overflowFloat model=\(modelName)(\(modelId)) v=\(d)")
+                }
+                return defaultValue
+            }
+            // Reject astronomically large values even if Float can represent them:
+            // these typically indicate parse bugs or unrelated numeric fields being read as TRS.
+            if abs(d.x) > maxAbsReasonable || abs(d.y) > maxAbsReasonable || abs(d.z) > maxAbsReasonable {
+                if diagnostics.count < 128 {
+                    diagnostics.append("[FBXPlacement] bad \(propName) unreasonableAbs model=\(modelName)(\(modelId)) v=\(d) maxAbs=\(maxAbsReasonable)")
+                }
+                return defaultValue
+            }
+            return SIMD3<Float>(Float(d.x), Float(d.y), Float(d.z))
+        }
+
         for p in props70.children where p.name == "P" {
             guard let propName = firstString(p.properties) else { continue }
             let values = numericTail(p.properties)
             if values.count < 3 { continue }
-            let v = SIMD3<Float>(Float(values[0]), Float(values[1]), Float(values[2]))
             switch propName {
             case "Lcl Translation":
-                t = v
+                t = safeVec3(values, propName: propName, defaultValue: SIMD3<Float>(0, 0, 0), maxAbsReasonable: 1.0e9)
             case "Lcl Rotation":
-                r = v
+                r = safeVec3(values, propName: propName, defaultValue: SIMD3<Float>(0, 0, 0), maxAbsReasonable: 1.0e6)
             case "Lcl Scaling":
-                s = v
+                s = safeVec3(values, propName: propName, defaultValue: SIMD3<Float>(1, 1, 1), maxAbsReasonable: 1.0e6)
             default:
                 break
             }

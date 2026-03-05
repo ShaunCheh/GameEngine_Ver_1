@@ -793,6 +793,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 let placement = try? FBXModelPlacementExtractor.extractPlacement(doc: doc)
                 let dtPlacementMs = Int(((CFAbsoluteTimeGetCurrent() - tPl0) * 1000.0).rounded())
                 tools.appendFbxImportLogLine("[FBXMesh] extractedPlacement=\(placement != nil) dtPlacementMs=\(dtPlacementMs)")
+                if let placement, !placement.diagnostics.isEmpty {
+                    let n = min(24, placement.diagnostics.count)
+                    for i in 0..<n {
+                        tools.appendFbxImportLogLine(placement.diagnostics[i])
+                    }
+                    if placement.diagnostics.count > n {
+                        tools.appendFbxImportLogLine("[FBXPlacement] ... (truncated \(placement.diagnostics.count - n))")
+                    }
+                }
 
                 let tSk0 = CFAbsoluteTimeGetCurrent()
                 var skLines: [RenderLineVertex] = []
@@ -1002,8 +1011,27 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             let d = worldMax - worldMin
             let extent = max(d.x, max(d.y, d.z))
             orbitRig.target = centerWorld
-            orbitRig.distance = max(orbitRig.distance, max(3.0, extent * 1.25))
+            let desiredDistance = max(orbitRig.distance, max(3.0, extent * 1.25))
+            orbitRig.distance = desiredDistance
             fbxPreviewMeshCenter = centerWorld
+
+            // Keep farZ large enough so the fitted target isn't clipped.
+            // If farZ is too small relative to distance, the entire model can disappear.
+            let desiredFar = max(lens.farZ, desiredDistance * 2.5)
+            let clampedFar = min(max(desiredFar, 2000.0), 2_000_000.0)
+            if clampedFar != lens.farZ {
+                lens.farZ = clampedFar
+            }
+            tools.appendFbxImportLogLine(
+                "[FBXCamFit]"
+                + " center=\(centerWorld)"
+                + " extent=\(extent)"
+                + " distance=\(desiredDistance)"
+                + " farZ=\(lens.farZ)"
+                + (desiredFar != clampedFar ? " FAR_CLAMP" : "")
+            )
+        } else {
+            tools.appendFbxImportLogLine("[FBXCamFit] skip (invalid world bounds) worldMin=\(worldMin) worldMax=\(worldMax)")
         }
 
         let listItems: [MotionEditorToolState.FbxPreviewMeshListItem] = fbxPreviewMeshes.enumerated().map { (i, e) in
