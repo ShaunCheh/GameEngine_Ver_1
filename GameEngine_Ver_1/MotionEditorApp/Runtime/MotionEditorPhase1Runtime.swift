@@ -767,7 +767,17 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     let boundsFinite = isFinite3(sum.boundsMin) && isFinite3(sum.boundsMax) && isFinite3(localCenter)
                     if !boundsFinite {
                         let diag = makeMeshDiag(mesh: one.mesh)
-                        tools.appendFbxImportLogLine("[FBXMesh] #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)")
+                        tools.appendFbxImportLogLine(
+                            "[FBXMesh] #\(i) SKIP nonFiniteBounds"
+                            + " min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter)"
+                            + " nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)"
+                            + " nonFiniteCP=\(sum.nonFiniteControlPointCount)"
+                            + " dropTriNFPos=\(sum.droppedTrianglesNonFinitePos)"
+                            + " sampleCP=\(sum.nonFiniteControlPointSample)"
+                            + " overflowCP=\(sum.overflowControlPointCount)"
+                            + " dropTriOverflow=\(sum.droppedTrianglesOverflowPos)"
+                            + " sampleOverflowCP=\(sum.overflowControlPointSample)"
+                        )
                     } else {
                         assets.setFbxTempMesh(name: tempName, mesh: one.mesh)
                         let geoId = sum.geometryId
@@ -826,7 +836,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                             if let mid { return " modelId=\(mid)" }
                             return ""
                         }()
-                        tools.appendFbxImportLogLine("[FBXMesh] #\(i) id=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) normals=\(sum.hasNormals) uvs=\(sum.hasUVs)\(modelInfo)")
+                        let nfInfo: String = {
+                            if sum.nonFiniteControlPointCount <= 0 && sum.droppedTrianglesNonFinitePos <= 0 { return "" }
+                            return " nonFiniteCP=\(sum.nonFiniteControlPointCount) dropTriNFPos=\(sum.droppedTrianglesNonFinitePos) sampleCP=\(sum.nonFiniteControlPointSample)"
+                        }()
+                        let ovInfo: String = {
+                            if sum.overflowControlPointCount <= 0 && sum.droppedTrianglesOverflowPos <= 0 { return "" }
+                            return " overflowCP=\(sum.overflowControlPointCount) dropTriOverflow=\(sum.droppedTrianglesOverflowPos) sampleOverflowCP=\(sum.overflowControlPointSample)"
+                        }()
+                        tools.appendFbxImportLogLine("[FBXMesh] #\(i) id=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) normals=\(sum.hasNormals) uvs=\(sum.hasUVs)\(modelInfo)\(nfInfo)\(ovInfo)")
                     } else if i == 24 {
                         tools.appendFbxImportLogLine("[FBXMesh] ... (truncated)")
                     }

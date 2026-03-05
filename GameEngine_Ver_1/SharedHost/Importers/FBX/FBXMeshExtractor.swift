@@ -24,6 +24,25 @@ enum FBXMeshExtractor {
         var hasUVs: Bool
         var boundsMin: SIMD3<Float>
         var boundsMax: SIMD3<Float>
+        /// Number of control points (from the raw `Vertices` array) that contain non-finite values (NaN/Inf).
+        ///
+        /// Notes:
+        /// - Some assets may contain stray non-finite control points. We should not drop the entire mesh.
+        /// - Phase 1 fix: we drop any triangles that reference non-finite control points.
+        var nonFiniteControlPointCount: Int
+        /// Count of triangles dropped because any of its vertices referenced a non-finite control point.
+        var droppedTrianglesNonFinitePos: Int
+        /// A small sample of offending control point indices (for logging/debugging).
+        var nonFiniteControlPointSample: [Int]
+
+        /// Number of control points that are finite in Double but overflow to non-finite when converted to Float.
+        ///
+        /// This can happen when FBX stores extremely large coordinates; `Double` can represent them, but `Float` cannot.
+        var overflowControlPointCount: Int
+        /// Count of triangles dropped because any of its vertices overflowed during Double->Float conversion.
+        var droppedTrianglesOverflowPos: Int
+        /// A small sample of overflow control point indices (for logging/debugging).
+        var overflowControlPointSample: [Int]
     }
 
     enum ExtractError: Error, CustomStringConvertible {
@@ -144,16 +163,66 @@ enum FBXMeshExtractor {
         var boundsMin = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude)
         var boundsMax = SIMD3<Float>(repeating: -Float.greatestFiniteMagnitude)
 
+        // Diagnostics: non-finite / overflow raw positions (control points) and dropped triangles.
+        var nonFiniteCPs: Set<Int> = []
+        var nonFiniteCPSample: [Int] = []
+        nonFiniteCPSample.reserveCapacity(8)
+        var overflowCPs: Set<Int> = []
+        var overflowCPSample: [Int] = []
+        overflowCPSample.reserveCapacity(8)
+        var droppedTrisNonFinitePos: Int = 0
+        var droppedTrisOverflowPos: Int = 0
+
         // Build triangles by walking polygons.
         var poly: [(cp: Int, pv: Int)] = []
         poly.reserveCapacity(8)
 
-        func emitVertex(cpIndex: Int, pvIndex: Int) throws -> UInt32 {
+        @inline(__always)
+        func recordNonFiniteControlPoint(_ cpIndex: Int) {
+            if nonFiniteCPs.contains(cpIndex) { return }
+            nonFiniteCPs.insert(cpIndex)
+            if nonFiniteCPSample.count < 8 {
+                nonFiniteCPSample.append(cpIndex)
+            }
+        }
+
+        @inline(__always)
+        func recordOverflowControlPoint(_ cpIndex: Int) {
+            if overflowCPs.contains(cpIndex) { return }
+            overflowCPs.insert(cpIndex)
+            if overflowCPSample.count < 8 {
+                overflowCPSample.append(cpIndex)
+            }
+        }
+
+        @inline(__always)
+        func readControlPointD(cpIndex: Int) throws -> SIMD3<Double> {
             if cpIndex < 0 || cpIndex >= controlPointCount {
                 throw ExtractError.oobControlPointIndex(geoName: geoName, index: cpIndex, controlPointCount: controlPointCount)
             }
             let base = cpIndex * 3
-            let p = SIMD3<Float>(Float(vertsRaw[base + 0]), Float(vertsRaw[base + 1]), Float(vertsRaw[base + 2]))
+            return SIMD3<Double>(vertsRaw[base + 0], vertsRaw[base + 1], vertsRaw[base + 2])
+        }
+
+        @inline(__always)
+        func isFinite3D(_ p: SIMD3<Double>) -> Bool {
+            p.x.isFinite && p.y.isFinite && p.z.isFinite
+        }
+
+        @inline(__always)
+        func isConvertibleToFloat3D(_ p: SIMD3<Double>) -> Bool {
+            // Guard against Double->Float overflow turning into +/-inf.
+            let fMax = Double(Float.greatestFiniteMagnitude)
+            if abs(p.x) > fMax || abs(p.y) > fMax || abs(p.z) > fMax { return false }
+            // Also ensure actual conversion stays finite (handles NaN/Inf too, but we check those separately).
+            let fx = Float(p.x)
+            let fy = Float(p.y)
+            let fz = Float(p.z)
+            return fx.isFinite && fy.isFinite && fz.isFinite
+        }
+
+        func emitVertex(cpIndex: Int, pvIndex: Int, pos: SIMD3<Float>) -> UInt32 {
+            let p = pos
             outPos.append(p)
 
             boundsMin = simd_min(boundsMin, p)
@@ -189,12 +258,37 @@ enum FBXMeshExtractor {
                     for i in 1..<(poly.count - 1) {
                         let v1 = poly[i]
                         let v2 = poly[i + 1]
-                        let i0 = try emitVertex(cpIndex: v0.cp, pvIndex: v0.pv)
-                        let i1 = try emitVertex(cpIndex: v1.cp, pvIndex: v1.pv)
-                        let i2 = try emitVertex(cpIndex: v2.cp, pvIndex: v2.pv)
-                        outIdx.append(i0)
-                        outIdx.append(i1)
-                        outIdx.append(i2)
+
+                        let p0d = try readControlPointD(cpIndex: v0.cp)
+                        let p1d = try readControlPointD(cpIndex: v1.cp)
+                        let p2d = try readControlPointD(cpIndex: v2.cp)
+                        let f0 = isFinite3D(p0d)
+                        let f1 = isFinite3D(p1d)
+                        let f2 = isFinite3D(p2d)
+                        if !f0 { recordNonFiniteControlPoint(v0.cp) }
+                        if !f1 { recordNonFiniteControlPoint(v1.cp) }
+                        if !f2 { recordNonFiniteControlPoint(v2.cp) }
+
+                        let c0 = f0 && isConvertibleToFloat3D(p0d)
+                        let c1 = f1 && isConvertibleToFloat3D(p1d)
+                        let c2 = f2 && isConvertibleToFloat3D(p2d)
+                        if f0 && !c0 { recordOverflowControlPoint(v0.cp) }
+                        if f1 && !c1 { recordOverflowControlPoint(v1.cp) }
+                        if f2 && !c2 { recordOverflowControlPoint(v2.cp) }
+
+                        if !(c0 && c1 && c2) {
+                            if !(f0 && f1 && f2) {
+                                droppedTrisNonFinitePos += 1
+                            } else {
+                                droppedTrisOverflowPos += 1
+                            }
+                            continue
+                        }
+
+                        let i0 = emitVertex(cpIndex: v0.cp, pvIndex: v0.pv, pos: SIMD3<Float>(Float(p0d.x), Float(p0d.y), Float(p0d.z)))
+                        let i1 = emitVertex(cpIndex: v1.cp, pvIndex: v1.pv, pos: SIMD3<Float>(Float(p1d.x), Float(p1d.y), Float(p1d.z)))
+                        let i2 = emitVertex(cpIndex: v2.cp, pvIndex: v2.pv, pos: SIMD3<Float>(Float(p2d.x), Float(p2d.y), Float(p2d.z)))
+                        outIdx.append(i0); outIdx.append(i1); outIdx.append(i2)
                     }
                 }
                 poly.removeAll(keepingCapacity: true)
@@ -212,6 +306,10 @@ enum FBXMeshExtractor {
             // Normalize any provided normals (some exporters store unnormalized values).
             for i in 0..<outNrm.count {
                 let n = outNrm[i]
+                if !(n.x.isFinite && n.y.isFinite && n.z.isFinite) {
+                    outNrm[i] = SIMD3<Float>(0, 1, 0)
+                    continue
+                }
                 let len2 = simd_length_squared(n)
                 if len2 > 1e-12 {
                     outNrm[i] = n / sqrt(len2)
@@ -229,6 +327,11 @@ enum FBXMeshExtractor {
         )
 
         let triCount = outIdx.count / 3
+        if outPos.isEmpty || triCount == 0 {
+            // Avoid propagating +/-greatestFiniteMagnitude when no triangles survived filtering.
+            boundsMin = .zero
+            boundsMax = .zero
+        }
         let summary = MeshSummary(
             geometryId: geoId,
             geometryName: geoName,
@@ -237,7 +340,13 @@ enum FBXMeshExtractor {
             hasNormals: hasNormals,
             hasUVs: (outUv.count == outPos.count),
             boundsMin: boundsMin,
-            boundsMax: boundsMax
+            boundsMax: boundsMax,
+            nonFiniteControlPointCount: nonFiniteCPs.count,
+            droppedTrianglesNonFinitePos: droppedTrisNonFinitePos,
+            nonFiniteControlPointSample: nonFiniteCPSample,
+            overflowControlPointCount: overflowCPs.count,
+            droppedTrianglesOverflowPos: droppedTrisOverflowPos,
+            overflowControlPointSample: overflowCPSample
         )
 
         return (mesh, summary)
