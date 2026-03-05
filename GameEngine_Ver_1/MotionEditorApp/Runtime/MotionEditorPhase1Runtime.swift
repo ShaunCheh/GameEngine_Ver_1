@@ -10,8 +10,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
     private var orbitRig: OrbitCameraRig
     private var orbitInputState: OrbitCameraInputState = .init()
-    private var lens: PerspectiveLens = .init(nearZ: 0.02, farZ: 100.0)
-    private let orbitConfig: OrbitCameraControllerConfig = .init(minDistance: 0.2)
+    private var lens: PerspectiveLens = .init(nearZ: 0.001, farZ: 100.0)
+    private let orbitConfig: OrbitCameraControllerConfig = .init(minDistance: 0.01)
 
     private let gizmoController = MotionEditorSkeletonGizmoController()
     private var selectedChildJointIndex: Int? = nil
