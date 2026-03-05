@@ -20,5 +20,11 @@ enum MotionEditorToolEvent: Equatable {
     case gizmoSliderBegan(axis: MotionEditorGizmoAxis)
     case gizmoSliderChanged(axis: MotionEditorGizmoAxis, valueDeg: Float)
     case gizmoSliderEnded(axis: MotionEditorGizmoAxis)
+
+    // FBX import (Phase 0 pipeline validation).
+    /// Trigger parsing an FBX from Bundle source assets (e.g. `SharedHost/Assets/Models/Raw/A2/2A.fbx`).
+    case fbxImportRunA2_2A
+    /// Clear the FBX import log buffer shown in the left panel.
+    case fbxImportClearLog
 }
 

@@ -40,10 +40,14 @@ final class MotionEditorEngine: ShellEngine {
 #if os(iOS) || os(visionOS)
     private let feedBackend: IOSPresentationFeedBackend
     private let controlBackend: IOSPresentationControlBackend
+    private var fbxButton: UIButton?
+    private var fbxPanel: MotionEditorFbxImportPanelView_iOS?
 #elseif os(macOS)
     private let feedBackend: MacPresentationFeedBackend
     private let controlBackend: MacPresentationControlBackend
     private var gizmoPanel: MotionEditorGizmoPanelView_macOS?
+    private var fbxButton: NSButton?
+    private var fbxPanel: MotionEditorFbxImportPanelView_macOS?
 #endif
 
     init(
@@ -183,11 +187,61 @@ final class MotionEditorEngine: ShellEngine {
     func bind(view: UIView, scene: UIWindowScene?, rootViewController: UIViewController?) {
         feedBackend.bind(view: view, scene: scene)
         controlBackend.bind(scene: scene, rootViewController: rootViewController)
+
+        if fbxButton == nil {
+            let b = UIButton(type: .system)
+            b.setTitle("FBX", for: .normal)
+            b.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+            b.backgroundColor = UIColor.tertiarySystemFill
+            b.layer.cornerRadius = 12
+            b.clipsToBounds = true
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.addTarget(self, action: #selector(onFbxButtonTapped_iOS), for: .touchUpInside)
+            view.addSubview(b)
+
+            NSLayoutConstraint.activate([
+                b.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+                b.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+                b.heightAnchor.constraint(equalToConstant: 36),
+                b.widthAnchor.constraint(equalToConstant: 72),
+            ])
+
+            fbxButton = b
+        }
+
+        if fbxPanel == nil {
+            let p = MotionEditorFbxImportPanelView_iOS(tools: tools)
+            p.translatesAutoresizingMaskIntoConstraints = false
+            p.isHidden = true
+            p.onRequestClose = { [weak self] in
+                self?.fbxPanel?.isHidden = true
+            }
+            view.addSubview(p)
+
+            NSLayoutConstraint.activate([
+                p.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+                p.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 56),
+                p.widthAnchor.constraint(equalToConstant: 360),
+                p.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            ])
+
+            fbxPanel = p
+        }
     }
 
     func unbind() {
         feedBackend.unbind()
         controlBackend.bind(scene: nil, rootViewController: nil)
+
+        fbxPanel?.removeFromSuperview()
+        fbxPanel = nil
+        fbxButton?.removeFromSuperview()
+        fbxButton = nil
+    }
+
+    @objc private func onFbxButtonTapped_iOS() {
+        fbxPanel?.isHidden = false
+        tools.enqueue(.fbxImportRunA2_2A)
     }
 #elseif os(macOS)
     func bind(view: NSView, window: NSWindow) {
@@ -205,6 +259,36 @@ final class MotionEditorEngine: ShellEngine {
             ])
             gizmoPanel = panel
         }
+
+        if fbxButton == nil {
+            let b = NSButton(title: "FBX", target: self, action: #selector(onFbxButtonTapped_macOS(_:)))
+            b.bezelStyle = .texturedRounded
+            b.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+            b.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(b)
+            NSLayoutConstraint.activate([
+                b.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+                b.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
+            ])
+            fbxButton = b
+        }
+
+        if fbxPanel == nil {
+            let p = MotionEditorFbxImportPanelView_macOS(tools: tools)
+            p.translatesAutoresizingMaskIntoConstraints = false
+            p.isHidden = true
+            p.onRequestClose = { [weak self] in
+                self?.fbxPanel?.isHidden = true
+            }
+            view.addSubview(p)
+            NSLayoutConstraint.activate([
+                p.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+                p.topAnchor.constraint(equalTo: view.topAnchor, constant: 56),
+                p.widthAnchor.constraint(equalToConstant: 360),
+                p.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -12),
+            ])
+            fbxPanel = p
+        }
     }
 
     func unbind() {
@@ -213,6 +297,17 @@ final class MotionEditorEngine: ShellEngine {
 
         gizmoPanel?.removeFromSuperview()
         gizmoPanel = nil
+
+        fbxPanel?.removeFromSuperview()
+        fbxPanel = nil
+        fbxButton?.removeFromSuperview()
+        fbxButton = nil
+    }
+
+    @objc private func onFbxButtonTapped_macOS(_ sender: NSButton) {
+        _ = sender
+        fbxPanel?.isHidden = false
+        tools.enqueue(.fbxImportRunA2_2A)
     }
 #else
     func unbind() {}

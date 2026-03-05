@@ -5,12 +5,21 @@ enum FBXDump {
     /// Print a concise summary for Phase 0 validation.
     static func printSummary(_ doc: FBXDocument) {
 #if DEBUG
+        for line in makeSummaryLines(doc) {
+            print(line)
+        }
+#else
+        _ = doc
+#endif
+    }
+
+    /// Build summary lines for Phase 0 validation (suitable for both console and UI log panels).
+    static func makeSummaryLines(_ doc: FBXDocument) -> [String] {
         let objects = doc.findFirst(path: ["Objects"])
         let conns = doc.findFirst(path: ["Connections"])
 
         if objects == nil || conns == nil {
-            print("[FBXDump] \(doc.debugName) version=\(doc.version) objects=\(objects != nil) connections=\(conns != nil)")
-            return
+            return ["[FBXDump] \(doc.debugName) version=\(doc.version) objects=\(objects != nil) connections=\(conns != nil)"]
         }
 
         var counts: [String: Int] = [:]
@@ -33,10 +42,7 @@ enum FBXDump {
 
         let connCount = conns?.children.count ?? 0
         let preview = parts.isEmpty ? "" : (" " + parts.joined(separator: " "))
-        print("[FBXDump] \(doc.debugName) version=\(doc.version) connections=\(connCount)\(preview)")
-#else
-        _ = doc
-#endif
+        return ["[FBXDump] \(doc.debugName) version=\(doc.version) connections=\(connCount)\(preview)"]
     }
 }
 

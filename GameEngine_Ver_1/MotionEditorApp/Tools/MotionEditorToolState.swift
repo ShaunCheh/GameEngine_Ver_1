@@ -15,6 +15,12 @@ final class MotionEditorToolState {
     private var gizmoFixedDiameterPx: Float = 160.0
     private var skeletonStyleMode: SkeletonStyleMode = .legacyGreenRods
 
+    // MARK: - FBX import logs (ring buffer)
+
+    private var fbxImportLogLines: [String] = []
+    private var fbxImportLogTextCache: String = ""
+    private var fbxImportLogMaxLines: Int = 2000
+
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
     var onSelectedJointChanged: ((Int?) -> Void)?
@@ -23,6 +29,7 @@ final class MotionEditorToolState {
     var onGizmoFixedSizeEnabledChanged: ((Bool) -> Void)?
     var onGizmoFixedDiameterPxChanged: ((Float) -> Void)?
     var onSkeletonStyleModeChanged: ((SkeletonStyleMode) -> Void)?
+    var onFbxImportLogTextChanged: ((String) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -35,6 +42,58 @@ final class MotionEditorToolState {
         let out = queue
         queue.removeAll(keepingCapacity: true)
         return out
+    }
+
+    // MARK: - FBX import logs
+
+    func getFbxImportLogText() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return fbxImportLogTextCache
+    }
+
+    func clearFbxImportLog() {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if fbxImportLogLines.isEmpty, fbxImportLogTextCache.isEmpty { return false }
+            fbxImportLogLines.removeAll(keepingCapacity: true)
+            fbxImportLogTextCache = ""
+            return true
+        }()
+        if changed { onFbxImportLogTextChanged?("") }
+    }
+
+    func appendFbxImportLogLine(_ line: String) {
+        let newText: String? = {
+            lock.lock(); defer { lock.unlock() }
+
+            let trimmed = line.trimmingCharacters(in: .newlines)
+            if trimmed.isEmpty { return nil }
+
+            let parts = trimmed.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+            if parts.isEmpty { return nil }
+
+            for p in parts {
+                fbxImportLogLines.append(p)
+            }
+
+            if fbxImportLogLines.count > fbxImportLogMaxLines {
+                let drop = fbxImportLogLines.count - fbxImportLogMaxLines
+                if drop > 0 {
+                    fbxImportLogLines.removeFirst(drop)
+                }
+                fbxImportLogTextCache = fbxImportLogLines.joined(separator: "\n")
+                return fbxImportLogTextCache
+            }
+
+            if fbxImportLogTextCache.isEmpty {
+                fbxImportLogTextCache = parts.joined(separator: "\n")
+            } else {
+                fbxImportLogTextCache += "\n" + parts.joined(separator: "\n")
+            }
+            return fbxImportLogTextCache
+        }()
+
+        if let newText { onFbxImportLogTextChanged?(newText) }
     }
 
     func getSelectedJointIndex() -> Int? {

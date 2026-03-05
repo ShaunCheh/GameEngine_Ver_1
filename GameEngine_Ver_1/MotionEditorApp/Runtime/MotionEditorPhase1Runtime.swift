@@ -54,7 +54,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var gizmoDbgLastPointerPx: CGPoint? = nil
     private var gizmoDbgLastHotAxis: MotionEditorSkeletonGizmoController.GizmoAxis? = nil
     private var gizmoDbgRemaining: Int = 600
-    private var didDumpFbxOnce: Bool = false
 #endif
 
     init() {
@@ -65,18 +64,18 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     }
 
     func tick(ctx: MotionEditorHostFrameContext) -> RenderFrame {
-        // Important: InputSnapshot contains per-drain deltas; ensure we consume them once.
-        if ctx.rawInput.serial == lastConsumedInputSerial {
+        // Important:
+        // - InputSnapshot contains per-drain deltas; ensure we don't consume them twice.
+        // - Tool events (UIKit/AppKit controls) are NOT tied to InputSnapshot serial, so we must
+        //   drain and handle them even if raw input serial is unchanged.
+        let toolEvents = ctx.tools.drainEvents()
+        let hasToolEvents = !toolEvents.isEmpty
+        if ctx.rawInput.serial == lastConsumedInputSerial, !hasToolEvents {
             return makeFrame(viewportLayout: ctx.viewportLayout, skeletonStyleMode: ctx.tools.getSkeletonStyleMode())
         }
-        lastConsumedInputSerial = ctx.rawInput.serial
-
-#if DEBUG
-        if !didDumpFbxOnce {
-            didDumpFbxOnce = true
-            debugDumpFbxA2Once()
+        if ctx.rawInput.serial != lastConsumedInputSerial {
+            lastConsumedInputSerial = ctx.rawInput.serial
         }
-#endif
 
         let vpRect: CGRect = {
             if let first = ctx.viewportLayout.viewports.first {
@@ -111,7 +110,20 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }
 
         // Consume native panel events (slider-driven rotation edits).
-        let toolEvents = ctx.tools.drainEvents()
+        // Always handle FBX import events, regardless of current gizmo drag state.
+        for e in toolEvents {
+            switch e {
+            case .fbxImportRunA2_2A:
+                runFbxImportA2_2A(tools: ctx.tools)
+
+            case .fbxImportClearLog:
+                ctx.tools.clearFbxImportLog()
+
+            case .gizmoSliderBegan, .gizmoSliderChanged, .gizmoSliderEnded:
+                break
+            }
+        }
+
         if ringDragState == nil {
             for e in toolEvents {
                 switch e {
@@ -150,6 +162,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         panelDragState = nil
                         suppressPickOneFrame = true
                     }
+
+                case .fbxImportRunA2_2A, .fbxImportClearLog:
+                    break
                 }
             }
         } else {
@@ -590,10 +605,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         )
     }
 
-#if DEBUG
-    private func debugDumpFbxA2Once() {
-        // Phase 0 validation: parse Binary FBX into DOM and print a concise summary.
+    private func runFbxImportA2_2A(tools: MotionEditorToolState) {
         let debugName = "A2/2A.fbx"
+        let t0 = CFAbsoluteTimeGetCurrent()
+
+        tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
+
         let candidates: [String?] = [
             nil,
             "GameEngine_Ver_1",
@@ -611,18 +628,30 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }()
 
         guard let url else {
-            print("[FBXDump] NOT_FOUND \(debugName) in bundle (searched subdirectories: \(candidates.map { $0 ?? "<root>" }))")
+            tools.appendFbxImportLogLine("[FBXImport] NOT_FOUND \(debugName)")
+            tools.appendFbxImportLogLine("[FBXImport] searchedSubdirectories=\(candidates.map { $0 ?? "<root>" })")
             return
         }
 
+        tools.appendFbxImportLogLine("[FBXImport] url=\(url.path)")
+
         do {
             let data = try Data(contentsOf: url)
+            tools.appendFbxImportLogLine("[FBXImport] bytes=\(data.count)")
+
             let doc = try FBXBinaryParser.parse(data, debugName: debugName)
-            FBXDump.printSummary(doc)
+            let lines = FBXDump.makeSummaryLines(doc)
+            for l in lines {
+                tools.appendFbxImportLogLine(l)
+            }
+
+            let dtMs = Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded())
+            tools.appendFbxImportLogLine("[FBXImport] OK dtMs=\(dtMs)")
         } catch {
-            print("[FBXDump] FAILED \(debugName): \(error)")
+            let dtMs = Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded())
+            tools.appendFbxImportLogLine("[FBXImport] FAILED dtMs=\(dtMs)")
+            tools.appendFbxImportLogLine("[FBXImport] error=\(error)")
         }
     }
-#endif
 }
 
