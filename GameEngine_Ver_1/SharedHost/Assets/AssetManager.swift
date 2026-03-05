@@ -33,6 +33,9 @@ final class AssetManager {
     private var meshGpuCache: [MeshGPUKey: MeshGPU] = [:]
     private var meshGpuFailed: Set<MeshGPUKey> = []
 
+    // In-memory meshes for import previews (e.g. FBX Phase 1).
+    private var fbxTempMeshes: [String: FBXMeshExtractor.MeshData] = [:]
+
     // GLB blob + chunk caches (Scheme C Phase B).
     private var blobCache: [AssetBlobKey: Data] = [:]
     private var blobFailed: Set<AssetBlobKey> = []
@@ -116,6 +119,15 @@ final class AssetManager {
             meshGpuCounters.failures += 1
             return nil
         }
+    }
+
+    /// Register (or replace) an in-memory mesh for `RenderMeshResource.fbxTemp(name:)`.
+    /// This invalidates any cached GPU buffers for that key.
+    func setFbxTempMesh(name: String, mesh: FBXMeshExtractor.MeshData) {
+        fbxTempMeshes[name] = mesh
+        let key = MeshGPUKey(resource: .fbxTemp(name: name), variant: .rigid)
+        meshGpuCache[key] = nil
+        meshGpuFailed.remove(key)
     }
 
     /// Load a raw asset blob (Data) via locator + IO and cache it.
@@ -428,6 +440,20 @@ final class AssetManager {
                 return makeMeshBuffersSkinned(vertices: vertices, indices: parsed.indices,
                                               vertexLabel: "Mesh.GLB.Skinned.Vertices", indexLabel: "Mesh.GLB.Skinned.Indices")
             }
+
+        case .fbxTemp(let name):
+            guard variant == .rigid else { return nil }
+            guard let mesh = fbxTempMeshes[name] else { return nil }
+            guard mesh.positions.count == mesh.normals.count, !mesh.positions.isEmpty else { return nil }
+
+            let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
+            var vertices: [VertexPCN] = []
+            vertices.reserveCapacity(mesh.positions.count)
+            for i in 0..<mesh.positions.count {
+                vertices.append(VertexPCN(position: mesh.positions[i], color: albedo, normal: mesh.normals[i]))
+            }
+            return makeMeshBuffers(vertices: vertices, indices: mesh.indices,
+                                   vertexLabel: "Mesh.FBXTemp.Vertices", indexLabel: "Mesh.FBXTemp.Indices")
         }
     }
 

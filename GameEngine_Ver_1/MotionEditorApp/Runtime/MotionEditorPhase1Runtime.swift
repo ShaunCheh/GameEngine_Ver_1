@@ -17,6 +17,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var selectedChildJointIndex: Int? = nil
     private var hoveredChildJointIndex: Int? = nil
 
+    // Phase 1: FBX static mesh preview (rigid).
+    private var fbxPreviewMeshName: String? = nil
+
     private struct PanelDragState {
         var jointIndex: Int
         var axis: MotionEditorGizmoAxis
@@ -114,7 +117,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         for e in toolEvents {
             switch e {
             case .fbxImportRunA2_2A:
-                runFbxImportA2_2A(tools: ctx.tools)
+                runFbxImportA2_2A(tools: ctx.tools, assets: ctx.assets)
 
             case .fbxImportClearLog:
                 ctx.tools.clearFbxImportLog()
@@ -595,17 +598,50 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             debugGizmoActiveAxis: activeAxis
         )
 
+        // Optional imported FBX mesh preview (rigid, no skeleton overlay).
+        let previewItems: [RenderItem] = {
+            guard let name = fbxPreviewMeshName else { return [] }
+            var m = matrix_identity_float4x4
+            m.columns.3.x = 1.8 // offset to the right of the skeleton viewer
+            return [
+                RenderItem(
+                    mesh: .fbxTemp(name: name),
+                    shading: .litLambert,
+                    modelMatrix: m,
+                    skinningMode: .none,
+                    jointMatricesModel: nil,
+                    debugDrawAxes: true,
+                    debugDrawSkeleton: false,
+                    debugSkeletonStyle: .lines,
+                    debugSkeletonDepthMode: .overlay,
+                    debugSkeletonPickable: false,
+                    debugSelectedSkeletonBone: nil,
+                    debugSkeletonGizmoJointIndex: nil,
+                    debugSkeletonGizmoFacingMode: .screen,
+                    debugSkeletonGizmoFixedSizeEnabled: false,
+                    debugSkeletonGizmoFixedDiameterPx: 160,
+                    debugHoveredSkeletonBone: nil,
+                    debugSkeletonBaseColor: SIMD3<Float>(1, 1, 1),
+                    debugSkeletonHoverColor: SIMD3<Float>(1, 1, 1),
+                    debugSkeletonSelectedColor: SIMD3<Float>(1, 1, 1),
+                    debugShowSkeletonRotationGizmo: false,
+                    debugGizmoHotAxis: nil,
+                    debugGizmoActiveAxis: nil
+                )
+            ]
+        }()
+
         return RenderFrame(
             camera: cam,
             lighting: lighting,
-            items: [item],
+            items: [item] + previewItems,
             debugLineBatches: [],
             extraPasses: [],
             ui: nil
         )
     }
 
-    private func runFbxImportA2_2A(tools: MotionEditorToolState) {
+    private func runFbxImportA2_2A(tools: MotionEditorToolState, assets: AssetManager) {
         let debugName = "A2/2A.fbx"
         let t0 = CFAbsoluteTimeGetCurrent()
 
@@ -641,6 +677,21 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             tools.appendFbxImportLogLine("[FBXImport] bytes=\(data.count)")
 
             let doc = try FBXBinaryParser.parse(data, debugName: debugName)
+            // Phase 1: extract a best-effort static triangle mesh (rigid).
+            do {
+                let extracted = try FBXMeshExtractor.extractBestMesh(doc: doc)
+                let sum = extracted.summary
+                tools.appendFbxImportLogLine("[FBXMesh] selected id=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) normals=\(sum.hasNormals) uvs=\(sum.hasUVs)")
+                tools.appendFbxImportLogLine("[FBXMesh] bounds min=\(sum.boundsMin) max=\(sum.boundsMax)")
+
+                let tempName = "A2/2A"
+                assets.setFbxTempMesh(name: tempName, mesh: extracted.mesh)
+                fbxPreviewMeshName = tempName
+                tools.appendFbxImportLogLine("[FBXMesh] preview=enabled resource=.fbxTemp(name: \"\(tempName)\")")
+            } catch {
+                tools.appendFbxImportLogLine("[FBXMesh] extract FAILED error=\(error)")
+            }
+
             let lines = FBXDump.makeSummaryLines(doc)
             for l in lines {
                 tools.appendFbxImportLogLine(l)
