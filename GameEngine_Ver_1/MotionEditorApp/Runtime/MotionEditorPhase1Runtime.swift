@@ -20,6 +20,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     // Phase 1: FBX static mesh preview (rigid).
     private var fbxPreviewMeshName: String? = nil
     private var fbxPreviewMeshCenter: SIMD3<Float> = .zero
+    private var fbxPreviewMeshScale: Float = 1.0
 
     private struct PanelDragState {
         var jointIndex: Int
@@ -123,6 +124,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             case .fbxImportClearLog:
                 ctx.tools.clearFbxImportLog()
 
+            case .fbxPreviewScaleCommit:
+                fbxPreviewMeshScale = ctx.tools.getFbxPreviewScale()
+
             case .gizmoSliderBegan, .gizmoSliderChanged, .gizmoSliderEnded:
                 break
             }
@@ -167,7 +171,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         suppressPickOneFrame = true
                     }
 
-                case .fbxImportRunA2_2A, .fbxImportClearLog:
+                case .fbxImportRunA2_2A, .fbxImportClearLog, .fbxPreviewScaleCommit:
                     break
                 }
             }
@@ -604,7 +608,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             guard let name = fbxPreviewMeshName else { return [] }
             // Recenter imported mesh around origin to avoid "axis here, mesh far away".
             let offset = SIMD3<Float>(1.8, 0, 0) // keep it to the right of the skeleton viewer
-            let m = simd_float4x4.translation(offset - fbxPreviewMeshCenter)
+            let s = simd_float4x4.scaleUniform(fbxPreviewMeshScale)
+            let t0 = simd_float4x4.translation(-fbxPreviewMeshCenter)
+            let t1 = simd_float4x4.translation(offset)
+            let m = t1 * s * t0
             return [
                 RenderItem(
                     mesh: .fbxTemp(name: name),
@@ -697,6 +704,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 assets.setFbxTempMesh(name: tempName, mesh: extracted.mesh)
                 fbxPreviewMeshName = tempName
                 tools.appendFbxImportLogLine("[FBXMesh] preview=enabled resource=.fbxTemp(name: \"\(tempName)\")")
+
+                // Sync initial scale from ToolState once a preview mesh becomes available.
+                fbxPreviewMeshScale = tools.getFbxPreviewScale()
             } catch {
                 tools.appendFbxImportLogLine("[FBXMesh] extract FAILED error=\(error)")
             }

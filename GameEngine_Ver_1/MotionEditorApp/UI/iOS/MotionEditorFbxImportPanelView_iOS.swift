@@ -8,6 +8,9 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
 
     private let textView = UITextView()
     private let statusLabel = UILabel()
+    private let scaleLabel = UILabel()
+    private let scaleSlider = UISlider()
+    private var lastScaleCommitTs: CFAbsoluteTime = 0
 
     init(tools: MotionEditorToolState) {
         self.tools = tools
@@ -19,7 +22,13 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
                 self?.setLogText(text)
             }
         }
+        tools.onFbxPreviewScaleChanged = { [weak self] scale in
+            DispatchQueue.main.async {
+                self?.setScaleUI(scale: scale, setSlider: true)
+            }
+        }
         setLogText(tools.getFbxImportLogText())
+        setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
     }
 
     required init?(coder: NSCoder) {
@@ -29,6 +38,9 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
     deinit {
         if tools.onFbxImportLogTextChanged != nil {
             tools.onFbxImportLogTextChanged = nil
+        }
+        if tools.onFbxPreviewScaleChanged != nil {
+            tools.onFbxPreviewScaleChanged = nil
         }
     }
 
@@ -65,6 +77,22 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
         row.spacing = 8
         row.distribution = .fillEqually
 
+        scaleLabel.text = "Scale: 1.00x"
+        scaleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+
+        scaleSlider.minimumValue = 0
+        scaleSlider.maximumValue = 1
+        scaleSlider.isContinuous = true
+        scaleSlider.addTarget(self, action: #selector(onScaleChanged), for: .valueChanged)
+        scaleSlider.addTarget(self, action: #selector(onScaleCommit), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+
+        let scaleRow = UIStackView(arrangedSubviews: [scaleLabel, scaleSlider])
+        scaleRow.axis = .horizontal
+        scaleRow.spacing = 10
+        scaleRow.alignment = .center
+        scaleRow.distribution = .fill
+        scaleLabel.setContentHuggingPriority(.required, for: .horizontal)
+
         textView.isEditable = false
         textView.isSelectable = true
         textView.isScrollEnabled = true
@@ -74,7 +102,7 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
         textView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         textView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
 
-        let stack = UIStackView(arrangedSubviews: [title, row, statusLabel, textView])
+        let stack = UIStackView(arrangedSubviews: [title, row, scaleRow, statusLabel, textView])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -129,6 +157,47 @@ final class MotionEditorFbxImportPanelView_iOS: UIView {
 
     @objc private func onCloseTapped() {
         onRequestClose?()
+    }
+
+    // MARK: - Scale UI
+
+    @objc private func onScaleChanged() {
+        let t = scaleSlider.value
+        let scale = sliderTToScale(t)
+        tools.setFbxPreviewScale(scale)
+
+        // 30Hz throttled commit so Runtime can cache without pulling every frame.
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastScaleCommitTs >= (1.0 / 30.0) {
+            lastScaleCommitTs = now
+            tools.enqueue(.fbxPreviewScaleCommit)
+        }
+    }
+
+    @objc private func onScaleCommit() {
+        lastScaleCommitTs = CFAbsoluteTimeGetCurrent()
+        tools.enqueue(.fbxPreviewScaleCommit)
+    }
+
+    private func setScaleUI(scale: Float, setSlider: Bool) {
+        scaleLabel.text = String(format: "Scale: %.2fx", scale)
+        if setSlider {
+            scaleSlider.value = scaleToSliderT(scale)
+        }
+    }
+
+    // t in [0,1] -> scale in [0.01, 10] using log mapping.
+    private func sliderTToScale(_ t: Float) -> Float {
+        let tt = min(1, max(0, t))
+        let exp = -2.0 + (3.0 * Double(tt)) // log10(0.01)=-2, log10(10)=1
+        return Float(pow(10.0, exp))
+    }
+
+    private func scaleToSliderT(_ scale: Float) -> Float {
+        let s = min(10.0, max(0.01, scale.isFinite ? scale : 1.0))
+        let log10s = log10(Double(s))
+        let t = (log10s - (-2.0)) / 3.0
+        return Float(min(1.0, max(0.0, t)))
     }
 }
 

@@ -26,5 +26,7 @@ enum MotionEditorToolEvent: Equatable {
     case fbxImportRunA2_2A
     /// Clear the FBX import log buffer shown in the left panel.
     case fbxImportClearLog
+    /// Commit the current FBX preview scale from `MotionEditorToolState` to Runtime cache.
+    case fbxPreviewScaleCommit
 }
 

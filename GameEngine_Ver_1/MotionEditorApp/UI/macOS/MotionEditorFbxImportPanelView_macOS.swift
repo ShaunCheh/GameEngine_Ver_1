@@ -7,9 +7,21 @@ final class MotionEditorFbxImportPanelView_macOS: NSView {
     var onRequestClose: (() -> Void)?
 
     private let statusLabel = NSTextField(labelWithString: "")
+    private let scaleLabel = NSTextField(labelWithString: "")
     private let textView = NSTextView()
     private let scrollView = NSScrollView()
     private var lastScrollWidth: CGFloat = -1
+    private var lastScaleCommitTs: CFAbsoluteTime = 0
+
+    private final class FbxScaleSlider: NSSlider {
+        var onMouseUp: (() -> Void)?
+        override func mouseUp(with event: NSEvent) {
+            super.mouseUp(with: event)
+            onMouseUp?()
+        }
+    }
+
+    private let scaleSlider = FbxScaleSlider(value: 0.0, minValue: 0.0, maxValue: 1.0, target: nil, action: nil)
 
     init(tools: MotionEditorToolState) {
         self.tools = tools
@@ -22,7 +34,13 @@ final class MotionEditorFbxImportPanelView_macOS: NSView {
                 self?.setLogText(text)
             }
         }
+        tools.onFbxPreviewScaleChanged = { [weak self] scale in
+            DispatchQueue.main.async {
+                self?.setScaleUI(scale: scale, setSlider: true)
+            }
+        }
         setLogText(tools.getFbxImportLogText())
+        setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
     }
 
     required init?(coder: NSCoder) {
@@ -32,6 +50,9 @@ final class MotionEditorFbxImportPanelView_macOS: NSView {
     deinit {
         if tools.onFbxImportLogTextChanged != nil {
             tools.onFbxImportLogTextChanged = nil
+        }
+        if tools.onFbxPreviewScaleChanged != nil {
+            tools.onFbxPreviewScaleChanged = nil
         }
     }
 
@@ -58,6 +79,22 @@ final class MotionEditorFbxImportPanelView_macOS: NSView {
         statusLabel.stringValue = " "
         statusLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
         statusLabel.textColor = .secondaryLabelColor
+
+        scaleLabel.stringValue = "Scale: 1.00x"
+        scaleLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+        scaleSlider.isContinuous = true
+        scaleSlider.target = self
+        scaleSlider.action = #selector(onScaleChanged)
+        scaleSlider.onMouseUp = { [weak self] in
+            self?.commitScale(force: true)
+        }
+
+        let scaleRow = NSStackView(views: [scaleLabel, scaleSlider])
+        scaleRow.orientation = .horizontal
+        scaleRow.spacing = 10
+        scaleRow.distribution = .fill
+        scaleRow.alignment = .centerY
 
         let btnRun = makeButton(title: "Run (2A.fbx)", action: #selector(onRunClicked))
         let btnClear = makeButton(title: "Clear", action: #selector(onClearClicked))
@@ -97,6 +134,7 @@ final class MotionEditorFbxImportPanelView_macOS: NSView {
 
         stack.addArrangedSubview(title)
         stack.addArrangedSubview(row)
+        stack.addArrangedSubview(scaleRow)
         stack.addArrangedSubview(statusLabel)
         stack.addArrangedSubview(scrollView)
 
@@ -163,6 +201,43 @@ final class MotionEditorFbxImportPanelView_macOS: NSView {
 
     @objc private func onCloseClicked() {
         onRequestClose?()
+    }
+
+    // MARK: - Scale UI
+
+    @objc private func onScaleChanged() {
+        let t = Float(scaleSlider.doubleValue)
+        let scale = sliderTToScale(t)
+        tools.setFbxPreviewScale(scale)
+        commitScale(force: false)
+    }
+
+    private func commitScale(force: Bool) {
+        let now = CFAbsoluteTimeGetCurrent()
+        if force || (now - lastScaleCommitTs >= (1.0 / 30.0)) {
+            lastScaleCommitTs = now
+            tools.enqueue(.fbxPreviewScaleCommit)
+        }
+    }
+
+    private func setScaleUI(scale: Float, setSlider: Bool) {
+        scaleLabel.stringValue = String(format: "Scale: %.2fx", scale)
+        if setSlider {
+            scaleSlider.doubleValue = Double(scaleToSliderT(scale))
+        }
+    }
+
+    private func sliderTToScale(_ t: Float) -> Float {
+        let tt = min(1, max(0, t))
+        let exp = -2.0 + (3.0 * Double(tt))
+        return Float(pow(10.0, exp))
+    }
+
+    private func scaleToSliderT(_ scale: Float) -> Float {
+        let s = min(10.0, max(0.01, scale.isFinite ? scale : 1.0))
+        let log10s = log10(Double(s))
+        let t = (log10s - (-2.0)) / 3.0
+        return Float(min(1.0, max(0.0, t)))
     }
 }
 

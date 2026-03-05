@@ -21,6 +21,10 @@ final class MotionEditorToolState {
     private var fbxImportLogTextCache: String = ""
     private var fbxImportLogMaxLines: Int = 2000
 
+    // MARK: - FBX preview parameters
+
+    private var fbxPreviewScale: Float = 1.0
+
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
     var onSelectedJointChanged: ((Int?) -> Void)?
@@ -30,6 +34,7 @@ final class MotionEditorToolState {
     var onGizmoFixedDiameterPxChanged: ((Float) -> Void)?
     var onSkeletonStyleModeChanged: ((SkeletonStyleMode) -> Void)?
     var onFbxImportLogTextChanged: ((String) -> Void)?
+    var onFbxPreviewScaleChanged: ((Float) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -94,6 +99,28 @@ final class MotionEditorToolState {
         }()
 
         if let newText { onFbxImportLogTextChanged?(newText) }
+    }
+
+    // MARK: - FBX preview scale
+
+    func getFbxPreviewScale() -> Float {
+        lock.lock(); defer { lock.unlock() }
+        return fbxPreviewScale
+    }
+
+    func setFbxPreviewScale(_ scale: Float) {
+        let clamped: Float = {
+            let s = scale.isFinite ? scale : fbxPreviewScale
+            return min(10.0, max(0.01, s))
+        }()
+
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if abs(fbxPreviewScale - clamped) < 1e-4 { return false }
+            fbxPreviewScale = clamped
+            return true
+        }()
+        if changed { onFbxPreviewScaleChanged?(clamped) }
     }
 
     func getSelectedJointIndex() -> Int? {

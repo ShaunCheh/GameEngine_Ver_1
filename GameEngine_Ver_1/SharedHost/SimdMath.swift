@@ -8,6 +8,16 @@ extension simd_float4x4 {
         return m
     }
 
+    /// Uniform scale matrix (column-major).
+    static func scaleUniform(_ s: Float) -> simd_float4x4 {
+        let ss = s.isFinite ? s : 1.0
+        let col0 = SIMD4<Float>(ss, 0, 0, 0)
+        let col1 = SIMD4<Float>(0, ss, 0, 0)
+        let col2 = SIMD4<Float>(0, 0, ss, 0)
+        let col3 = SIMD4<Float>(0, 0, 0, 1)
+        return simd_float4x4(col0, col1, col2, col3)
+    }
+
     /// Rotation matrix from a quaternion (column-major).
     static func rotation(_ q: simd_quatf) -> simd_float4x4 {
         let qq = simd_normalize(q)
