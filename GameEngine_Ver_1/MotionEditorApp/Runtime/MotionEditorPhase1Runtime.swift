@@ -1005,34 +1005,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         tools.appendFbxImportLogLine("[FBXMesh] placement=fbxModelTransforms (no grid normalization)")
 
-        if isFinite3(worldMin), isFinite3(worldMax),
-           worldMin.x <= worldMax.x, worldMin.y <= worldMax.y, worldMin.z <= worldMax.z {
-            let centerWorld = (worldMin + worldMax) * 0.5
-            let d = worldMax - worldMin
-            let extent = max(d.x, max(d.y, d.z))
-            orbitRig.target = centerWorld
-            let desiredDistance = max(orbitRig.distance, max(3.0, extent * 1.25))
-            orbitRig.distance = desiredDistance
-            fbxPreviewMeshCenter = centerWorld
-
-            // Keep farZ large enough so the fitted target isn't clipped.
-            // If farZ is too small relative to distance, the entire model can disappear.
-            let desiredFar = max(lens.farZ, desiredDistance * 2.5)
-            let clampedFar = min(max(desiredFar, 2000.0), 2_000_000.0)
-            if clampedFar != lens.farZ {
-                lens.farZ = clampedFar
-            }
-            tools.appendFbxImportLogLine(
-                "[FBXCamFit]"
-                + " center=\(centerWorld)"
-                + " extent=\(extent)"
-                + " distance=\(desiredDistance)"
-                + " farZ=\(lens.farZ)"
-                + (desiredFar != clampedFar ? " FAR_CLAMP" : "")
-            )
-        } else {
-            tools.appendFbxImportLogLine("[FBXCamFit] skip (invalid world bounds) worldMin=\(worldMin) worldMax=\(worldMax)")
-        }
+        // FBX import should NOT auto-fit/auto-focus the camera.
+        // Keep orbitRig/lens unchanged; user controls the camera manually.
+        fbxPreviewMeshCenter = .zero
 
         let listItems: [MotionEditorToolState.FbxPreviewMeshListItem] = fbxPreviewMeshes.enumerated().map { (i, e) in
             let dn = e.modelName ?? "geoId=\(e.geometryId)"
