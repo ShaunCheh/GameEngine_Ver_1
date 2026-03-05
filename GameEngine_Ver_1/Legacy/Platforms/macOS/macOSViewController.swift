@@ -155,7 +155,7 @@ final class macOSMTKContentView: MTKView {
         }
         // Invert macOS scroll deltas for direct-manipulation grab-pan feel.
         // Note: horizontal/vertical can feel different on trackpad; tune signs here.
-        ingress?.onScrollLogical(.init(x: event.scrollingDeltaX, y: -event.scrollingDeltaY))
+        ingress?.onScrollLogical(.init(x: -event.scrollingDeltaX, y: -event.scrollingDeltaY))
     }
 
     // MARK: - Trackpad gestures
