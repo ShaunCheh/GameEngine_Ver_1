@@ -8,7 +8,7 @@ enum FBXBinaryParser {
         case badMagic(debugName: String)
         case unsupportedVersion(version: Int, debugName: String)
         case corrupt(message: String, debugName: String, nodePath: String?)
-        case compressedArrayDecodeFailed(debugName: String, nodePath: String, type: Character, compressedBytes: Int, elementCount: Int, expectedBytes: Int, decodedBytes: Int)
+        case compressedArrayDecodeFailed(debugName: String, nodePath: String, type: Character, compressedBytes: Int, elementCount: Int, expectedBytes: Int, decodedBytes: Int, zlibRC: Int32, windowBits: Int32, prefixHex: String)
 
         var description: String {
             switch self {
@@ -23,8 +23,8 @@ enum FBXBinaryParser {
                     return "FBX corrupt: \(msg) file=\(n) nodePath=\(path)"
                 }
                 return "FBX corrupt: \(msg) file=\(n)"
-            case .compressedArrayDecodeFailed(let n, let path, let type, let compressedBytes, let count, let expectedBytes, let decodedBytes):
-                return "FBX compressed array decode failed: type=\(type) bytes=\(compressedBytes) count=\(count) expectedBytes=\(expectedBytes) decodedBytes=\(decodedBytes) file=\(n) nodePath=\(path)"
+            case .compressedArrayDecodeFailed(let n, let path, let type, let compressedBytes, let count, let expectedBytes, let decodedBytes, let rc, let wb, let hex):
+                return "FBX compressed array decode failed: type=\(type) bytes=\(compressedBytes) count=\(count) expectedBytes=\(expectedBytes) decodedBytes=\(decodedBytes) zlibRC=\(rc) windowBits=\(wb) prefix=\(hex) file=\(n) nodePath=\(path)"
             }
         }
     }
@@ -266,7 +266,7 @@ enum FBXBinaryParser {
         let a = decodeBufferCompression(compressed)
         if a.decodedBytes == expectedBytes { return a.out }
 
-        // Attempt B: robust fallback using zlib inflate with different windowBits.
+        // Attempt B: robust fallback using zlib inflate with different windowBits (streaming, dynamic output).
         //
         // FBX binary arrays are documented as "zlib compressed" but in the wild the payload sometimes behaves like:
         // - zlib stream (RFC1950)              -> windowBits = 15
@@ -274,24 +274,47 @@ enum FBXBinaryParser {
         // - gzip stream (RFC1952)              -> windowBits = 15+32
         //
         // Using libz here is more tolerant than `compression_decode_buffer` in practice.
-        let b = decodeBufferZlibInflate(compressed, expectedBytes: expectedBytes, windowBits: 15)
-        if b.decodedBytes == expectedBytes { return b.out }
+        let prefixHex = hexPrefix(compressed, maxBytes: 16)
 
-        let c = decodeBufferZlibInflate(compressed, expectedBytes: expectedBytes, windowBits: -15)
-        if c.decodedBytes == expectedBytes { return c.out }
+        let b = decodeBufferZlibInflateAll(compressed, windowBits: 15)
+        if b.rc == Z_STREAM_END, b.out.count == expectedBytes { return b.out }
 
-        let d = decodeBufferZlibInflate(compressed, expectedBytes: expectedBytes, windowBits: 15 + 32)
-        if d.decodedBytes == expectedBytes { return d.out }
+        let c = decodeBufferZlibInflateAll(compressed, windowBits: -15)
+        if c.rc == Z_STREAM_END, c.out.count == expectedBytes { return c.out }
+
+        let d = decodeBufferZlibInflateAll(compressed, windowBits: 15 + 32)
+        if d.rc == Z_STREAM_END, d.out.count == expectedBytes { return d.out }
 
         // As a last attempt, if this looks like a zlib stream, try stripping zlib header+adler and inflate as raw.
         if looksLikeZlibHeader(compressed), compressed.count > 6 {
             let raw = compressed.subdata(in: 2..<(compressed.count - 4))
-            let e = decodeBufferZlibInflate(raw, expectedBytes: expectedBytes, windowBits: -15)
-            if e.decodedBytes == expectedBytes { return e.out }
+            let e = decodeBufferZlibInflateAll(raw, windowBits: -15)
+            if e.rc == Z_STREAM_END, e.out.count == expectedBytes { return e.out }
+
+            // Prefer error details from the stripped attempt if it made progress.
+            if e.out.count > 0 || e.rc != Z_OK {
+                throw FBXError.compressedArrayDecodeFailed(
+                    debugName: debugName,
+                    nodePath: nodePath,
+                    type: type,
+                    compressedBytes: compressed.count,
+                    elementCount: elementCount,
+                    expectedBytes: expectedBytes,
+                    decodedBytes: e.out.count,
+                    zlibRC: e.rc,
+                    windowBits: -15,
+                    prefixHex: prefixHex
+                )
+            }
         }
 
-        // Report the "best" decoded bytes among attempts for diagnostics.
-        let best = max(a.decodedBytes, b.decodedBytes, c.decodedBytes, d.decodedBytes)
+        // Prefer the attempt with the largest decoded output (if any), otherwise prefer a non-OK rc.
+        let attempts = [b, c, d]
+        let best = attempts.max { (lhs, rhs) -> Bool in
+            if lhs.out.count != rhs.out.count { return lhs.out.count < rhs.out.count }
+            return lhs.rc == Z_STREAM_END ? false : (lhs.rc == Z_OK && rhs.rc != Z_OK)
+        } ?? b
+
         throw FBXError.compressedArrayDecodeFailed(
             debugName: debugName,
             nodePath: nodePath,
@@ -299,14 +322,14 @@ enum FBXBinaryParser {
             compressedBytes: compressed.count,
             elementCount: elementCount,
             expectedBytes: expectedBytes,
-            decodedBytes: best
+            decodedBytes: best.out.count,
+            zlibRC: best.rc,
+            windowBits: best.windowBits,
+            prefixHex: prefixHex
         )
     }
 
-    private static func decodeBufferZlibInflate(_ src: Data, expectedBytes: Int, windowBits: Int32) -> (decodedBytes: Int, out: Data) {
-        if expectedBytes <= 0 { return (0, Data()) }
-        var out = Data(count: expectedBytes)
-
+    private static func decodeBufferZlibInflateAll(_ src: Data, windowBits: Int32) -> (rc: Int32, windowBits: Int32, out: Data) {
         var stream = z_stream()
         stream.zalloc = nil
         stream.zfree = nil
@@ -314,39 +337,49 @@ enum FBXBinaryParser {
 
         let initRc = inflateInit2_(&stream, windowBits, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
         if initRc != Z_OK {
-            return (0, out)
+            return (initRc, windowBits, Data())
         }
         defer { inflateEnd(&stream) }
 
-        let decodedBytes: Int = out.withUnsafeMutableBytes { dstRaw in
-            src.withUnsafeBytes { srcRaw in
-                guard let dstBase = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                      let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
-                else { return 0 }
+        var out = Data()
+        out.reserveCapacity(min(max(1024, src.count * 2), 8 * 1024 * 1024))
 
-                stream.next_in = UnsafeMutablePointer<UInt8>(mutating: srcBase)
-                stream.avail_in = uInt(src.count)
-                stream.next_out = dstBase
-                stream.avail_out = uInt(expectedBytes)
+        let chunkSize = 64 * 1024
 
-                while true {
-                    let rc = inflate(&stream, Z_FINISH)
-                    if rc == Z_STREAM_END {
-                        break
-                    }
-                    if rc == Z_OK {
-                        // Need more output space, but we intentionally cap at expectedBytes.
-                        break
-                    }
-                    // Error.
-                    return 0
+        let rcFinal: Int32 = src.withUnsafeBytes { srcRaw in
+            guard let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return Z_DATA_ERROR }
+            stream.next_in = UnsafeMutablePointer<UInt8>(mutating: srcBase)
+            stream.avail_in = uInt(src.count)
+
+            while true {
+                let baseOutCount = out.count
+                out.count += chunkSize
+                let rc: Int32 = out.withUnsafeMutableBytes { dstRaw in
+                    guard let dstBase = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return Z_MEM_ERROR }
+                    stream.next_out = dstBase.advanced(by: baseOutCount)
+                    stream.avail_out = uInt(chunkSize)
+                    return inflate(&stream, Z_NO_FLUSH)
                 }
 
-                return expectedBytes - Int(stream.avail_out)
+                // Shrink by unused.
+                let wrote = chunkSize - Int(stream.avail_out)
+                out.count = baseOutCount + max(0, wrote)
+
+                if rc == Z_STREAM_END {
+                    return rc
+                }
+                if rc != Z_OK {
+                    return rc
+                }
+                // Need more output if avail_out == 0, or continue while input remains.
+                if stream.avail_in == 0 && stream.avail_out > 0 {
+                    // No more input and not ended -> likely truncated stream.
+                    return Z_DATA_ERROR
+                }
             }
         }
 
-        return (decodedBytes, out)
+        return (rcFinal, windowBits, out)
     }
 
     private static func readArrayInt32(_ r: inout Reader, debugName: String, nodePath: String) throws -> [Int32] {
@@ -534,6 +567,18 @@ private func looksLikeZlibHeader(_ data: Data) -> Bool {
     // Common zlib CMF for deflate is 0x78. Still validate checksum rule.
     let header = (cmf << 8) | flg
     return (header % 31) == 0
+}
+
+private func hexPrefix(_ data: Data, maxBytes: Int) -> String {
+    let n = min(max(0, maxBytes), data.count)
+    if n == 0 { return "" }
+    let bytes = data.prefix(n)
+    var s = ""
+    s.reserveCapacity(n * 2)
+    for b in bytes {
+        s += String(format: "%02x", b)
+    }
+    return s
 }
 
 private enum ASCII {
