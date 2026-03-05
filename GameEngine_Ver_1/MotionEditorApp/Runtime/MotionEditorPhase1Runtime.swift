@@ -702,6 +702,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private func runFbxImportA2_2A(tools: MotionEditorToolState, assets: AssetManager) {
         let debugName = "A2/2A.fbx"
         let t0 = CFAbsoluteTimeGetCurrent()
+        let runId = Int((t0 * 1000.0).rounded())
 
         // Reset selection/UI list immediately so the panel reflects the new run.
         tools.setFbxPreviewMeshList([])
@@ -709,6 +710,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         fbxPreviewSelectedMeshIndex = nil
 
         tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
+        tools.appendFbxImportLogLine("[FBXImport] runId=\(runId)")
         tools.appendFbxImportLogLine("[FBXImport] features: zlibArrays=enabled")
 
         let candidates: [String?] = [
@@ -761,11 +763,19 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     let tempName = "A2/2A#\(i)"
                     let localCenter = (sum.boundsMin + sum.boundsMax) * 0.5
                     let boundsFinite = isFinite3(sum.boundsMin) && isFinite3(sum.boundsMax) && isFinite3(localCenter)
+                    let diag = makeMeshDiag(mesh: one.mesh)
+
+                    tools.appendFbxImportLogLine(
+                        "[FBXMeshGate] runId=\(runId) #\(i) include=\(boundsFinite) tempName=\(tempName) geoId=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) boundsMin=\(sum.boundsMin) boundsMax=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)"
+                    )
                     if !boundsFinite {
-                        let diag = makeMeshDiag(mesh: one.mesh)
-                        tools.appendFbxImportLogLine("[FBXMesh] #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)")
+                        tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)")
                     } else {
                         assets.setFbxTempMesh(name: tempName, mesh: one.mesh)
+                        let gpuOk = assets.getOrLoadMeshGPU(resource: .fbxTemp(name: tempName), variant: .rigid) != nil
+                        if !gpuOk {
+                            tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) WARN gpuLoadFailed resource=.fbxTemp(name: \"\(tempName)\") pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)")
+                        }
                         let geoId = sum.geometryId
                         let modelId = placement?.modelIdByGeometryId[geoId]
                         let modelName = modelId.flatMap { placement?.modelNameById[$0] }
@@ -825,6 +835,16 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     )
                 }
                 tools.setFbxPreviewMeshList(listItems)
+                tools.appendFbxImportLogLine("[FBXMeshList] runId=\(runId) count=\(listItems.count)")
+                if !listItems.isEmpty {
+                    for (i, it) in listItems.enumerated() {
+                        if i < 32 {
+                            tools.appendFbxImportLogLine("[FBXMeshList] runId=\(runId) #\(i) res=\(it.resourceName) display=\(it.displayName) tris=\(it.triangleCount)")
+                        } else if i == 32 {
+                            tools.appendFbxImportLogLine("[FBXMeshList] runId=\(runId) ... (truncated)")
+                        }
+                    }
+                }
 
                 // Select mesh: keep prior selection if valid, else pick the largest visible mesh.
                 let preferred = tools.getFbxPreviewSelectedMeshIndex()
