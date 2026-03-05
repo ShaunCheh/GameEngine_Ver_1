@@ -80,6 +80,26 @@ enum FBXMeshExtractor {
         return try extractMeshFromGeometryNode(first)
     }
 
+    /// Extract all mesh Geometry nodes as rigid triangle meshes (Phase 1).
+    ///
+    /// Notes:
+    /// - This returns **one MeshData per Geometry node** (no Model transform application yet).
+    /// - Some Geometry nodes may fail extraction; the caller can decide whether to be strict.
+    static func extractAllMeshes(doc: FBXDocument) throws -> [(mesh: MeshData, summary: MeshSummary)] {
+        guard let objects = doc.findFirst(path: ["Objects"]) else { throw ExtractError.objectsMissing }
+        let geos = objects.children(named: "Geometry")
+        guard !geos.isEmpty else { throw ExtractError.noGeometry }
+
+        var out: [(mesh: MeshData, summary: MeshSummary)] = []
+        out.reserveCapacity(geos.count)
+        for g in geos {
+            guard isMeshGeometry(g) else { continue }
+            let one = try extractMeshFromGeometryNode(g)
+            out.append(one)
+        }
+        return out
+    }
+
     // MARK: - Geometry extraction
 
     private struct LayerNormals {

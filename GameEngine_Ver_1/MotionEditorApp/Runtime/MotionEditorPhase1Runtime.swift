@@ -21,6 +21,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewMeshName: String? = nil
     private var fbxPreviewMeshCenter: SIMD3<Float> = .zero
     private var fbxPreviewMeshScale: Float = 1.0
+    private struct FbxPreviewMeshEntry {
+        var name: String
+        var center: SIMD3<Float>
+        var boundsMin: SIMD3<Float>
+        var boundsMax: SIMD3<Float>
+        var triangleCount: Int
+    }
+    private var fbxPreviewMeshes: [FbxPreviewMeshEntry] = []
 
     private struct PanelDragState {
         var jointIndex: Int
@@ -605,40 +613,64 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         // Optional imported FBX mesh preview (rigid, no skeleton overlay).
         let previewItems: [RenderItem] = {
-            guard let name = fbxPreviewMeshName else { return [] }
-            // Recenter imported mesh around origin to avoid "axis here, mesh far away".
-            let offset = SIMD3<Float>(1.8, 0, 0) // keep it to the right of the skeleton viewer
+            guard !fbxPreviewMeshes.isEmpty else { return [] }
+
+            // Layout: place meshes in a simple grid on XZ plane.
+            let cols = 4
+            let maxExtent: Float = {
+                var m: Float = 1
+                for e in fbxPreviewMeshes {
+                    let d = e.boundsMax - e.boundsMin
+                    m = max(m, max(d.x, max(d.y, d.z)))
+                }
+                return m
+            }()
+            let spacing = max(0.5, maxExtent * 1.35) * max(0.25, fbxPreviewMeshScale)
+            let base = SIMD3<Float>(1.8, 0, 0) // keep it to the right of the skeleton viewer
+
             let s = simd_float4x4.scaleUniform(fbxPreviewMeshScale)
-            let t0 = simd_float4x4.translation(-fbxPreviewMeshCenter)
-            let t1 = simd_float4x4.translation(offset)
-            let m = t1 * s * t0
-            return [
-                RenderItem(
-                    mesh: .fbxTemp(name: name),
-                    // Use unlit first to validate geometry independent of normal mapping.
-                    shading: .unlitVertexColor,
-                    modelMatrix: m,
-                    skinningMode: .none,
-                    jointMatricesModel: nil,
-                    debugDrawAxes: true,
-                    debugDrawSkeleton: false,
-                    debugSkeletonStyle: .lines,
-                    debugSkeletonDepthMode: .overlay,
-                    debugSkeletonPickable: false,
-                    debugSelectedSkeletonBone: nil,
-                    debugSkeletonGizmoJointIndex: nil,
-                    debugSkeletonGizmoFacingMode: .screen,
-                    debugSkeletonGizmoFixedSizeEnabled: false,
-                    debugSkeletonGizmoFixedDiameterPx: 160,
-                    debugHoveredSkeletonBone: nil,
-                    debugSkeletonBaseColor: SIMD3<Float>(1, 1, 1),
-                    debugSkeletonHoverColor: SIMD3<Float>(1, 1, 1),
-                    debugSkeletonSelectedColor: SIMD3<Float>(1, 1, 1),
-                    debugShowSkeletonRotationGizmo: false,
-                    debugGizmoHotAxis: nil,
-                    debugGizmoActiveAxis: nil
+
+            var items: [RenderItem] = []
+            items.reserveCapacity(fbxPreviewMeshes.count)
+
+            for (i, e) in fbxPreviewMeshes.enumerated() {
+                let col = i % cols
+                let row = i / cols
+                let offset = base + SIMD3<Float>(Float(col) * spacing, 0, Float(row) * spacing)
+                let t0 = simd_float4x4.translation(-e.center)
+                let t1 = simd_float4x4.translation(offset)
+                let m = t1 * s * t0
+
+                items.append(
+                    RenderItem(
+                        mesh: .fbxTemp(name: e.name),
+                        // Use unlit first to validate geometry independent of normal mapping.
+                        shading: .unlitVertexColor,
+                        modelMatrix: m,
+                        skinningMode: .none,
+                        jointMatricesModel: nil,
+                        debugDrawAxes: true,
+                        debugDrawSkeleton: false,
+                        debugSkeletonStyle: .lines,
+                        debugSkeletonDepthMode: .overlay,
+                        debugSkeletonPickable: false,
+                        debugSelectedSkeletonBone: nil,
+                        debugSkeletonGizmoJointIndex: nil,
+                        debugSkeletonGizmoFacingMode: .screen,
+                        debugSkeletonGizmoFixedSizeEnabled: false,
+                        debugSkeletonGizmoFixedDiameterPx: 160,
+                        debugHoveredSkeletonBone: nil,
+                        debugSkeletonBaseColor: SIMD3<Float>(1, 1, 1),
+                        debugSkeletonHoverColor: SIMD3<Float>(1, 1, 1),
+                        debugSkeletonSelectedColor: SIMD3<Float>(1, 1, 1),
+                        debugShowSkeletonRotationGizmo: false,
+                        debugGizmoHotAxis: nil,
+                        debugGizmoActiveAxis: nil
+                    )
                 )
-            ]
+            }
+
+            return items
         }()
 
         return RenderFrame(
@@ -687,26 +719,64 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             tools.appendFbxImportLogLine("[FBXImport] bytes=\(data.count)")
 
             let doc = try FBXBinaryParser.parse(data, debugName: debugName)
-            // Phase 1: extract a best-effort static triangle mesh (rigid).
+            // Phase 1: extract static triangle meshes (rigid) from all Geometry nodes.
             do {
-                let extracted = try FBXMeshExtractor.extractBestMesh(doc: doc)
-                let sum = extracted.summary
-                tools.appendFbxImportLogLine("[FBXMesh] selected id=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) normals=\(sum.hasNormals) uvs=\(sum.hasUVs)")
-                tools.appendFbxImportLogLine("[FBXMesh] bounds min=\(sum.boundsMin) max=\(sum.boundsMax)")
-                let center = (sum.boundsMin + sum.boundsMax) * 0.5
-                fbxPreviewMeshCenter = center
-                tools.appendFbxImportLogLine("[FBXMesh] center=\(center)")
+                let extractedAll = try FBXMeshExtractor.extractAllMeshes(doc: doc)
+                tools.appendFbxImportLogLine("[FBXMesh] extractedMeshes=\(extractedAll.count)")
 
-                let diag = makeMeshDiag(mesh: extracted.mesh)
-                tools.appendFbxImportLogLine("[FBXMeshDiag] nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)/\(max(1, sum.triangleCount))")
+                // Clear previous preview list; keep the last single-mesh fields for compatibility.
+                fbxPreviewMeshes.removeAll(keepingCapacity: true)
+                fbxPreviewMeshName = nil
 
-                let tempName = "A2/2A"
-                assets.setFbxTempMesh(name: tempName, mesh: extracted.mesh)
-                fbxPreviewMeshName = tempName
-                tools.appendFbxImportLogLine("[FBXMesh] preview=enabled resource=.fbxTemp(name: \"\(tempName)\")")
+                // Register each mesh as its own temp resource name.
+                var maxTris = 0
+                var maxTrisIndex: Int? = nil
 
-                // Sync initial scale from ToolState once a preview mesh becomes available.
+                for (i, one) in extractedAll.enumerated() {
+                    let sum = one.summary
+                    let center = (sum.boundsMin + sum.boundsMax) * 0.5
+                    let tempName = "A2/2A#\(i)"
+                    assets.setFbxTempMesh(name: tempName, mesh: one.mesh)
+
+                    fbxPreviewMeshes.append(
+                        FbxPreviewMeshEntry(
+                            name: tempName,
+                            center: center,
+                            boundsMin: sum.boundsMin,
+                            boundsMax: sum.boundsMax,
+                            triangleCount: sum.triangleCount
+                        )
+                    )
+
+                    // Log a compact per-mesh line (cap to avoid spamming).
+                    if i < 24 {
+                        tools.appendFbxImportLogLine("[FBXMesh] #\(i) id=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) normals=\(sum.hasNormals) uvs=\(sum.hasUVs)")
+                    } else if i == 24 {
+                        tools.appendFbxImportLogLine("[FBXMesh] ... (truncated)")
+                    }
+
+                    if sum.triangleCount > maxTris {
+                        maxTris = sum.triangleCount
+                        maxTrisIndex = i
+                    }
+                }
+
+                // Keep a "selected" mesh for legacy fields/diagnostics: choose largest triangle mesh.
+                if let idx = maxTrisIndex, idx < fbxPreviewMeshes.count {
+                    fbxPreviewMeshName = fbxPreviewMeshes[idx].name
+                    fbxPreviewMeshCenter = fbxPreviewMeshes[idx].center
+                    tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(idx) resource=.fbxTemp(name: \"\(fbxPreviewMeshes[idx].name)\")")
+                }
+
+                // Sync initial scale from ToolState once preview meshes become available.
                 fbxPreviewMeshScale = tools.getFbxPreviewScale()
+
+                // Optional diag: run on the selected (largest) mesh only.
+                if let idx = maxTrisIndex, idx < extractedAll.count {
+                    let diag = makeMeshDiag(mesh: extractedAll[idx].mesh)
+                    let triCount = max(1, extractedAll[idx].summary.triangleCount)
+                    tools.appendFbxImportLogLine("[FBXMeshDiag] selected nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)/\(triCount)")
+                }
             } catch {
                 tools.appendFbxImportLogLine("[FBXMesh] extract FAILED error=\(error)")
             }
