@@ -756,10 +756,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 var bestListIndex: Int? = nil
                 var bestListTris: Int = -1
 
-                // Track overall world bounds for camera targeting (using Model transforms).
-                var worldMin = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude)
-                var worldMax = SIMD3<Float>(repeating: -Float.greatestFiniteMagnitude)
-
                 for (i, one) in extractedAll.enumerated() {
                     let sum = one.summary
                     let tempName = "A2/2A#\(i)"
@@ -774,28 +770,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         let modelId = placement?.modelIdByGeometryId[geoId]
                         let modelName = modelId.flatMap { placement?.modelNameById[$0] }
                         let modelGlobal = modelId.flatMap { placement?.modelGlobalById[$0] } ?? matrix_identity_float4x4
-
-                        // Expand overall world bounds using transformed local AABB corners.
-                        let bmin = sum.boundsMin
-                        let bmax = sum.boundsMax
-                        let corners: [SIMD3<Float>] = [
-                            SIMD3<Float>(bmin.x, bmin.y, bmin.z),
-                            SIMD3<Float>(bmax.x, bmin.y, bmin.z),
-                            SIMD3<Float>(bmin.x, bmax.y, bmin.z),
-                            SIMD3<Float>(bmax.x, bmax.y, bmin.z),
-                            SIMD3<Float>(bmin.x, bmin.y, bmax.z),
-                            SIMD3<Float>(bmax.x, bmin.y, bmax.z),
-                            SIMD3<Float>(bmin.x, bmax.y, bmax.z),
-                            SIMD3<Float>(bmax.x, bmax.y, bmax.z),
-                        ]
-                        for c in corners {
-                            let p4 = modelGlobal * SIMD4<Float>(c.x, c.y, c.z, 1)
-                            let p = SIMD3<Float>(p4.x, p4.y, p4.z)
-                            if isFinite3(p) {
-                                worldMin = simd_min(worldMin, p)
-                                worldMax = simd_max(worldMax, p)
-                            }
-                        }
 
                         fbxPreviewMeshes.append(
                             FbxPreviewMeshEntry(
@@ -839,17 +813,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
                 // Use original FBX placement (Model transforms), not the debug grid normalization.
                 tools.appendFbxImportLogLine("[FBXMesh] placement=fbxModelTransforms (no grid normalization)")
-
-                // Focus camera on imported content (placement may be far from origin).
-                if isFinite3(worldMin), isFinite3(worldMax),
-                   worldMin.x <= worldMax.x, worldMin.y <= worldMax.y, worldMin.z <= worldMax.z {
-                    let centerWorld = (worldMin + worldMax) * 0.5
-                    let d = worldMax - worldMin
-                    let extent = max(d.x, max(d.y, d.z))
-                    orbitRig.target = centerWorld
-                    orbitRig.distance = max(orbitRig.distance, max(3.0, extent * 1.25))
-                    fbxPreviewMeshCenter = centerWorld
-                }
 
                 // Publish mesh list to panel UI.
                 let listItems: [MotionEditorToolState.FbxPreviewMeshListItem] = fbxPreviewMeshes.enumerated().map { (i, e) in
