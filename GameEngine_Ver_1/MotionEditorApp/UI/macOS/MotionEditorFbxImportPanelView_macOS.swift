@@ -17,6 +17,9 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
     private var lastScrollWidth: CGFloat = -1
     private var lastScaleCommitTs: CFAbsoluteTime = 0
 
+    private let skinnedCheck = NSButton(checkboxWithTitle: "Skinned Preview", target: nil, action: nil)
+    private let testPoseCheck = NSButton(checkboxWithTitle: "Test Pose (auto rotate)", target: nil, action: nil)
+
     private final class FbxScaleSlider: NSSlider {
         var onMouseUp: (() -> Void)?
         override func mouseUp(with event: NSEvent) {
@@ -55,8 +58,20 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
                 self?.syncMeshSelectionUI()
             }
         }
+        tools.onFbxPreviewSkinnedEnabledChanged = { [weak self] on in
+            DispatchQueue.main.async {
+                self?.setSkinnedUI(on: on)
+            }
+        }
+        tools.onFbxPreviewAutoTestPoseEnabledChanged = { [weak self] on in
+            DispatchQueue.main.async {
+                self?.setTestPoseUI(on: on)
+            }
+        }
         setLogText(tools.getFbxImportLogText())
         setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
+        setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
+        setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
         meshList = tools.getFbxPreviewMeshList()
         selectedMeshIndex = tools.getFbxPreviewSelectedMeshIndex()
         meshTableView.reloadData()
@@ -79,6 +94,12 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         }
         if tools.onFbxPreviewSelectedMeshIndexChanged != nil {
             tools.onFbxPreviewSelectedMeshIndexChanged = nil
+        }
+        if tools.onFbxPreviewSkinnedEnabledChanged != nil {
+            tools.onFbxPreviewSkinnedEnabledChanged = nil
+        }
+        if tools.onFbxPreviewAutoTestPoseEnabledChanged != nil {
+            tools.onFbxPreviewAutoTestPoseEnabledChanged = nil
         }
     }
 
@@ -128,6 +149,17 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         let btnClose = makeButton(title: "Close", action: #selector(onCloseClicked))
 
         let row = NSStackView(views: [btnRun, btnClear, btnCopy, btnClose])
+        skinnedCheck.target = self
+        skinnedCheck.action = #selector(onSkinnedToggled)
+        testPoseCheck.target = self
+        testPoseCheck.action = #selector(onTestPoseToggled)
+
+        let togglesRow = NSStackView(views: [skinnedCheck, testPoseCheck])
+        togglesRow.orientation = .horizontal
+        togglesRow.spacing = 12
+        togglesRow.distribution = .fill
+        togglesRow.alignment = .centerY
+
         row.orientation = .horizontal
         row.spacing = 8
         row.distribution = .fillEqually
@@ -178,6 +210,7 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         stack.addArrangedSubview(title)
         stack.addArrangedSubview(row)
         stack.addArrangedSubview(scaleRow)
+        stack.addArrangedSubview(togglesRow)
         stack.addArrangedSubview(statusLabel)
         stack.addArrangedSubview(meshScrollView)
         stack.addArrangedSubview(scrollView)
@@ -229,6 +262,20 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         tools.appendFbxImportLogLine("[UI] enqueue fbxImportRunA2_2A")
         tools.enqueue(.fbxImportRunA2_2A)
         statusLabel.stringValue = "Running..."
+    }
+
+    @objc private func onSkinnedToggled() {
+        let on = (skinnedCheck.state == .on)
+        tools.setFbxPreviewSkinnedEnabled(on)
+        tools.enqueue(.fbxPreviewSkinnedEnabledCommit)
+        statusLabel.stringValue = on ? "Skinned preview enabled." : "Skinned preview disabled."
+    }
+
+    @objc private func onTestPoseToggled() {
+        let on = (testPoseCheck.state == .on)
+        tools.setFbxPreviewAutoTestPoseEnabled(on)
+        tools.enqueue(.fbxPreviewAutoTestPoseEnabledCommit)
+        statusLabel.stringValue = on ? "Test pose enabled." : "Test pose disabled."
     }
 
     @objc private func onClearClicked() {
@@ -317,6 +364,14 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         if setSlider {
             scaleSlider.doubleValue = Double(scaleToSliderT(scale))
         }
+    }
+
+    private func setSkinnedUI(on: Bool) {
+        skinnedCheck.state = on ? .on : .off
+    }
+
+    private func setTestPoseUI(on: Bool) {
+        testPoseCheck.state = on ? .on : .off
     }
 
     private func sliderTToScale(_ t: Float) -> Float {

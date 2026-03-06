@@ -25,6 +25,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewMeshName: String? = nil
     private var fbxPreviewMeshCenter: SIMD3<Float> = .zero
     private var fbxPreviewMeshScale: Float = 1.0
+    private var fbxPreviewSkinnedEnabled: Bool = false
+    private var fbxPreviewAutoTestPoseEnabled: Bool = false
     private var fbxPreviewSelectedMeshIndex: Int? = nil
     private struct FbxPreviewMeshEntry {
         var name: String
@@ -228,12 +230,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             _ = gizmoController.rebuildPalette()
         }
 
-        // If a Phase-3-skinned FBX preview mesh is selected, inject its skeleton facts into a dedicated controller.
+        // If skinned FBX preview is enabled and a Phase-3-skinned FBX preview mesh is selected,
+        // inject its skeleton facts into a dedicated controller for optional test-pose validation.
         let selectedFbxTempName: String? = {
             guard let idx = fbxPreviewSelectedMeshIndex, idx >= 0, idx < fbxPreviewMeshes.count else { return nil }
             return fbxPreviewMeshes[idx].name
         }()
-        if let name = selectedFbxTempName,
+        if fbxPreviewSkinnedEnabled,
+           let name = selectedFbxTempName,
            let selectedIdx = fbxPreviewSelectedMeshIndex,
            selectedIdx >= 0,
            selectedIdx < fbxPreviewMeshes.count,
@@ -248,19 +252,21 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 _ = fbxGizmoController.rebuildPalette()
             }
 
-            // Phase 3 validation (stay_preview):
+            // Phase 3 validation (optional):
             // Apply a small deterministic rotation so skinning correctness is visible immediately.
             // This is applied to joint #1 when available (root is often joint #0).
-            let jointCount = dbg.jointParents.count
-            if jointCount > 1 {
-                let j = 1
-                let t = Float(CFAbsoluteTimeGetCurrent())
-                let angle = sin(t * 0.7) * (25.0 * (Float.pi / 180.0))
-                let start = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
-                fbxGizmoController.applyRotationAbsolute(jointIndex: j,
-                                                        axisLocal: SIMD3<Float>(0, 1, 0),
-                                                        angleRad: angle,
-                                                        startExtraRot: start)
+            if fbxPreviewAutoTestPoseEnabled {
+                let jointCount = dbg.jointParents.count
+                if jointCount > 1 {
+                    let j = 1
+                    let t = Float(CFAbsoluteTimeGetCurrent())
+                    let angle = sin(t * 0.7) * (25.0 * (Float.pi / 180.0))
+                    let start = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
+                    fbxGizmoController.applyRotationAbsolute(jointIndex: j,
+                                                            axisLocal: SIMD3<Float>(0, 1, 0),
+                                                            angleRad: angle,
+                                                            startExtraRot: start)
+                }
             }
 
             // Update animated skeleton debug lines from the current palette so the user can SEE bones moving.
@@ -332,6 +338,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
             case .fbxPreviewScaleCommit:
                 fbxPreviewMeshScale = ctx.tools.getFbxPreviewScale()
+
+            case .fbxPreviewSkinnedEnabledCommit:
+                fbxPreviewSkinnedEnabled = ctx.tools.getFbxPreviewSkinnedEnabled()
+
+            case .fbxPreviewAutoTestPoseEnabledCommit:
+                fbxPreviewAutoTestPoseEnabled = ctx.tools.getFbxPreviewAutoTestPoseEnabled()
 
             case .fbxPreviewSelectMesh(let idx):
                 let clamped: Int? = {
@@ -421,7 +433,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         suppressPickOneFrame = true
                     }
 
-                case .fbxImportRunA2_2A, .fbxImportClearLog, .fbxPreviewScaleCommit:
+                case .fbxImportRunA2_2A,
+                     .fbxImportClearLog,
+                     .fbxPreviewScaleCommit,
+                     .fbxPreviewSkinnedEnabledCommit,
+                     .fbxPreviewAutoTestPoseEnabledCommit:
                     break
 
                 case .fbxPreviewSelectMesh:
@@ -880,9 +896,16 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
                 // Phase 3: If this mesh has skinning data and is selected, pass an explicit palette to enable skinned rendering.
                 let palette: [simd_float4x4]? = {
+                    guard fbxPreviewSkinnedEnabled else { return nil }
                     guard let sel = fbxPreviewSelectedMeshIndex, sel == i else { return nil }
                     guard let skin = fbxPreviewSkinByTempName[e.name] else { return nil }
-                    return fbxGizmoController.paletteJointMatricesModel ?? skin.jointMatricesRestPose
+                    // Keep selection stable by default:
+                    // - If test-pose is OFF, use rest pose palette (does not move mesh on selection).
+                    // - If test-pose is ON, use the injected controller palette when available.
+                    if fbxPreviewAutoTestPoseEnabled {
+                        return fbxGizmoController.paletteJointMatricesModel ?? skin.jointMatricesRestPose
+                    }
+                    return skin.jointMatricesRestPose
                 }()
 
                 items.append(

@@ -24,6 +24,8 @@ final class MotionEditorToolState {
     // MARK: - FBX preview parameters
 
     private var fbxPreviewScale: Float = 1.0
+    private var fbxPreviewSkinnedEnabled: Bool = false
+    private var fbxPreviewAutoTestPoseEnabled: Bool = false
 
     struct FbxPreviewMeshListItem: Equatable {
         var index: Int
@@ -49,6 +51,8 @@ final class MotionEditorToolState {
     var onFbxPreviewScaleChanged: ((Float) -> Void)?
     var onFbxPreviewMeshListChanged: (([FbxPreviewMeshListItem]) -> Void)?
     var onFbxPreviewSelectedMeshIndexChanged: ((Int?) -> Void)?
+    var onFbxPreviewSkinnedEnabledChanged: ((Bool) -> Void)?
+    var onFbxPreviewAutoTestPoseEnabledChanged: ((Bool) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -135,6 +139,40 @@ final class MotionEditorToolState {
             return true
         }()
         if changed { onFbxPreviewScaleChanged?(clamped) }
+    }
+
+    // MARK: - FBX preview skinned rendering toggle
+
+    func getFbxPreviewSkinnedEnabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return fbxPreviewSkinnedEnabled
+    }
+
+    func setFbxPreviewSkinnedEnabled(_ on: Bool) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if fbxPreviewSkinnedEnabled == on { return false }
+            fbxPreviewSkinnedEnabled = on
+            return true
+        }()
+        if changed { onFbxPreviewSkinnedEnabledChanged?(on) }
+    }
+
+    // MARK: - FBX preview test pose toggle (validation only)
+
+    func getFbxPreviewAutoTestPoseEnabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return fbxPreviewAutoTestPoseEnabled
+    }
+
+    func setFbxPreviewAutoTestPoseEnabled(_ on: Bool) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if fbxPreviewAutoTestPoseEnabled == on { return false }
+            fbxPreviewAutoTestPoseEnabled = on
+            return true
+        }()
+        if changed { onFbxPreviewAutoTestPoseEnabledChanged?(on) }
     }
 
     // MARK: - FBX preview mesh list + selection

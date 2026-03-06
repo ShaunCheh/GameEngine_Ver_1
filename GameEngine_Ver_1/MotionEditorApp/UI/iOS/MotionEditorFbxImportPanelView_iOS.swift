@@ -10,6 +10,10 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
     private let statusLabel = UILabel()
     private let scaleLabel = UILabel()
     private let scaleSlider = UISlider()
+    private let skinnedLabel = UILabel()
+    private let skinnedSwitch = UISwitch()
+    private let testPoseLabel = UILabel()
+    private let testPoseSwitch = UISwitch()
     private let meshTable = UITableView(frame: .zero, style: .plain)
     private var meshList: [MotionEditorToolState.FbxPreviewMeshListItem] = []
     private var selectedMeshIndex: Int? = nil
@@ -42,8 +46,20 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
                 self?.syncMeshSelectionUI()
             }
         }
+        tools.onFbxPreviewSkinnedEnabledChanged = { [weak self] on in
+            DispatchQueue.main.async {
+                self?.setSkinnedUI(on: on)
+            }
+        }
+        tools.onFbxPreviewAutoTestPoseEnabledChanged = { [weak self] on in
+            DispatchQueue.main.async {
+                self?.setTestPoseUI(on: on)
+            }
+        }
         setLogText(tools.getFbxImportLogText())
         setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
+        setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
+        setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
         meshList = tools.getFbxPreviewMeshList()
         selectedMeshIndex = tools.getFbxPreviewSelectedMeshIndex()
         meshTable.reloadData()
@@ -66,6 +82,12 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         }
         if tools.onFbxPreviewSelectedMeshIndexChanged != nil {
             tools.onFbxPreviewSelectedMeshIndexChanged = nil
+        }
+        if tools.onFbxPreviewSkinnedEnabledChanged != nil {
+            tools.onFbxPreviewSkinnedEnabledChanged = nil
+        }
+        if tools.onFbxPreviewAutoTestPoseEnabledChanged != nil {
+            tools.onFbxPreviewAutoTestPoseEnabledChanged = nil
         }
     }
 
@@ -136,11 +158,35 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         textView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         textView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
 
+        skinnedLabel.text = "Skinned Preview"
+        skinnedLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        skinnedSwitch.addTarget(self, action: #selector(onSkinnedToggled), for: .valueChanged)
+
+        testPoseLabel.text = "Test Pose"
+        testPoseLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        testPoseSwitch.addTarget(self, action: #selector(onTestPoseToggled), for: .valueChanged)
+
+        let skinnedRow = UIStackView(arrangedSubviews: [skinnedLabel, skinnedSwitch])
+        skinnedRow.axis = .horizontal
+        skinnedRow.spacing = 10
+        skinnedRow.alignment = .center
+        skinnedLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let testPoseRow = UIStackView(arrangedSubviews: [testPoseLabel, testPoseSwitch])
+        testPoseRow.axis = .horizontal
+        testPoseRow.spacing = 10
+        testPoseRow.alignment = .center
+        testPoseLabel.setContentHuggingPriority(.required, for: .horizontal)
+
         let stack = UIStackView(arrangedSubviews: [title, row, scaleRow, statusLabel, meshTable, textView])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
         blur.contentView.addSubview(stack)
+
+        // Insert toggles between scale and status.
+        stack.insertArrangedSubview(skinnedRow, at: 3)
+        stack.insertArrangedSubview(testPoseRow, at: 4)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 12),
@@ -192,6 +238,20 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
 
     @objc private func onCloseTapped() {
         onRequestClose?()
+    }
+
+    @objc private func onSkinnedToggled() {
+        let on = skinnedSwitch.isOn
+        tools.setFbxPreviewSkinnedEnabled(on)
+        tools.enqueue(.fbxPreviewSkinnedEnabledCommit)
+        statusLabel.text = on ? "Skinned preview enabled." : "Skinned preview disabled."
+    }
+
+    @objc private func onTestPoseToggled() {
+        let on = testPoseSwitch.isOn
+        tools.setFbxPreviewAutoTestPoseEnabled(on)
+        tools.enqueue(.fbxPreviewAutoTestPoseEnabledCommit)
+        statusLabel.text = on ? "Test pose enabled." : "Test pose disabled."
     }
 
     // MARK: - Mesh list (UITableView)
@@ -259,6 +319,14 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         if setSlider {
             scaleSlider.value = scaleToSliderT(scale)
         }
+    }
+
+    private func setSkinnedUI(on: Bool) {
+        skinnedSwitch.isOn = on
+    }
+
+    private func setTestPoseUI(on: Bool) {
+        testPoseSwitch.isOn = on
     }
 
     // t in [0,1] -> scale in [0.01, 10] using log mapping.
