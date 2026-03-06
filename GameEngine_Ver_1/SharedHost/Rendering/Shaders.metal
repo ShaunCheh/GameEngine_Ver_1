@@ -254,7 +254,10 @@ vertex VertexOutFS vertex_fullscreen(uint vid [[vertex_id]])
 
     VertexOutFS out;
     out.position = float4(pos, 0.0, 1.0);
-    out.uv = uv;
+    // Align outline sampling with the engine's TopLeft (y-down) screen convention:
+    // `maskTex` is rendered in render-target space; fullscreen NDC is y-up.
+    // Flip V so the mask and overlay line up in screen space.
+    out.uv = float2(uv.x, 1.0 - uv.y);
     return out;
 }
 
