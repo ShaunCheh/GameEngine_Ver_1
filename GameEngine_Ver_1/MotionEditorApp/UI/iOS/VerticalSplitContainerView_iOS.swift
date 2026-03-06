@@ -149,9 +149,18 @@ final class VerticalSplitContainerView_iOS: UIView {
 
     private func clampTopHeight(_ desired: CGFloat, avail: CGFloat) -> CGFloat {
         if avail <= 0 { return 0 }
-        let maxTop = max(0, avail - minBottomSizePt)
-        let minTop = min(minTopSizePt, maxTop)
-        return min(maxTop, max(minTop, desired))
+        // If available space can't satisfy minTop+minBottom simultaneously,
+        // let bottom shrink below minBottom so top never collapses to 0.
+        let minTopEffective = min(minTopSizePt, avail)
+        if avail >= (minTopSizePt + minBottomSizePt) {
+            let minAllowedTop = minTopSizePt
+            let maxAllowedTop = max(0, avail - minBottomSizePt)
+            return min(maxAllowedTop, max(minAllowedTop, desired))
+        } else {
+            let minAllowedTop = minTopEffective
+            let maxAllowedTop = avail // bottom can shrink to 0 in tight layouts
+            return min(maxAllowedTop, max(minAllowedTop, desired))
+        }
     }
 
     private func applyTopHeightFromRatioIfNeeded() {
