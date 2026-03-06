@@ -62,7 +62,9 @@ final class MainShellViewController_macOS: NSViewController {
         ])
 
         view = root
-        preferredContentSize = NSSize(width: 960, height: 540)
+        // Do not set `preferredContentSize` here:
+        // - It can participate in content-based sizing and accidentally lock the window size on macOS.
+        // - The AppDelegate sets an initial window content size; after that the user should be able to resize freely.
     }
 
     override func viewDidLoad() {

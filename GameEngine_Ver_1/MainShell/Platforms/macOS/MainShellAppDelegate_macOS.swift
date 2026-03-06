@@ -33,6 +33,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         window.title = "MainShellApp"
         window.contentViewController = MainShellViewController_macOS()
+
+        // Ensure the window is resizable and not implicitly locked by content sizing.
+        // - Some setups can end up with a fixed-size window if content min/max sizes collapse.
+        // - We keep a reasonable minimum and an effectively unbounded maximum.
+        window.styleMask.insert(.resizable)
+        window.contentMinSize = NSSize(width: 640, height: 360)
+        window.contentMaxSize = NSSize(width: 100_000, height: 100_000)
+
+        // Initial default size (user can resize freely afterwards).
         window.setContentSize(NSSize(width: 960, height: 540))
         window.center()
         window.makeKeyAndOrderFront(nil)
