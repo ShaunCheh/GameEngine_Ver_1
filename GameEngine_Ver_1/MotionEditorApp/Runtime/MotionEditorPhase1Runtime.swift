@@ -232,6 +232,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return fbxPreviewMeshes[idx].name
         }()
         if let name = selectedFbxTempName,
+           let selectedIdx = fbxPreviewSelectedMeshIndex,
+           selectedIdx >= 0,
+           selectedIdx < fbxPreviewMeshes.count,
            let dbg = fbxPreviewSkeletonDebugByTempName[name],
            let lines = fbxPreviewSkeletonLinesByTempName[name] {
             if fbxActiveGizmoTempName != name {
@@ -264,6 +267,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                palette.count == skin.inverseBindMatrices.count,
                palette.count == skin.jointParents.count,
                !palette.isEmpty {
+                // Align debug skeleton lines with the preview mesh placement.
+                // - `pos` below is in mesh MODEL space (same as skinning palette space).
+                // - `debugLineBatches` are rendered in WORLD space (proj * view), so we must apply the mesh modelMatrix.
+                let e = fbxPreviewMeshes[selectedIdx]
+                let modelMatrix = e.modelGlobal * simd_float4x4.scaleUniform(fbxPreviewMeshScale)
+
                 // palette[j] = jointGlobal[j] * inverseBind[j]  =>  jointGlobal = palette * inverse(inverseBind)
                 var globals: [simd_float4x4] = []
                 globals.reserveCapacity(palette.count)
@@ -279,8 +288,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 for j in 0..<skin.jointParents.count {
                     let p = skin.jointParents[j]
                     if p < 0 || p >= pos.count { continue }
-                    vtx.append(RenderLineVertex(positionWorld: pos[p], color: col))
-                    vtx.append(RenderLineVertex(positionWorld: pos[j], color: col))
+                    let wp = fbxMulPoint(modelMatrix, pos[p])
+                    let wj = fbxMulPoint(modelMatrix, pos[j])
+                    vtx.append(RenderLineVertex(positionWorld: wp, color: col))
+                    vtx.append(RenderLineVertex(positionWorld: wj, color: col))
                 }
                 fbxPreviewSkeletonLines = vtx
             }
@@ -1211,16 +1222,21 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 // Show bind-pose skeleton lines immediately for the selected mesh (Phase 3 per-mesh skeleton),
                 // so the user doesn't see the skeleton "disappear" between import and the next tick update.
                 if let s = selected, s >= 0, s < fbxPreviewMeshes.count {
-                    let name = fbxPreviewMeshes[s].name
+                    let e = fbxPreviewMeshes[s]
+                    let name = e.name
                     if let bindLines = fbxPreviewSkeletonLinesByTempName[name] {
+                        // `bindLines.jointPositionsModel` are in mesh MODEL space; convert to WORLD to match debugLineBatches.
+                        let modelMatrix = e.modelGlobal * simd_float4x4.scaleUniform(fbxPreviewMeshScale)
                         var vtx: [RenderLineVertex] = []
                         vtx.reserveCapacity(bindLines.jointParents.count * 2)
                         let col = SIMD3<Float>(0.15, 0.95, 0.35)
                         for j in 0..<bindLines.jointParents.count {
                             let p = bindLines.jointParents[j]
                             if p < 0 || p >= bindLines.jointPositionsModel.count { continue }
-                            vtx.append(RenderLineVertex(positionWorld: bindLines.jointPositionsModel[p], color: col))
-                            vtx.append(RenderLineVertex(positionWorld: bindLines.jointPositionsModel[j], color: col))
+                            let wp = fbxMulPoint(modelMatrix, bindLines.jointPositionsModel[p])
+                            let wj = fbxMulPoint(modelMatrix, bindLines.jointPositionsModel[j])
+                            vtx.append(RenderLineVertex(positionWorld: wp, color: col))
+                            vtx.append(RenderLineVertex(positionWorld: wj, color: col))
                         }
                         fbxPreviewSkeletonLines = vtx
                     }
@@ -1256,7 +1272,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     lines.append(RenderLineVertex(positionWorld: a, color: col))
                     lines.append(RenderLineVertex(positionWorld: b, color: col))
                 }
-                fbxPreviewSkeletonLines = lines
+                // Avoid overwriting Phase 3 per-mesh skeleton lines (which are aligned to the selected preview mesh).
+                // Phase 2 skeleton lines are useful only as a fallback when Phase 3 skinning isn't available.
+                if fbxPreviewSkinByTempName.isEmpty {
+                    fbxPreviewSkeletonLines = lines
+                }
             } catch {
                 fbxPreviewSkeletonLines = []
                 tools.appendFbxImportLogLine("[FBXSkeleton] extract FAILED error=\(error)")

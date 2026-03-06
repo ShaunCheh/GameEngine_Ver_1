@@ -164,6 +164,7 @@ enum FBXSkinningExtractor {
 
         var maxInfluencesBeforeClamp = 0
         var jointsMissingClusterBind = 0
+        var jointsFilledFromSkeletonRest = 0
 
         enum MatrixLayout {
             case rowMajor
@@ -277,8 +278,29 @@ enum FBXSkinningExtractor {
             }
         }
 
-        // Count joints without a cluster bind (for diagnostics only).
-        for j in 0..<jointCount where !didBind[j] { jointsMissingClusterBind += 1 }
+        // Fill missing joint bind globals using Phase-2 skeleton rest globals.
+        //
+        // Why:
+        // - Some exporters do not emit Cluster bind matrices for every joint, especially for joints that have no weights.
+        // - Leaving missing joints as identity collapses their positions to the origin and makes debug skeleton lines look wrong.
+        // - We already trust `skeleton.jointGlobalRest` enough to disambiguate matrix layout; use it as a consistent fallback.
+        //
+        // How:
+        // - `linkBind` and `skeleton.jointGlobalRest` are in the same FBX global space.
+        // - We convert to mesh MODEL space using `meshInvBase` (inverse of the first Cluster.Transform we saw).
+        // - This matches the space of Phase-1 vertex positions and the skinning palette.
+        let meshInvFallback = meshInvBase ?? matrix_identity_float4x4
+        for j in 0..<jointCount where !didBind[j] {
+            let restGlobal = skeleton.jointGlobalRest[j]
+            let jointBindModel = meshInvFallback * restGlobal
+            bindGlobals[j] = jointBindModel
+            invBind[j] = simd_inverse(jointBindModel)
+            didBind[j] = true
+            jointsFilledFromSkeletonRest += 1
+        }
+
+        // Diagnostics: original count of joints missing Cluster bind.
+        jointsMissingClusterBind = jointsFilledFromSkeletonRest
         _ = maxInfluencesBeforeClamp // kept for output; updated below
 
         // 4) Build per-vertex joints/weights by mapping from control points.
