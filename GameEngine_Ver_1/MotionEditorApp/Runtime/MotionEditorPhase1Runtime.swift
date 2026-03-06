@@ -43,9 +43,112 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewSkeletonDebugByTempName: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
     private var fbxPreviewSkeletonLinesByTempName: [String: GltfSkeletonLoader.SkeletonLines] = [:]
     private var fbxActiveGizmoTempName: String? = nil
+    // FBX placement investigation: cache Model Properties70 extras per temp mesh.
+    // Key: temp mesh resource name (e.g. "A2/2A#0"), Value: formatted summary string.
+    private var fbxPreviewModelXformExtrasByTempName: [String: String] = [:]
 
     private func isFinite3(_ v: SIMD3<Float>) -> Bool {
         v.x.isFinite && v.y.isFinite && v.z.isFinite
+    }
+
+    // MARK: - FBX placement diagnostics (Pre/Post/Geometric* 확인용)
+
+    private func fbxFmtVec3(_ v: SIMD3<Float>) -> String {
+        String(format: "(%.3f,%.3f,%.3f)", Double(v.x), Double(v.y), Double(v.z))
+    }
+
+    private func fbxFmtMatBasisAndT(_ m: simd_float4x4) -> String {
+        // Columns 0/1/2 are basis in our simd convention.
+        let x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+        let y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+        let z = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+        let t = SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        return "t=\(fbxFmtVec3(t)) x=\(fbxFmtVec3(x)) y=\(fbxFmtVec3(y)) z=\(fbxFmtVec3(z))"
+    }
+
+    private func fbxMulPoint(_ m: simd_float4x4, _ p: SIMD3<Float>) -> SIMD3<Float> {
+        let hp = simd_mul(m, SIMD4<Float>(p.x, p.y, p.z, 1))
+        return SIMD3<Float>(hp.x, hp.y, hp.z)
+    }
+
+    private func fbxModelXformExtrasSummary(doc: FBXDocument, modelId: Int64) -> String? {
+        guard let objects = doc.findFirst(path: ["Objects"]) else { return nil }
+        let models = objects.children(named: "Model")
+        guard let modelNode = models.first(where: { firstInt64($0.properties) == modelId }) else { return nil }
+        guard let props70 = modelNode.firstChild(named: "Properties70") else { return nil }
+
+        // FBX exporters may use either with/without spaces. We check both spellings.
+        let interest: Set<String> = [
+            "PreRotation", "PostRotation", "RotationOrder",
+            "GeometricTranslation", "GeometricRotation", "GeometricScaling",
+            "Geometric Translation", "Geometric Rotation", "Geometric Scaling",
+            "RotationOffset", "RotationPivot", "ScalingOffset", "ScalingPivot"
+        ]
+
+        @inline(__always)
+        func nonZero(_ v: [Double], eps: Double = 1e-9) -> Bool {
+            for x in v where abs(x) > eps { return true }
+            return false
+        }
+
+        func fmtVec(_ v: [Double]) -> String {
+            if v.isEmpty { return "[]" }
+            // Most of these are vec3; keep it compact even if extra numbers exist.
+            let k = min(3, v.count)
+            let s = (0..<k).map { String(format: "%.3f", v[$0]) }.joined(separator: ",")
+            if v.count > k { return "[\(s),...]" }
+            return "[\(s)]"
+        }
+
+        var parts: [String] = []
+        parts.reserveCapacity(8)
+
+        for p in props70.children where p.name == "P" {
+            guard let propName = firstString(p.properties) else { continue }
+            guard interest.contains(propName) else { continue }
+            let values = numericTail(p.properties)
+            // RotationOrder is often an integer; keep it if present even if 0.
+            if propName == "RotationOrder" {
+                if !values.isEmpty { parts.append("\(propName)=\(values.map { String(format: "%.0f", $0) }.joined(separator: ","))") }
+                continue
+            }
+            if values.count >= 3, nonZero(values) {
+                parts.append("\(propName)=\(fmtVec(values))")
+            }
+        }
+
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: " ")
+    }
+
+    private func numericTail(_ props: [FBXProperty]) -> [Double] {
+        var out: [Double] = []
+        out.reserveCapacity(6)
+        for p in props {
+            switch p {
+            case .double(let v): out.append(v)
+            case .float(let v): out.append(Double(v))
+            case .int64(let v): out.append(Double(v))
+            case .int32(let v): out.append(Double(v))
+            case .int16(let v): out.append(Double(v))
+            default: break
+            }
+        }
+        return out
+    }
+
+    private func firstInt64(_ props: [FBXProperty]) -> Int64? {
+        for p in props {
+            if case .int64(let v) = p { return v }
+        }
+        return nil
+    }
+
+    private func firstString(_ props: [FBXProperty]) -> String? {
+        for p in props {
+            if case .string(let s) = p { return s }
+        }
+        return nil
     }
 
     private struct PanelDragState {
@@ -225,6 +328,41 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 }()
                 fbxPreviewSelectedMeshIndex = clamped
                 ctx.tools.setFbxPreviewSelectedMeshIndex(clamped)
+                if let i = clamped {
+                    let e = fbxPreviewMeshes[i]
+                    if let mid = e.modelId {
+                        if let extra = fbxPreviewModelXformExtrasByTempName[e.name] {
+                            ctx.tools.appendFbxImportLogLine("[FBXModelXform] select res=\(e.name) geoId=\(e.geometryId) modelId=\(mid) \(extra)")
+                        } else {
+                            ctx.tools.appendFbxImportLogLine("[FBXModelXform] select res=\(e.name) geoId=\(e.geometryId) modelId=\(mid) (no Pre/Post/Geometric* props detected)")
+                        }
+                    } else {
+                        ctx.tools.appendFbxImportLogLine("[FBXModelXform] select res=\(e.name) geoId=\(e.geometryId) modelId=nil (geometry not bound to a Model?)")
+                    }
+
+                    // Extra diagnostics for investigating "FBX skeleton leaning back" + "selected skinned mesh shifts".
+                    // Print placement matrix summary and a couple of bind/global points with/without placement applied.
+                    let centerModel = (e.boundsMin + e.boundsMax) * 0.5
+                    let centerWorld = fbxMulPoint(e.modelGlobal, centerModel)
+                    ctx.tools.appendFbxImportLogLine("[FBXModelXformDbg] res=\(e.name) geoId=\(e.geometryId) modelGlobal {\(fbxFmtMatBasisAndT(e.modelGlobal))} centerModel=\(fbxFmtVec3(centerModel)) centerWorld=\(fbxFmtVec3(centerWorld))")
+
+                    if let skin = fbxPreviewSkinByTempName[e.name], !skin.jointBindGlobalsModel.isEmpty {
+                        let j0 = 0
+                        let j1 = min(1, skin.jointBindGlobalsModel.count - 1)
+                        let p0 = SIMD3<Float>(skin.jointBindGlobalsModel[j0].columns.3.x,
+                                              skin.jointBindGlobalsModel[j0].columns.3.y,
+                                              skin.jointBindGlobalsModel[j0].columns.3.z)
+                        let p1 = SIMD3<Float>(skin.jointBindGlobalsModel[j1].columns.3.x,
+                                              skin.jointBindGlobalsModel[j1].columns.3.y,
+                                              skin.jointBindGlobalsModel[j1].columns.3.z)
+                        let p0W = fbxMulPoint(e.modelGlobal, p0)
+                        let p1W = fbxMulPoint(e.modelGlobal, p1)
+                        ctx.tools.appendFbxImportLogLine("[FBXSkinDbg] res=\(e.name) geoId=\(e.geometryId) bindPosModel[j0]=\(fbxFmtVec3(p0)) bindPosWorld(j0)=\(fbxFmtVec3(p0W)) bindPosModel[j1]=\(fbxFmtVec3(p1)) bindPosWorld(j1)=\(fbxFmtVec3(p1W))")
+                        ctx.tools.appendFbxImportLogLine("[FBXSkinDbg] res=\(e.name) geoId=\(e.geometryId) zeroW=\(skin.verticesZeroWeight) maxInf=\(skin.maxInfluencesBeforeClamp) dropW=\(String(format: "%.3f", Double(skin.droppedWeightSum))) missingBind=\(skin.jointsMissingClusterBind)")
+                    } else {
+                        ctx.tools.appendFbxImportLogLine("[FBXSkinDbg] res=\(e.name) geoId=\(e.geometryId) skin=none")
+                    }
+                }
 
             case .gizmoSliderBegan, .gizmoSliderChanged, .gizmoSliderEnded:
                 break
@@ -792,6 +930,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         fbxPreviewSkinByTempName.removeAll(keepingCapacity: true)
         fbxPreviewSkeletonDebugByTempName.removeAll(keepingCapacity: true)
         fbxPreviewSkeletonLinesByTempName.removeAll(keepingCapacity: true)
+        fbxPreviewModelXformExtrasByTempName.removeAll(keepingCapacity: true)
         fbxActiveGizmoTempName = nil
         fbxGizmoController.setInjectedSkeletonDebugData(nil, lines: nil)
 
@@ -944,6 +1083,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         let modelName = modelId.flatMap { placement?.modelNameById[$0] }
                         let modelGlobal = modelId.flatMap { placement?.modelGlobalById[$0] } ?? matrix_identity_float4x4
 
+                        // Cache Model xform extras for this mesh so we can log on selection changes
+                        // without re-walking the FBX DOM later.
+                        if let mid = modelId, let extra = fbxModelXformExtrasSummary(doc: doc, modelId: mid) {
+                            fbxPreviewModelXformExtrasByTempName[tempName] = extra
+                        }
+
                         fbxPreviewMeshes.append(
                             FbxPreviewMeshEntry(
                                 name: tempName,
@@ -1027,6 +1172,34 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 } else {
                     fbxPreviewMeshName = nil
                     tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=none (no visible meshes)")
+                }
+
+                // Diagnostic: print Pre/Post/Geometric* properties for the selected mesh's Model (if any).
+                if let s = selected, s >= 0, s < fbxPreviewMeshes.count {
+                    let e = fbxPreviewMeshes[s]
+                    if let mid = e.modelId {
+                        if let extra = fbxPreviewModelXformExtrasByTempName[e.name] {
+                            tools.appendFbxImportLogLine("[FBXModelXform] selected res=\(e.name) geoId=\(e.geometryId) modelId=\(mid) \(extra)")
+                        } else {
+                            tools.appendFbxImportLogLine("[FBXModelXform] selected res=\(e.name) geoId=\(e.geometryId) modelId=\(mid) (no Pre/Post/Geometric* props detected)")
+                        }
+                    } else {
+                        tools.appendFbxImportLogLine("[FBXModelXform] selected res=\(e.name) geoId=\(e.geometryId) modelId=nil (geometry not bound to a Model?)")
+                    }
+                }
+
+                // Diagnostic: list up to a few meshes that have non-trivial Model extras.
+                var extraPrinted = 0
+                for e in fbxPreviewMeshes {
+                    guard let mid = e.modelId else { continue }
+                    guard let extra = fbxPreviewModelXformExtrasByTempName[e.name] else { continue }
+                    if extraPrinted < 12 {
+                        tools.appendFbxImportLogLine("[FBXModelXform] res=\(e.name) geoId=\(e.geometryId) modelId=\(mid) \(extra)")
+                    } else if extraPrinted == 12 {
+                        tools.appendFbxImportLogLine("[FBXModelXform] ... (truncated)")
+                        break
+                    }
+                    extraPrinted += 1
                 }
 
                 // Sync initial scale from ToolState once preview meshes become available.
