@@ -38,6 +38,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     }
     private var fbxPreviewMeshes: [FbxPreviewMeshEntry] = []
     private var fbxPreviewSkeletonLines: [RenderLineVertex] = []
+    // Phase 2 skeleton (global, stable): used for a single world-space debug skeleton that does NOT depend on which mesh is selected.
+    private var fbxGlobalSkeletonLinesModel: GltfSkeletonLoader.SkeletonLines? = nil
     // Phase 3: FBX skinning (per preview mesh resource name).
     private var fbxPreviewSkinByTempName: [String: FBXSkinningExtractor.SkinningData] = [:]
     private var fbxPreviewSkeletonDebugByTempName: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
@@ -915,14 +917,35 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return items
         }()
 
+        let fbxGlobalSkeletonLinesWorld: [RenderLineVertex] = {
+            guard let skel = fbxGlobalSkeletonLinesModel else { return [] }
+            guard !skel.jointParents.isEmpty, skel.jointParents.count == skel.jointPositionsModel.count else { return [] }
+            let col = SIMD3<Float>(0.15, 0.95, 0.35)
+
+            // Keep the global skeleton stable across mesh selection.
+            // Apply the same preview scale so it remains aligned with the scaled mesh preview.
+            let s = fbxPreviewMeshScale
+            let posW: [SIMD3<Float>] = skel.jointPositionsModel.map { $0 * s }
+
+            var vtx: [RenderLineVertex] = []
+            vtx.reserveCapacity(posW.count * 2)
+            for j in 0..<skel.jointParents.count {
+                let p = skel.jointParents[j]
+                if p < 0 || p >= posW.count { continue }
+                vtx.append(RenderLineVertex(positionWorld: posW[p], color: col))
+                vtx.append(RenderLineVertex(positionWorld: posW[j], color: col))
+            }
+            return vtx
+        }()
+
         return RenderFrame(
             camera: cam,
             lighting: lighting,
             items: [item] + previewItems,
             outline: outline,
-            debugLineBatches: fbxPreviewSkeletonLines.isEmpty
+            debugLineBatches: fbxGlobalSkeletonLinesWorld.isEmpty
                 ? []
-                : [RenderLineBatch(vertices: fbxPreviewSkeletonLines, depthMode: .overlay)],
+                : [RenderLineBatch(vertices: fbxGlobalSkeletonLinesWorld, depthMode: .overlay)],
             extraPasses: [],
             ui: nil
         )
@@ -942,6 +965,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         fbxPreviewSkeletonDebugByTempName.removeAll(keepingCapacity: true)
         fbxPreviewSkeletonLinesByTempName.removeAll(keepingCapacity: true)
         fbxPreviewModelXformExtrasByTempName.removeAll(keepingCapacity: true)
+        fbxGlobalSkeletonLinesModel = nil
         fbxActiveGizmoTempName = nil
         fbxGizmoController.setInjectedSkeletonDebugData(nil, lines: nil)
 
@@ -1005,6 +1029,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 do { return try FBXSkeletonExtractor.extractSkeleton(doc: doc) }
                 catch { return nil }
             }()
+            if let skel = skelPhase2, !skel.jointGlobalRest.isEmpty, skel.jointGlobalRest.count == skel.jointParents.count {
+                let bindPos: [SIMD3<Float>] = skel.jointGlobalRest.map { m in
+                    SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+                }
+                fbxGlobalSkeletonLinesModel = GltfSkeletonLoader.SkeletonLines(
+                    jointParents: skel.jointParents,
+                    jointPositionsModel: bindPos
+                )
+            }
             // Phase 1: extract static triangle meshes (rigid) from all Geometry nodes.
             do {
                 let extractedAll = try FBXMeshExtractor.extractAllMeshes(doc: doc)
