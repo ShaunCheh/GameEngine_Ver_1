@@ -121,20 +121,26 @@ enum FBXSkinningExtractor {
         // We keep *all* OO edges and filter later (geometry->skin, skin->cluster, cluster->model).
         var toListByFrom: [Int64: [Int64]] = [:]
         toListByFrom.reserveCapacity(conns.children.count)
+        var fromListByTo: [Int64: [Int64]] = [:]
+        fromListByTo.reserveCapacity(conns.children.count)
         for c in conns.children {
             guard c.name == "C" else { continue }
             guard let conn = parseConnection(c), conn.kind == "OO" else { continue }
             toListByFrom[conn.fromId, default: []].append(conn.toId)
+            fromListByTo[conn.toId, default: []].append(conn.fromId)
         }
 
-        // 1) Geometry -> Skin
-        let skinIds: [Int64] = (toListByFrom[geometryId] ?? []).filter { id in
+        // 1) Geometry <-> Skin
+        // FBX exporters are inconsistent about the edge direction here:
+        // - some emit Geometry -> Skin
+        // - others emit Skin -> Geometry
+        let skinIds: [Int64] = ((toListByFrom[geometryId] ?? []) + (fromListByTo[geometryId] ?? [])).filter { id in
             deformerById[id]?.type == "Skin"
         }
         guard let skinId = skinIds.first else { throw ExtractError.noSkinForGeometry(geoId: geometryId) }
 
-        // 2) Skin -> Cluster*
-        let clusterIds: [Int64] = (toListByFrom[skinId] ?? []).filter { id in
+        // 2) Skin <-> Cluster*
+        let clusterIds: [Int64] = ((toListByFrom[skinId] ?? []) + (fromListByTo[skinId] ?? [])).filter { id in
             deformerById[id]?.type == "Cluster"
         }
         guard !clusterIds.isEmpty else { throw ExtractError.noClustersForSkin(skinId: skinId) }
@@ -159,14 +165,42 @@ enum FBXSkinningExtractor {
         var maxInfluencesBeforeClamp = 0
         var jointsMissingClusterBind = 0
 
+        enum MatrixLayout {
+            case rowMajor
+            case columnMajor
+        }
+        var layout: MatrixLayout? = nil
+        var meshBindBase: simd_float4x4? = nil
+        var meshInvBase: simd_float4x4? = nil
+
+        @inline(__always)
+        func linkBindError(_ m: simd_float4x4, _ ref: simd_float4x4) -> Double {
+            // Compare translation + 3x3 basis columns; enough to distinguish transpose errors.
+            let dt = SIMD3<Double>(Double(m.columns.3.x - ref.columns.3.x),
+                                   Double(m.columns.3.y - ref.columns.3.y),
+                                   Double(m.columns.3.z - ref.columns.3.z))
+            let eT = simd_length_squared(dt)
+            let a0 = SIMD3<Double>(Double(m.columns.0.x - ref.columns.0.x),
+                                   Double(m.columns.0.y - ref.columns.0.y),
+                                   Double(m.columns.0.z - ref.columns.0.z))
+            let a1 = SIMD3<Double>(Double(m.columns.1.x - ref.columns.1.x),
+                                   Double(m.columns.1.y - ref.columns.1.y),
+                                   Double(m.columns.1.z - ref.columns.1.z))
+            let a2 = SIMD3<Double>(Double(m.columns.2.x - ref.columns.2.x),
+                                   Double(m.columns.2.y - ref.columns.2.y),
+                                   Double(m.columns.2.z - ref.columns.2.z))
+            return Double(eT + simd_length_squared(a0) + simd_length_squared(a1) + simd_length_squared(a2))
+        }
+
         // 3) For each Cluster, read payload and collect influences.
         for cid in clusterIds {
             guard let dn = deformerById[cid] else { continue }
             let node = dn.node
 
-            // Cluster -> joint Model link (first OO edge).
-            guard let linkModelId = (toListByFrom[cid] ?? []).first else {
-                throw ExtractError.malformedCluster(clusterId: cid, reason: "missing Cluster->Model link in Connections")
+            // Cluster <-> joint Model link (pick the first connected Model id that exists in the skeleton).
+            let linked: [Int64] = ((toListByFrom[cid] ?? []) + (fromListByTo[cid] ?? []))
+            guard let linkModelId = linked.first(where: { jointIndexByModelId[$0] != nil }) else {
+                throw ExtractError.malformedCluster(clusterId: cid, reason: "missing Cluster<->Model link in Connections (no linked skeleton joint id found)")
             }
             guard let jointIndex = jointIndexByModelId[linkModelId] else {
                 // Cluster could be linked to a non-skeleton model; treat as malformed for Phase 3.
@@ -193,11 +227,39 @@ enum FBXSkinningExtractor {
             guard let linkBindArr = node.firstChild(named: "TransformLink").flatMap(firstArrayDoubleOrFloat), linkBindArr.count >= 16 else {
                 throw ExtractError.malformedCluster(clusterId: cid, reason: "missing TransformLink (joint bind)")
             }
-            let meshBind = mat4FromRowMajor16(meshBindArr)
-            let linkBind = mat4FromRowMajor16(linkBindArr)
+
+            // Matrix layout detection:
+            // FBX exporters are inconsistent about whether these 16 scalars are stored row-major or column-major.
+            // We disambiguate using Phase-2 skeleton rest globals as reference (transpose errors are huge).
+            if layout == nil {
+                let ref = skeleton.jointGlobalRest[jointIndex]
+                let linkRow = mat4FromRowMajor16(linkBindArr)
+                let linkCol = mat4FromColumnMajor16(linkBindArr)
+                let errRow = linkBindError(linkRow, ref)
+                let errCol = linkBindError(linkCol, ref)
+                layout = (errCol < errRow) ? .columnMajor : .rowMajor
+            }
+
+            let meshBind: simd_float4x4 = {
+                switch layout ?? .rowMajor {
+                case .rowMajor: return mat4FromRowMajor16(meshBindArr)
+                case .columnMajor: return mat4FromColumnMajor16(meshBindArr)
+                }
+            }()
+            let linkBind: simd_float4x4 = {
+                switch layout ?? .rowMajor {
+                case .rowMajor: return mat4FromRowMajor16(linkBindArr)
+                case .columnMajor: return mat4FromColumnMajor16(linkBindArr)
+                }
+            }()
+
+            if meshInvBase == nil {
+                meshBindBase = meshBind
+                meshInvBase = simd_inverse(meshBind)
+            }
 
             // Convert joint bind to mesh MODEL space.
-            let meshInv = simd_inverse(meshBind)
+            let meshInv = meshInvBase ?? simd_inverse(meshBind)
             let jointBindModel = meshInv * linkBind
             let invBindModel = simd_inverse(jointBindModel)
 
@@ -401,6 +463,20 @@ enum FBXSkinningExtractor {
             SIMD4<Float>(v1, v5, v9, v13),
             SIMD4<Float>(v2, v6, v10, v14),
             SIMD4<Float>(v3, v7, v11, v15)
+        ))
+    }
+
+    /// Interpret 16 scalars as column-major (already in `simd_float4x4` column order).
+    private static func mat4FromColumnMajor16(_ a: [Double]) -> simd_float4x4 {
+        let v0 = Float(a[0]), v1 = Float(a[1]), v2 = Float(a[2]), v3 = Float(a[3])
+        let v4 = Float(a[4]), v5 = Float(a[5]), v6 = Float(a[6]), v7 = Float(a[7])
+        let v8 = Float(a[8]), v9 = Float(a[9]), v10 = Float(a[10]), v11 = Float(a[11])
+        let v12 = Float(a[12]), v13 = Float(a[13]), v14 = Float(a[14]), v15 = Float(a[15])
+        return simd_float4x4(columns: (
+            SIMD4<Float>(v0, v1, v2, v3),
+            SIMD4<Float>(v4, v5, v6, v7),
+            SIMD4<Float>(v8, v9, v10, v11),
+            SIMD4<Float>(v12, v13, v14, v15)
         ))
     }
 }

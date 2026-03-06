@@ -154,6 +154,33 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                                                         angleRad: angle,
                                                         startExtraRot: start)
             }
+
+            // Update animated skeleton debug lines from the current palette so the user can SEE bones moving.
+            if let skin = fbxPreviewSkinByTempName[name],
+               let palette = fbxGizmoController.paletteJointMatricesModel,
+               palette.count == skin.inverseBindMatrices.count,
+               palette.count == skin.jointParents.count,
+               !palette.isEmpty {
+                // palette[j] = jointGlobal[j] * inverseBind[j]  =>  jointGlobal = palette * inverse(inverseBind)
+                var globals: [simd_float4x4] = []
+                globals.reserveCapacity(palette.count)
+                for j in 0..<palette.count {
+                    globals.append(palette[j] * simd_inverse(skin.inverseBindMatrices[j]))
+                }
+                let pos: [SIMD3<Float>] = globals.map { m in
+                    SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+                }
+                var vtx: [RenderLineVertex] = []
+                vtx.reserveCapacity(palette.count * 2)
+                let col = SIMD3<Float>(0.15, 0.95, 0.35)
+                for j in 0..<skin.jointParents.count {
+                    let p = skin.jointParents[j]
+                    if p < 0 || p >= pos.count { continue }
+                    vtx.append(RenderLineVertex(positionWorld: pos[p], color: col))
+                    vtx.append(RenderLineVertex(positionWorld: pos[j], color: col))
+                }
+                fbxPreviewSkeletonLines = vtx
+            }
         } else {
             fbxActiveGizmoTempName = nil
             // Keep injected controller state cleared so we don't accidentally apply edits to stale data.
@@ -1004,6 +1031,27 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
                 // Sync initial scale from ToolState once preview meshes become available.
                 fbxPreviewMeshScale = tools.getFbxPreviewScale()
+
+                // Phase 3 summary (stay_preview): how many preview meshes have skinned data extracted.
+                tools.appendFbxImportLogLine("[FBXSkin] skinnedMeshes=\(fbxPreviewSkinByTempName.count)/\(fbxPreviewMeshes.count)")
+
+                // Show bind-pose skeleton lines immediately for the selected mesh (Phase 3 per-mesh skeleton),
+                // so the user doesn't see the skeleton "disappear" between import and the next tick update.
+                if let s = selected, s >= 0, s < fbxPreviewMeshes.count {
+                    let name = fbxPreviewMeshes[s].name
+                    if let bindLines = fbxPreviewSkeletonLinesByTempName[name] {
+                        var vtx: [RenderLineVertex] = []
+                        vtx.reserveCapacity(bindLines.jointParents.count * 2)
+                        let col = SIMD3<Float>(0.15, 0.95, 0.35)
+                        for j in 0..<bindLines.jointParents.count {
+                            let p = bindLines.jointParents[j]
+                            if p < 0 || p >= bindLines.jointPositionsModel.count { continue }
+                            vtx.append(RenderLineVertex(positionWorld: bindLines.jointPositionsModel[p], color: col))
+                            vtx.append(RenderLineVertex(positionWorld: bindLines.jointPositionsModel[j], color: col))
+                        }
+                        fbxPreviewSkeletonLines = vtx
+                    }
+                }
 
                 // Optional diag: run on the selected (largest) mesh only.
                 if fbxImportDiagEnabled, let idx = maxTrisIndex, idx < extractedAll.count {
