@@ -703,6 +703,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let debugName = "A2/2A.fbx"
         let t0 = CFAbsoluteTimeGetCurrent()
         let runId = Int((t0 * 1000.0).rounded())
+        let watchGeoId: Int64 = 3092681403568 // 0-Body-0
 
         // Reset selection/UI list immediately so the panel reflects the new run.
         tools.setFbxPreviewMeshList([])
@@ -741,7 +742,31 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             let data = try Data(contentsOf: url)
             tools.appendFbxImportLogLine("[FBXImport] bytes=\(data.count)")
 
+            FBXBinaryParser.arrayDecodeDebugHook = { [weak tools] ev in
+                guard let tools else { return }
+                guard ev.nodePath.hasSuffix("Vertices") else { return }
+                // Focus on the problematic geometry's Vertices length (0-Body-0 in this file).
+                guard ev.count == 15342, ev.type == "d" else { return }
+
+                let prefix = ev.compressedPrefixHex ?? ""
+                let winBits = ev.zlibWindowBits.map(String.init) ?? ""
+                let rc = ev.zlibRC.map(String.init) ?? ""
+                let altDesc: String = {
+                    guard let altMethod = ev.altMethod else { return "" }
+                    let altBytes = ev.altDecodedBytes.map(String.init) ?? ""
+                    let altHash = ev.altDecodedHash.map { "0x" + String($0, radix: 16) } ?? ""
+                    let altWB = ev.altZlibWindowBits.map(String.init) ?? ""
+                    let altRC = ev.altZlibRC.map(String.init) ?? ""
+                    return " altMethod=\(altMethod) altBytes=\(altBytes) altHash=\(altHash) altWinBits=\(altWB) altRC=\(altRC)"
+                }()
+                tools.appendFbxImportLogLine(
+                    "[FBXArray] runId=\(runId) nodePath=\(ev.nodePath) type=\(ev.type) count=\(ev.count) enc=\(ev.encoding) byteLen=\(ev.byteLen) expected=\(ev.expectedBytes ?? -1) method=\(ev.method) compBytes=\(ev.compressedBytes ?? -1) compHash=0x\(String(ev.compressedHash ?? 0, radix: 16)) decBytes=\(ev.decodedBytes ?? -1) decHash=0x\(String(ev.decodedHash ?? 0, radix: 16)) prefix=\(prefix) winBits=\(winBits) rc=\(rc)\(altDesc)"
+                )
+            }
+            defer { FBXBinaryParser.arrayDecodeDebugHook = nil }
+
             let doc = try FBXBinaryParser.parse(data, debugName: debugName)
+            dumpFbxGeometryArraysDiag(doc: doc, tools: tools, runId: runId, geoId: watchGeoId)
             // Phase 1: extract static triangle meshes (rigid) from all Geometry nodes.
             do {
                 let extractedAll = try FBXMeshExtractor.extractAllMeshes(doc: doc)
@@ -768,6 +793,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     tools.appendFbxImportLogLine(
                         "[FBXMeshGate] runId=\(runId) #\(i) include=\(boundsFinite) tempName=\(tempName) geoId=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) boundsMin=\(sum.boundsMin) boundsMax=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)"
                     )
+                    if sum.geometryId == watchGeoId {
+                        tools.appendFbxImportLogLine("[FBXWatch] runId=\(runId) hit geometryId=\(watchGeoId) gateInclude=\(boundsFinite) tempName=\(tempName)")
+                    }
                     if !boundsFinite {
                         tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)")
                     } else {
@@ -914,6 +942,145 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             let dtMs = Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded())
             tools.appendFbxImportLogLine("[FBXImport] FAILED dtMs=\(dtMs)")
             tools.appendFbxImportLogLine("[FBXImport] error=\(error)")
+        }
+    }
+
+    private func dumpFbxGeometryArraysDiag(doc: FBXDocument, tools: MotionEditorToolState, runId: Int, geoId: Int64) {
+        guard let objects = doc.findFirst(path: ["Objects"]) else {
+            tools.appendFbxImportLogLine("[FBXGeoDiag] runId=\(runId) geoId=\(geoId) objectsMissing")
+            return
+        }
+
+        let geos = objects.children(named: "Geometry")
+        guard !geos.isEmpty else {
+            tools.appendFbxImportLogLine("[FBXGeoDiag] runId=\(runId) geoId=\(geoId) noGeometryNodes")
+            return
+        }
+
+        func geometryId(_ geo: FBXNode) -> Int64? {
+            for p in geo.properties {
+                if case .int64(let v) = p { return v }
+            }
+            return nil
+        }
+
+        func sanitizeDisplayString(_ s: String) -> String {
+            let prefix = s.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? s
+            return prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func geometryDisplayName(_ geo: FBXNode) -> String {
+            for p in geo.properties {
+                if case .string(let s) = p, !s.isEmpty, s != "Mesh" { return sanitizeDisplayString(s) }
+            }
+            return "Geometry(\(geometryId(geo) ?? 0))"
+        }
+
+        guard let g = geos.first(where: { geometryId($0) == geoId }) else {
+            tools.appendFbxImportLogLine("[FBXGeoDiag] runId=\(runId) geoId=\(geoId) notFound geometryCount=\(geos.count)")
+            return
+        }
+
+        let gName = geometryDisplayName(g)
+        tools.appendFbxImportLogLine("[FBXGeoDiag] runId=\(runId) geoId=\(geoId) name=\(gName)")
+
+        func firstArrayInt32(_ node: FBXNode) -> [Int32]? {
+            for p in node.properties {
+                if case .arrayInt32(let a) = p { return a }
+            }
+            return nil
+        }
+
+        func firstArrayDoubleOrFloat(_ node: FBXNode) -> [Double]? {
+            for p in node.properties {
+                switch p {
+                case .arrayDouble(let a):
+                    return a
+                case .arrayFloat(let f):
+                    return f.map(Double.init)
+                default:
+                    break
+                }
+            }
+            return nil
+        }
+
+        func fnv1a64Add(_ x: UInt64, _ h: inout UInt64) {
+            h ^= x
+            h &*= 1099511628211
+        }
+
+        // Vertices: detect whether the raw decoded array already contains NaN/Inf or values too large for Float conversion.
+        if let vNode = g.firstChild(named: "Vertices"), let a = firstArrayDoubleOrFloat(vNode) {
+            var nan = 0
+            var posInf = 0
+            var negInf = 0
+            var tooLargeForFloat = 0
+            var maxAbsFinite: Double = 0
+            var firstBad: [(i: Int, v: Double)] = []
+            firstBad.reserveCapacity(8)
+
+            let floatMax = Double(Float.greatestFiniteMagnitude)
+            for (i, v) in a.enumerated() {
+                if v.isNaN {
+                    nan += 1
+                    if firstBad.count < 8 { firstBad.append((i, v)) }
+                } else if v == Double.infinity {
+                    posInf += 1
+                    if firstBad.count < 8 { firstBad.append((i, v)) }
+                } else if v == -Double.infinity {
+                    negInf += 1
+                    if firstBad.count < 8 { firstBad.append((i, v)) }
+                } else {
+                    let av = abs(v)
+                    if av > maxAbsFinite { maxAbsFinite = av }
+                    if av > floatMax { tooLargeForFloat += 1 }
+                }
+            }
+
+            // Stable-ish fingerprint via sampling the bitPatterns (avoid huge cost for massive arrays).
+            let limit = 200_000
+            let stride = max(1, a.count / limit)
+            var h: UInt64 = 1469598103934665603
+            var hashed = 0
+            for i in Swift.stride(from: 0, to: a.count, by: stride) {
+                fnv1a64Add(a[i].bitPattern, &h)
+                hashed += 1
+            }
+
+            let badStr: String = firstBad.isEmpty
+                ? "none"
+                : firstBad.map { "\($0.i)=\($0.v)" }.joined(separator: ",")
+            tools.appendFbxImportLogLine(
+                "[FBXGeoDiag.Vertices] runId=\(runId) geoId=\(geoId) count=\(a.count) mod3=\(a.count % 3) nan=\(nan) posInf=\(posInf) negInf=\(negInf) tooLargeForFloat=\(tooLargeForFloat) maxAbsFinite=\(maxAbsFinite) hash=0x\(String(h, radix: 16)) hashStride=\(stride) hashedCount=\(hashed) firstBad=\(badStr)"
+            )
+        } else {
+            tools.appendFbxImportLogLine("[FBXGeoDiag.Vertices] runId=\(runId) geoId=\(geoId) missing")
+        }
+
+        // PolygonVertexIndex: basic sanity + fingerprint (helps detect read-offset corruption).
+        if let pNode = g.firstChild(named: "PolygonVertexIndex"), let a = firstArrayInt32(pNode) {
+            var minV = Int32.max
+            var maxV = Int32.min
+            var negCount = 0
+            for v in a {
+                if v < minV { minV = v }
+                if v > maxV { maxV = v }
+                if v < 0 { negCount += 1 }
+            }
+            let limit = 200_000
+            let stride = max(1, a.count / limit)
+            var h: UInt64 = 1469598103934665603
+            var hashed = 0
+            for i in Swift.stride(from: 0, to: a.count, by: stride) {
+                fnv1a64Add(UInt64(UInt32(bitPattern: a[i])), &h)
+                hashed += 1
+            }
+            tools.appendFbxImportLogLine(
+                "[FBXGeoDiag.PolygonVertexIndex] runId=\(runId) geoId=\(geoId) count=\(a.count) min=\(minV) max=\(maxV) negCount=\(negCount) hash=0x\(String(h, radix: 16)) hashStride=\(stride) hashedCount=\(hashed)"
+            )
+        } else {
+            tools.appendFbxImportLogLine("[FBXGeoDiag.PolygonVertexIndex] runId=\(runId) geoId=\(geoId) missing")
         }
     }
 
