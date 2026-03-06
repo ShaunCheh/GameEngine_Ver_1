@@ -42,6 +42,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewSkeletonLines: [RenderLineVertex] = []
     // Phase 2 skeleton (global, stable): used for a single world-space debug skeleton that does NOT depend on which mesh is selected.
     private var fbxGlobalSkeletonLinesModel: GltfSkeletonLoader.SkeletonLines? = nil
+    // Phase 2 skeleton globals (MODEL space) for optional debug axis highlight.
+    private var fbxGlobalSkeletonRestGlobalsModel: [simd_float4x4] = []
     // Phase 3: FBX skinning (per preview mesh resource name).
     private var fbxPreviewSkinByTempName: [String: FBXSkinningExtractor.SkinningData] = [:]
     private var fbxPreviewSkeletonDebugByTempName: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
@@ -961,14 +963,108 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return vtx
         }()
 
+        let fbxTestPoseAxisHighlightWorld: [RenderLineVertex] = {
+            // Highlight the axis used by Test Pose rotation: local Y axis at joint #1.
+            guard fbxPreviewSkinnedEnabled, fbxPreviewAutoTestPoseEnabled else { return [] }
+            guard let skel = fbxGlobalSkeletonLinesModel else { return [] }
+            let j = 1
+            guard j >= 0,
+                  j < skel.jointParents.count,
+                  j < skel.jointPositionsModel.count,
+                  j < fbxGlobalSkeletonRestGlobalsModel.count
+            else { return [] }
+
+            let s = fbxPreviewMeshScale
+            let origin = skel.jointPositionsModel[j] * s
+
+            // Local Y axis direction from rest global basis (MODEL space).
+            let gm = fbxGlobalSkeletonRestGlobalsModel[j]
+            var axis = SIMD3<Float>(gm.columns.1.x, gm.columns.1.y, gm.columns.1.z)
+            let len2 = simd_length_squared(axis)
+            if len2 > 1e-12 { axis /= sqrt(len2) } else { axis = SIMD3<Float>(0, 1, 0) }
+
+            // Pick a reasonable axis length based on bone length to parent.
+            let parent = skel.jointParents[j]
+            let baseLen: Float = {
+                if parent >= 0, parent < skel.jointPositionsModel.count {
+                    let a = skel.jointPositionsModel[parent]
+                    let b = skel.jointPositionsModel[j]
+                    let boneLen = simd_length(b - a)
+                    let r = boneLen * 0.35
+                    if r.isFinite { return min(0.60, max(0.08, r)) }
+                }
+                return 0.20
+            }()
+            let end = origin + axis * (baseLen * s)
+
+            // Thicker blue axis marker + a small label next to it.
+            //
+            // Notes:
+            // - Debug line batches are drawn as 1px lines. To simulate "bold", draw several parallel lines with tiny offsets.
+            // - Label is drawn as simple line-strokes (billboarded in camera right/up plane) to avoid needing a UI font atlas.
+            let c = SIMD3<Float>(0.20, 0.45, 1.00) // bold blue
+
+            // Camera right/up in WORLD space (billboard plane for thickness + label).
+            let invView = simd_inverse(cam.viewMatrix)
+            var camR = SIMD3<Float>(invView.columns.0.x, invView.columns.0.y, invView.columns.0.z)
+            var camU = SIMD3<Float>(invView.columns.1.x, invView.columns.1.y, invView.columns.1.z)
+            let r2 = simd_length_squared(camR)
+            let u2 = simd_length_squared(camU)
+            if r2 > 1e-12 { camR /= sqrt(r2) } else { camR = SIMD3<Float>(1, 0, 0) }
+            if u2 > 1e-12 { camU /= sqrt(u2) } else { camU = SIMD3<Float>(0, 1, 0) }
+
+            let eps = (baseLen * 0.015) * s
+            let offsets: [SIMD3<Float>] = [
+                .zero,
+                camR * eps, camR * -eps,
+                camU * eps, camU * -eps,
+            ]
+
+            var out: [RenderLineVertex] = []
+            out.reserveCapacity(offsets.count * 2 + 24)
+            for o in offsets {
+                out.append(RenderLineVertex(positionWorld: origin + o, color: c))
+                out.append(RenderLineVertex(positionWorld: end + o, color: c))
+            }
+
+            // Label: "J1 Y" (meaning: joint #1 local Y axis)
+            // Draw as line strokes in camera plane near the axis origin.
+            let labelAnchor = origin + camR * (eps * 6.0) + camU * (eps * 6.0)
+            let size = (baseLen * 0.18) * s
+            @inline(__always)
+            func p(_ ux: Float, _ uy: Float) -> SIMD3<Float> {
+                labelAnchor + camR * (ux * size) + camU * (uy * size)
+            }
+            @inline(__always)
+            func seg(_ a: SIMD3<Float>, _ b: SIMD3<Float>) {
+                out.append(RenderLineVertex(positionWorld: a, color: c))
+                out.append(RenderLineVertex(positionWorld: b, color: c))
+            }
+
+            // "J"
+            seg(p(0.00, 1.00), p(0.55, 1.00))
+            seg(p(0.55, 1.00), p(0.55, 0.25))
+            seg(p(0.55, 0.25), p(0.30, 0.00))
+            seg(p(0.30, 0.00), p(0.00, 0.25))
+            // "1"
+            seg(p(0.95, 1.00), p(0.95, 0.00))
+            seg(p(0.78, 0.00), p(1.12, 0.00))
+            // "Y"
+            seg(p(1.45, 1.00), p(1.65, 0.60))
+            seg(p(1.85, 1.00), p(1.65, 0.60))
+            seg(p(1.65, 0.60), p(1.65, 0.00))
+
+            return out
+        }()
+
         return RenderFrame(
             camera: cam,
             lighting: lighting,
             items: [item] + previewItems,
             outline: outline,
-            debugLineBatches: fbxGlobalSkeletonLinesWorld.isEmpty
+            debugLineBatches: (fbxGlobalSkeletonLinesWorld.isEmpty && fbxTestPoseAxisHighlightWorld.isEmpty)
                 ? []
-                : [RenderLineBatch(vertices: fbxGlobalSkeletonLinesWorld, depthMode: .overlay)],
+                : [RenderLineBatch(vertices: fbxGlobalSkeletonLinesWorld + fbxTestPoseAxisHighlightWorld, depthMode: .overlay)],
             extraPasses: [],
             ui: nil
         )
@@ -989,6 +1085,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         fbxPreviewSkeletonLinesByTempName.removeAll(keepingCapacity: true)
         fbxPreviewModelXformExtrasByTempName.removeAll(keepingCapacity: true)
         fbxGlobalSkeletonLinesModel = nil
+        fbxGlobalSkeletonRestGlobalsModel.removeAll(keepingCapacity: true)
         fbxActiveGizmoTempName = nil
         fbxGizmoController.setInjectedSkeletonDebugData(nil, lines: nil)
 
@@ -1053,6 +1150,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 catch { return nil }
             }()
             if let skel = skelPhase2, !skel.jointGlobalRest.isEmpty, skel.jointGlobalRest.count == skel.jointParents.count {
+                fbxGlobalSkeletonRestGlobalsModel = skel.jointGlobalRest
                 let bindPos: [SIMD3<Float>] = skel.jointGlobalRest.map { m in
                     SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
                 }
