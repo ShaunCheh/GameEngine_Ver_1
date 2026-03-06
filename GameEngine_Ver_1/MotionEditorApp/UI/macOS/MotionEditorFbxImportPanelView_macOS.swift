@@ -200,6 +200,16 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         scrollView.drawsBackground = false
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
+        let split = VerticalSplitContainerView_macOS()
+        split.translatesAutoresizingMaskIntoConstraints = false
+        split.minTopSizePt = 120
+        split.minBottomSizePt = 200
+        split.topRatio = 0.40
+        split.setTopContentView(meshScrollView)
+        split.setBottomContentView(scrollView)
+        split.setContentHuggingPriority(NSLayoutConstraint.Priority.defaultLow, for: .vertical)
+        split.setContentCompressionResistancePriority(NSLayoutConstraint.Priority.defaultLow, for: .vertical)
+
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -212,16 +222,13 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         stack.addArrangedSubview(scaleRow)
         stack.addArrangedSubview(togglesRow)
         stack.addArrangedSubview(statusLabel)
-        stack.addArrangedSubview(meshScrollView)
-        stack.addArrangedSubview(scrollView)
+        stack.addArrangedSubview(split)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
             stack.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -12),
             stack.topAnchor.constraint(equalTo: effect.topAnchor, constant: 12),
             stack.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -12),
-            meshScrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
-            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 200),
         ])
 
         // Force arranged subviews to fill available width.

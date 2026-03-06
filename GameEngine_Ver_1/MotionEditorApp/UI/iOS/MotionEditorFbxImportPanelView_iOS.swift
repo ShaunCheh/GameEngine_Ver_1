@@ -158,6 +158,16 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         textView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         textView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
 
+        let split = VerticalSplitContainerView_iOS()
+        split.translatesAutoresizingMaskIntoConstraints = false
+        split.minTopSizePt = 120
+        split.minBottomSizePt = 180
+        split.topRatio = 0.40
+        split.setTopContentView(meshTable)
+        split.setBottomContentView(textView)
+        split.setContentHuggingPriority(.defaultLow, for: .vertical)
+        split.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+
         skinnedLabel.text = "Skinned Preview"
         skinnedLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         skinnedSwitch.addTarget(self, action: #selector(onSkinnedToggled), for: .valueChanged)
@@ -178,7 +188,7 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         testPoseRow.alignment = .center
         testPoseLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        let stack = UIStackView(arrangedSubviews: [title, row, scaleRow, statusLabel, meshTable, textView])
+        let stack = UIStackView(arrangedSubviews: [title, row, scaleRow, statusLabel, split])
         stack.axis = .vertical
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -193,8 +203,6 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
             stack.trailingAnchor.constraint(equalTo: blur.contentView.trailingAnchor, constant: -12),
             stack.topAnchor.constraint(equalTo: blur.contentView.topAnchor, constant: 12),
             stack.bottomAnchor.constraint(equalTo: blur.contentView.bottomAnchor, constant: -12),
-            meshTable.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
-            textView.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
         ])
     }
 
