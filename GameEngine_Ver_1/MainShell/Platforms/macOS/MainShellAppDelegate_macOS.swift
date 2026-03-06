@@ -38,7 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // - Some setups can end up with a fixed-size window if content min/max sizes collapse.
         // - We keep a reasonable minimum and an effectively unbounded maximum.
         window.styleMask.insert(.resizable)
-        window.contentMinSize = NSSize(width: 640, height: 360)
+        // Keep enough vertical space for editor panels that pin to bottom (e.g. FBX panel).
+        window.contentMinSize = NSSize(width: 640, height: 420)
         window.contentMaxSize = NSSize(width: 100_000, height: 100_000)
 
         // Initial default size (user can resize freely afterwards).

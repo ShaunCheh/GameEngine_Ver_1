@@ -282,12 +282,19 @@ final class MotionEditorEngine: ShellEngine {
                 self?.fbxPanel?.isHidden = true
             }
             view.addSubview(p)
+            let minH = p.heightAnchor.constraint(greaterThanOrEqualToConstant: 320)
+            // Allow the panel to shrink below its preferred minimum if the window is small,
+            // while still preferring a usable height when possible.
+            minH.priority = NSLayoutConstraint.Priority.defaultLow
+
             NSLayoutConstraint.activate([
                 p.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
                 p.topAnchor.constraint(equalTo: view.topAnchor, constant: 56),
                 p.widthAnchor.constraint(equalToConstant: 360),
-                p.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -12),
-                p.heightAnchor.constraint(greaterThanOrEqualToConstant: 320),
+
+                // Keep the panel bottom pinned so it tracks window height changes immediately.
+                p.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
+                minH,
             ])
             fbxPanel = p
         }
