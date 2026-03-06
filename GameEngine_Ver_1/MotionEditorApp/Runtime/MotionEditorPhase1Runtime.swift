@@ -18,6 +18,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var hoveredChildJointIndex: Int? = nil
 
     // Phase 1: FBX static mesh preview (rigid).
+    // Debug switch for FBX import investigations (default OFF).
+    // Set to true temporarily to emit verbose FBX import diagnostics.
+    private var fbxImportDiagEnabled: Bool = false
     private var fbxPreviewMeshName: String? = nil
     private var fbxPreviewMeshCenter: SIMD3<Float> = .zero
     private var fbxPreviewMeshScale: Float = 1.0
@@ -742,31 +745,27 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             let data = try Data(contentsOf: url)
             tools.appendFbxImportLogLine("[FBXImport] bytes=\(data.count)")
 
-            FBXBinaryParser.arrayDecodeDebugHook = { [weak tools] ev in
-                guard let tools else { return }
-                guard ev.nodePath.hasSuffix("Vertices") else { return }
-                // Focus on the problematic geometry's Vertices length (0-Body-0 in this file).
-                guard ev.count == 15342, ev.type == "d" else { return }
+            if fbxImportDiagEnabled {
+                FBXBinaryParser.arrayDecodeDebugHook = { [weak tools] ev in
+                    guard let tools else { return }
+                    guard ev.nodePath.hasSuffix("Vertices") else { return }
+                    // Focus on the problematic geometry's Vertices length (0-Body-0 in this file).
+                    guard ev.count == 15342, ev.type == "d" else { return }
 
-                let prefix = ev.compressedPrefixHex ?? ""
-                let winBits = ev.zlibWindowBits.map(String.init) ?? ""
-                let rc = ev.zlibRC.map(String.init) ?? ""
-                let altDesc: String = {
-                    guard let altMethod = ev.altMethod else { return "" }
-                    let altBytes = ev.altDecodedBytes.map(String.init) ?? ""
-                    let altHash = ev.altDecodedHash.map { "0x" + String($0, radix: 16) } ?? ""
-                    let altWB = ev.altZlibWindowBits.map(String.init) ?? ""
-                    let altRC = ev.altZlibRC.map(String.init) ?? ""
-                    return " altMethod=\(altMethod) altBytes=\(altBytes) altHash=\(altHash) altWinBits=\(altWB) altRC=\(altRC)"
-                }()
-                tools.appendFbxImportLogLine(
-                    "[FBXArray] runId=\(runId) nodePath=\(ev.nodePath) type=\(ev.type) count=\(ev.count) enc=\(ev.encoding) byteLen=\(ev.byteLen) expected=\(ev.expectedBytes ?? -1) method=\(ev.method) compBytes=\(ev.compressedBytes ?? -1) compHash=0x\(String(ev.compressedHash ?? 0, radix: 16)) decBytes=\(ev.decodedBytes ?? -1) decHash=0x\(String(ev.decodedHash ?? 0, radix: 16)) prefix=\(prefix) winBits=\(winBits) rc=\(rc)\(altDesc)"
-                )
+                    let prefix = ev.compressedPrefixHex ?? ""
+                    let winBits = ev.zlibWindowBits.map(String.init) ?? ""
+                    let rc = ev.zlibRC.map(String.init) ?? ""
+                    tools.appendFbxImportLogLine(
+                        "[FBXArray] runId=\(runId) nodePath=\(ev.nodePath) type=\(ev.type) count=\(ev.count) enc=\(ev.encoding) byteLen=\(ev.byteLen) expected=\(ev.expectedBytes ?? -1) method=\(ev.method) compBytes=\(ev.compressedBytes ?? -1) compHash=0x\(String(ev.compressedHash ?? 0, radix: 16)) decBytes=\(ev.decodedBytes ?? -1) decHash=0x\(String(ev.decodedHash ?? 0, radix: 16)) prefix=\(prefix) winBits=\(winBits) rc=\(rc)"
+                    )
+                }
+                defer { FBXBinaryParser.arrayDecodeDebugHook = nil }
             }
-            defer { FBXBinaryParser.arrayDecodeDebugHook = nil }
 
             let doc = try FBXBinaryParser.parse(data, debugName: debugName)
-            dumpFbxGeometryArraysDiag(doc: doc, tools: tools, runId: runId, geoId: watchGeoId)
+            if fbxImportDiagEnabled {
+                dumpFbxGeometryArraysDiag(doc: doc, tools: tools, runId: runId, geoId: watchGeoId)
+            }
             // Phase 1: extract static triangle meshes (rigid) from all Geometry nodes.
             do {
                 let extractedAll = try FBXMeshExtractor.extractAllMeshes(doc: doc)
@@ -788,21 +787,29 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     let tempName = "A2/2A#\(i)"
                     let localCenter = (sum.boundsMin + sum.boundsMax) * 0.5
                     let boundsFinite = isFinite3(sum.boundsMin) && isFinite3(sum.boundsMax) && isFinite3(localCenter)
-                    let diag = makeMeshDiag(mesh: one.mesh)
+                    let diag: MeshDiag? = (fbxImportDiagEnabled || !boundsFinite) ? makeMeshDiag(mesh: one.mesh) : nil
 
-                    tools.appendFbxImportLogLine(
-                        "[FBXMeshGate] runId=\(runId) #\(i) include=\(boundsFinite) tempName=\(tempName) geoId=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) boundsMin=\(sum.boundsMin) boundsMax=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)"
-                    )
-                    if sum.geometryId == watchGeoId {
-                        tools.appendFbxImportLogLine("[FBXWatch] runId=\(runId) hit geometryId=\(watchGeoId) gateInclude=\(boundsFinite) tempName=\(tempName)")
+                    if fbxImportDiagEnabled, let diag {
+                        tools.appendFbxImportLogLine(
+                            "[FBXMeshGate] runId=\(runId) #\(i) include=\(boundsFinite) tempName=\(tempName) geoId=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) boundsMin=\(sum.boundsMin) boundsMax=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)"
+                        )
+                        if sum.geometryId == watchGeoId {
+                            tools.appendFbxImportLogLine("[FBXWatch] runId=\(runId) hit geometryId=\(watchGeoId) gateInclude=\(boundsFinite) tempName=\(tempName)")
+                        }
                     }
                     if !boundsFinite {
-                        tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)")
+                        if let diag {
+                            tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)")
+                        } else {
+                            tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter)")
+                        }
                     } else {
                         assets.setFbxTempMesh(name: tempName, mesh: one.mesh)
-                        let gpuOk = assets.getOrLoadMeshGPU(resource: .fbxTemp(name: tempName), variant: .rigid) != nil
-                        if !gpuOk {
-                            tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) WARN gpuLoadFailed resource=.fbxTemp(name: \"\(tempName)\") pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)")
+                        if fbxImportDiagEnabled, let diag {
+                            let gpuOk = assets.getOrLoadMeshGPU(resource: .fbxTemp(name: tempName), variant: .rigid) != nil
+                            if !gpuOk {
+                                tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) WARN gpuLoadFailed resource=.fbxTemp(name: \"\(tempName)\") pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)")
+                            }
                         }
                         let geoId = sum.geometryId
                         let modelId = placement?.modelIdByGeometryId[geoId]
@@ -863,13 +870,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     )
                 }
                 tools.setFbxPreviewMeshList(listItems)
-                tools.appendFbxImportLogLine("[FBXMeshList] runId=\(runId) count=\(listItems.count)")
-                if !listItems.isEmpty {
-                    for (i, it) in listItems.enumerated() {
-                        if i < 32 {
-                            tools.appendFbxImportLogLine("[FBXMeshList] runId=\(runId) #\(i) res=\(it.resourceName) display=\(it.displayName) tris=\(it.triangleCount)")
-                        } else if i == 32 {
-                            tools.appendFbxImportLogLine("[FBXMeshList] runId=\(runId) ... (truncated)")
+                if fbxImportDiagEnabled {
+                    tools.appendFbxImportLogLine("[FBXMeshList] runId=\(runId) count=\(listItems.count)")
+                    if !listItems.isEmpty {
+                        for (i, it) in listItems.enumerated() {
+                            if i < 32 {
+                                tools.appendFbxImportLogLine("[FBXMeshList] runId=\(runId) #\(i) res=\(it.resourceName) display=\(it.displayName) tris=\(it.triangleCount)")
+                            } else if i == 32 {
+                                tools.appendFbxImportLogLine("[FBXMeshList] runId=\(runId) ... (truncated)")
+                            }
                         }
                     }
                 }
@@ -896,7 +905,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 fbxPreviewMeshScale = tools.getFbxPreviewScale()
 
                 // Optional diag: run on the selected (largest) mesh only.
-                if let idx = maxTrisIndex, idx < extractedAll.count {
+                if fbxImportDiagEnabled, let idx = maxTrisIndex, idx < extractedAll.count {
                     let diag = makeMeshDiag(mesh: extractedAll[idx].mesh)
                     let triCount = max(1, extractedAll[idx].summary.triangleCount)
                     tools.appendFbxImportLogLine("[FBXMeshDiag] selected nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)/\(triCount)")

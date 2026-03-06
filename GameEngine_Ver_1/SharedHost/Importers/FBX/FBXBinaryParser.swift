@@ -1,5 +1,4 @@
 import Foundation
-import Compression
 import zlib
 
 enum FBXBinaryParser {
@@ -22,13 +21,6 @@ enum FBXBinaryParser {
         // Decoded payload (encoding=0 raw payload; encoding=1 decoded output)
         var decodedBytes: Int?
         var decodedHash: UInt64?
-
-        // Optional secondary decode (for cross-check / mismatch debugging)
-        var altDecodedBytes: Int?
-        var altDecodedHash: UInt64?
-        var altMethod: String?
-        var altZlibWindowBits: Int32?
-        var altZlibRC: Int32?
 
         // How decoding succeeded (or what was attempted)
         var method: String
@@ -253,11 +245,6 @@ enum FBXBinaryParser {
                     compressedHash: nil,
                     decodedBytes: payload.count,
                     decodedHash: hashSampleFNV1a64(payload),
-                    altDecodedBytes: nil,
-                    altDecodedHash: nil,
-                    altMethod: nil,
-                    altZlibWindowBits: nil,
-                    altZlibRC: nil,
                     method: "raw",
                     zlibWindowBits: nil,
                     zlibRC: nil
@@ -289,34 +276,6 @@ enum FBXBinaryParser {
                                          nodePath: nodePath,
                                          type: type,
                                          elementCount: h.count)
-
-            if let hook = arrayDecodeDebugHook,
-               nodePath.hasSuffix("Vertices"),
-               (type == "d" || type == "f") {
-                var ev = ArrayDecodeDebugEvent(
-                    debugName: debugName,
-                    nodePath: nodePath,
-                    type: type,
-                    count: h.count,
-                    encoding: h.encoding,
-                    byteLen: h.byteLen,
-                    expectedBytes: expectedBytes,
-                    compressedBytes: payload.count,
-                    compressedPrefixHex: hexPrefix(payload, maxBytes: 16),
-                    compressedHash: hashSampleFNV1a64(payload),
-                    decodedBytes: decoded.count,
-                    decodedHash: hashSampleFNV1a64(decoded),
-                    altDecodedBytes: nil,
-                    altDecodedHash: nil,
-                    altMethod: nil,
-                    altZlibWindowBits: nil,
-                    altZlibRC: nil,
-                    method: "compressed(decoded)",
-                    zlibWindowBits: nil,
-                    zlibRC: nil
-                )
-                hook(ev)
-            }
             return (h.count, decoded)
 
         default:
@@ -336,98 +295,6 @@ enum FBXBinaryParser {
             throw FBXError.corrupt(message: "decodeZlib expectedBytes=\(expectedBytes)", debugName: debugName, nodePath: nodePath)
         }
 
-        func decodeBufferCompression(_ src: Data) -> (decodedBytes: Int, out: Data) {
-            var out = Data(count: expectedBytes)
-            let decoded: Int = out.withUnsafeMutableBytes { dstRaw in
-                src.withUnsafeBytes { srcRaw in
-                    guard let dst = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                          let s = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
-                    else { return 0 }
-
-                    return compression_decode_buffer(
-                        dst,
-                        expectedBytes,
-                        s,
-                        src.count,
-                        nil,
-                        COMPRESSION_ZLIB
-                    )
-                }
-            }
-            return (decoded, out)
-        }
-
-        // Attempt A: decode via Compression framework (fast path).
-        let a = decodeBufferCompression(compressed)
-        if a.decodedBytes == expectedBytes {
-            let enableCrossCheck = nodePath.hasSuffix("Vertices") && (type == "d" || type == "f") && elementCount == 15342
-            let z15 = enableCrossCheck ? decodeBufferZlibInflateAll(compressed, windowBits: 15) : (rc: Int32(0), windowBits: Int32(15), out: Data())
-            let aHash = hashSampleFNV1a64(a.out)
-            let zHash: UInt64? = enableCrossCheck && z15.rc == Z_STREAM_END && z15.out.count == expectedBytes
-                ? hashSampleFNV1a64(z15.out)
-                : nil
-
-            if let hook = arrayDecodeDebugHook, nodePath.hasSuffix("Vertices"), (type == "d" || type == "f") {
-                let compHash = hashSampleFNV1a64(compressed)
-                let prefix = hexPrefix(compressed, maxBytes: 16)
-
-                // 1) Always emit the fast-path event (as before).
-                hook(
-                    ArrayDecodeDebugEvent(
-                        debugName: debugName,
-                        nodePath: nodePath,
-                        type: type,
-                        count: elementCount,
-                        encoding: 1,
-                        byteLen: compressed.count,
-                        expectedBytes: expectedBytes,
-                        compressedBytes: compressed.count,
-                        compressedPrefixHex: prefix,
-                        compressedHash: compHash,
-                        decodedBytes: a.out.count,
-                        decodedHash: aHash,
-                        altDecodedBytes: nil,
-                        altDecodedHash: nil,
-                        altMethod: nil,
-                        altZlibWindowBits: nil,
-                        altZlibRC: nil,
-                        method: "compression_decode_buffer(COMPRESSION_ZLIB)",
-                        zlibWindowBits: nil,
-                        zlibRC: nil
-                    )
-                )
-
-                // 2) If enabled, emit a mismatch summary event.
-                if enableCrossCheck {
-                    hook(
-                        ArrayDecodeDebugEvent(
-                            debugName: debugName,
-                            nodePath: nodePath,
-                            type: type,
-                            count: elementCount,
-                            encoding: 1,
-                            byteLen: compressed.count,
-                            expectedBytes: expectedBytes,
-                            compressedBytes: compressed.count,
-                            compressedPrefixHex: prefix,
-                            compressedHash: compHash,
-                            decodedBytes: a.out.count,
-                            decodedHash: aHash,
-                            altDecodedBytes: (z15.rc == Z_STREAM_END ? z15.out.count : nil),
-                            altDecodedHash: zHash,
-                            altMethod: "zlib.inflate(windowBits=15)[crossCheck]",
-                            altZlibWindowBits: 15,
-                            altZlibRC: z15.rc,
-                            method: (zHash != nil && zHash != aHash) ? "DECODE_MISMATCH" : "DECODE_MATCH_OR_NO_ALT",
-                            zlibWindowBits: nil,
-                            zlibRC: nil
-                        )
-                    )
-                }
-            }
-            return a.out
-        }
-
         // Attempt B: robust fallback using zlib inflate with different windowBits (streaming, dynamic output).
         //
         // FBX binary arrays are documented as "zlib compressed" but in the wild the payload sometimes behaves like:
@@ -435,7 +302,7 @@ enum FBXBinaryParser {
         // - raw DEFLATE stream (RFC1951)       -> windowBits = -15
         // - gzip stream (RFC1952)              -> windowBits = 15+32
         //
-        // Using libz here is more tolerant than `compression_decode_buffer` in practice.
+        // Use libz inflate for correctness + determinism (Compression fast path removed).
         let prefixHex = hexPrefix(compressed, maxBytes: 16)
 
         let b = decodeBufferZlibInflateAll(compressed, windowBits: 15)
