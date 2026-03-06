@@ -12,6 +12,13 @@ enum FBXMeshExtractor {
         var positions: [SIMD3<Float>]
         var normals: [SIMD3<Float>]
         var uvs: [SIMD2<Float>]?
+        /// For each emitted vertex in `positions` (Phase 1 triangulated stream), the original FBX control-point index.
+        ///
+        /// Purpose (Phase 3 skinning):
+        /// - FBX Cluster weights are typically indexed by control points (Vertices array).
+        /// - Phase 1 triangulation expands vertices (duplicates) for per-polygon normals/uvs.
+        /// - This mapping lets Phase 3 assign weights to the expanded vertex stream correctly.
+        var controlPointIndexByVertex: [Int32]
         var indices: [UInt32]
     }
 
@@ -138,6 +145,7 @@ enum FBXMeshExtractor {
         var outPos: [SIMD3<Float>] = []
         var outNrm: [SIMD3<Float>] = []
         var outUv: [SIMD2<Float>] = []
+        var outCp: [Int32] = []
         var outIdx: [UInt32] = []
         outIdx.reserveCapacity(max(0, polyIdx.count))
 
@@ -155,6 +163,7 @@ enum FBXMeshExtractor {
             let base = cpIndex * 3
             let p = SIMD3<Float>(Float(vertsRaw[base + 0]), Float(vertsRaw[base + 1]), Float(vertsRaw[base + 2]))
             outPos.append(p)
+            outCp.append(Int32(cpIndex))
 
             boundsMin = simd_min(boundsMin, p)
             boundsMax = simd_max(boundsMax, p)
@@ -225,6 +234,7 @@ enum FBXMeshExtractor {
             positions: outPos,
             normals: outNrm,
             uvs: outUv.count == outPos.count ? outUv : nil,
+            controlPointIndexByVertex: outCp,
             indices: outIdx
         )
 

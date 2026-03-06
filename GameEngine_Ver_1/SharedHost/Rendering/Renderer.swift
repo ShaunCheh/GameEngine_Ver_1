@@ -841,10 +841,14 @@ final class Renderer {
     }
 
     private func getOrLoadSkinnedMesh(_ resource: RenderMeshResource) -> MeshGPU {
-        guard case .glb = resource else { return getOrLoadMesh(resource) }
         if let mesh = assets.getOrLoadMeshGPU(resource: resource, variant: .skinned) { return mesh }
         // If skin-capable mesh fails to build, fall back to rigid (still better than cube for debugging).
         return getOrLoadMesh(resource)
+    }
+
+    private func getOrLoadSkinnedMeshIfAvailable(_ resource: RenderMeshResource) -> MeshGPU? {
+        // Do NOT fall back to rigid here: skinned pipeline requires VertexSkinned layout.
+        assets.getOrLoadMeshGPU(resource: resource, variant: .skinned)
     }
 
     private func getOrLoadSkeletonDebugData(_ resource: RenderMeshResource) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
@@ -1484,13 +1488,11 @@ final class Renderer {
                     return nil
                 }()
 
-                let isSkinned: Bool = {
-                    guard skinMats != nil else { return false }
-                    if case .glb = item.mesh { return true }
-                    return false
-                }()
-
-                let mesh = isSkinned ? getOrLoadSkinnedMesh(item.mesh) : getOrLoadMesh(item.mesh)
+                // Skinned rendering requires a VertexSkinned GPU buffer layout.
+                // Only enable the skinned pipeline when a skinned mesh variant is actually available.
+                let skinnedMesh: MeshGPU? = (skinMats != nil) ? getOrLoadSkinnedMeshIfAvailable(item.mesh) : nil
+                let isSkinned = (skinnedMesh != nil)
+                let mesh = skinnedMesh ?? getOrLoadMesh(item.mesh)
 
                 // 1.1) Main mesh (triangles)
                 switch item.shading {

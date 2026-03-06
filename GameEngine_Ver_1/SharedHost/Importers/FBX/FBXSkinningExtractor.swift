@@ -1,0 +1,407 @@
+import Foundation
+import simd
+
+/// Phase 3: Extract skinning (Skin/Cluster) data from FBX DOM.
+///
+/// Scope (Phase 3):
+/// - Parse `Objects/Deformer` nodes: Skin + Cluster
+/// - Parse `Connections/C("OO", fromId, toId)` graph:
+///   - Geometry -> Skin
+///   - Skin -> Cluster
+///   - Cluster -> Model (joint link)
+/// - Read Cluster payload:
+///   - Indexes (control point indices)
+///   - Weights
+///   - Transform (mesh bind global)
+///   - TransformLink (joint bind global)
+/// - Build per-vertex `JOINTS_0` / `WEIGHTS_0` (4 influences, normalized)
+/// - Build per-joint bind globals (MODEL space for the mesh) and inverseBindMatrices.
+///
+/// Notes:
+/// - All matrices returned are in **mesh MODEL space** (same space as Phase 1 mesh positions),
+///   before applying `RenderItem.modelMatrix`.
+enum FBXSkinningExtractor {
+    struct SkinnedMeshData: Equatable {
+        var positions: [SIMD3<Float>]
+        var normals: [SIMD3<Float>]
+        var joints0: [SIMD4<UInt8>]
+        var weights0: [SIMD4<Float>]
+        var indices: [UInt32]
+    }
+
+    struct SkinningData: Equatable {
+        /// Per-joint parent index (same ordering as `skeleton.joints`). -1 means root.
+        var jointParents: [Int]
+        /// Joint global bind matrices in mesh MODEL space (one per joint).
+        var jointBindGlobalsModel: [simd_float4x4]
+        /// inverseBindMatrices in mesh MODEL space (one per joint).
+        var inverseBindMatrices: [simd_float4x4]
+        /// Rest-pose joint matrices for palette: `jointMatrix[j] = jointBindGlobal[j] * inverseBind[j]`.
+        var jointMatricesRestPose: [simd_float4x4]
+
+        /// Diagnostics.
+        var verticesZeroWeight: Int
+        var maxInfluencesBeforeClamp: Int
+        var droppedWeightSum: Float
+        var jointsMissingClusterBind: Int
+    }
+
+    enum ExtractError: Error, CustomStringConvertible {
+        case objectsMissing
+        case connectionsMissing
+        case noDeformers
+        case noSkinForGeometry(geoId: Int64)
+        case noClustersForSkin(skinId: Int64)
+        case skeletonEmpty
+        case jointIndexOutOfRange(jointId: Int64, index: Int)
+        case malformedCluster(clusterId: Int64, reason: String)
+        case missingControlPointMap
+
+        var description: String {
+            switch self {
+            case .objectsMissing:
+                return "FBXSkinningExtractor: Objects node missing"
+            case .connectionsMissing:
+                return "FBXSkinningExtractor: Connections node missing"
+            case .noDeformers:
+                return "FBXSkinningExtractor: no Deformer nodes found"
+            case .noSkinForGeometry(let geoId):
+                return "FBXSkinningExtractor: no Skin Deformer connected to Geometry(\(geoId))"
+            case .noClustersForSkin(let skinId):
+                return "FBXSkinningExtractor: no Cluster Deformers connected to Skin(\(skinId))"
+            case .skeletonEmpty:
+                return "FBXSkinningExtractor: skeleton has no joints"
+            case .jointIndexOutOfRange(let jointId, let idx):
+                return "FBXSkinningExtractor: joint index out of range for jointId=\(jointId) idx=\(idx)"
+            case .malformedCluster(let cid, let reason):
+                return "FBXSkinningExtractor: malformed Cluster(\(cid)): \(reason)"
+            case .missingControlPointMap:
+                return "FBXSkinningExtractor: missing controlPointIndexByVertex mapping (Phase 1 output required)"
+            }
+        }
+    }
+
+    /// Extract skinning for one Geometry mesh, producing:
+    /// - skinned vertex attributes (`joints0/weights0`)
+    /// - bind globals + inverseBindMatrices for the given skeleton ordering
+    static func extractSkinning(
+        doc: FBXDocument,
+        geometryId: Int64,
+        skeleton: FBXSkeletonExtractor.Skeleton,
+        rigidMesh: FBXMeshExtractor.MeshData
+    ) throws -> (skinnedMesh: SkinnedMeshData, skin: SkinningData) {
+        guard let objects = doc.findFirst(path: ["Objects"]) else { throw ExtractError.objectsMissing }
+        guard let conns = doc.findFirst(path: ["Connections"]) else { throw ExtractError.connectionsMissing }
+        guard !skeleton.joints.isEmpty else { throw ExtractError.skeletonEmpty }
+        guard rigidMesh.controlPointIndexByVertex.count == rigidMesh.positions.count else {
+            throw ExtractError.missingControlPointMap
+        }
+
+        // Gather Deformer nodes.
+        let deformers = objects.children(named: "Deformer")
+        guard !deformers.isEmpty else { throw ExtractError.noDeformers }
+
+        struct DeformerNode {
+            var id: Int64
+            var name: String
+            var type: String // "Skin" / "Cluster" / etc
+            var node: FBXNode
+        }
+
+        var deformerById: [Int64: DeformerNode] = [:]
+        deformerById.reserveCapacity(deformers.count)
+        for d in deformers {
+            guard let id = firstInt64(d.properties) else { continue }
+            let name = sanitizeName(firstString(d.properties) ?? "Deformer(\(id))")
+            let type = secondString(d.properties) ?? ""
+            deformerById[id] = DeformerNode(id: id, name: name, type: type, node: d)
+        }
+
+        // Parse OO connections into adjacency lists.
+        // We keep *all* OO edges and filter later (geometry->skin, skin->cluster, cluster->model).
+        var toListByFrom: [Int64: [Int64]] = [:]
+        toListByFrom.reserveCapacity(conns.children.count)
+        for c in conns.children {
+            guard c.name == "C" else { continue }
+            guard let conn = parseConnection(c), conn.kind == "OO" else { continue }
+            toListByFrom[conn.fromId, default: []].append(conn.toId)
+        }
+
+        // 1) Geometry -> Skin
+        let skinIds: [Int64] = (toListByFrom[geometryId] ?? []).filter { id in
+            deformerById[id]?.type == "Skin"
+        }
+        guard let skinId = skinIds.first else { throw ExtractError.noSkinForGeometry(geoId: geometryId) }
+
+        // 2) Skin -> Cluster*
+        let clusterIds: [Int64] = (toListByFrom[skinId] ?? []).filter { id in
+            deformerById[id]?.type == "Cluster"
+        }
+        guard !clusterIds.isEmpty else { throw ExtractError.noClustersForSkin(skinId: skinId) }
+
+        // Skeleton joint id -> joint index.
+        var jointIndexByModelId: [Int64: Int] = [:]
+        jointIndexByModelId.reserveCapacity(skeleton.joints.count)
+        for (i, j) in skeleton.joints.enumerated() {
+            jointIndexByModelId[j.id] = i
+        }
+
+        // Per control-point influence list.
+        // key: controlPointIndex, value: [(jointIndex, weight)]
+        var influencesByCP: [Int: [(j: Int, w: Float)]] = [:]
+        influencesByCP.reserveCapacity(64_000)
+
+        let jointCount = skeleton.joints.count
+        var bindGlobals: [simd_float4x4] = Array(repeating: matrix_identity_float4x4, count: jointCount)
+        var invBind: [simd_float4x4] = Array(repeating: matrix_identity_float4x4, count: jointCount)
+        var didBind: [Bool] = Array(repeating: false, count: jointCount)
+
+        var maxInfluencesBeforeClamp = 0
+        var jointsMissingClusterBind = 0
+
+        // 3) For each Cluster, read payload and collect influences.
+        for cid in clusterIds {
+            guard let dn = deformerById[cid] else { continue }
+            let node = dn.node
+
+            // Cluster -> joint Model link (first OO edge).
+            guard let linkModelId = (toListByFrom[cid] ?? []).first else {
+                throw ExtractError.malformedCluster(clusterId: cid, reason: "missing Cluster->Model link in Connections")
+            }
+            guard let jointIndex = jointIndexByModelId[linkModelId] else {
+                // Cluster could be linked to a non-skeleton model; treat as malformed for Phase 3.
+                throw ExtractError.malformedCluster(clusterId: cid, reason: "linked modelId=\(linkModelId) not found in skeleton joints")
+            }
+            if jointIndex < 0 || jointIndex >= jointCount {
+                throw ExtractError.jointIndexOutOfRange(jointId: linkModelId, index: jointIndex)
+            }
+
+            guard let indexes = node.firstChild(named: "Indexes").flatMap(firstArrayInt32) else {
+                throw ExtractError.malformedCluster(clusterId: cid, reason: "missing Indexes")
+            }
+            guard let weightsRaw = node.firstChild(named: "Weights").flatMap(firstArrayDoubleOrFloat) else {
+                throw ExtractError.malformedCluster(clusterId: cid, reason: "missing Weights")
+            }
+            guard indexes.count == weightsRaw.count else {
+                throw ExtractError.malformedCluster(clusterId: cid, reason: "Indexes/Weights count mismatch (\(indexes.count) vs \(weightsRaw.count))")
+            }
+
+            // Bind transforms.
+            guard let meshBindArr = node.firstChild(named: "Transform").flatMap(firstArrayDoubleOrFloat), meshBindArr.count >= 16 else {
+                throw ExtractError.malformedCluster(clusterId: cid, reason: "missing Transform (mesh bind)")
+            }
+            guard let linkBindArr = node.firstChild(named: "TransformLink").flatMap(firstArrayDoubleOrFloat), linkBindArr.count >= 16 else {
+                throw ExtractError.malformedCluster(clusterId: cid, reason: "missing TransformLink (joint bind)")
+            }
+            let meshBind = mat4FromRowMajor16(meshBindArr)
+            let linkBind = mat4FromRowMajor16(linkBindArr)
+
+            // Convert joint bind to mesh MODEL space.
+            let meshInv = simd_inverse(meshBind)
+            let jointBindModel = meshInv * linkBind
+            let invBindModel = simd_inverse(jointBindModel)
+
+            bindGlobals[jointIndex] = jointBindModel
+            invBind[jointIndex] = invBindModel
+            didBind[jointIndex] = true
+
+            // Collect weights (control point indices).
+            for i in 0..<indexes.count {
+                let cp = Int(indexes[i])
+                let w = Float(weightsRaw[i])
+                if cp < 0 { continue }
+                if !w.isFinite || w <= 0 { continue }
+                influencesByCP[cp, default: []].append((j: jointIndex, w: w))
+            }
+        }
+
+        // Count joints without a cluster bind (for diagnostics only).
+        for j in 0..<jointCount where !didBind[j] { jointsMissingClusterBind += 1 }
+        _ = maxInfluencesBeforeClamp // kept for output; updated below
+
+        // 4) Build per-vertex joints/weights by mapping from control points.
+        var joints0: [SIMD4<UInt8>] = []
+        var weights0: [SIMD4<Float>] = []
+        joints0.reserveCapacity(rigidMesh.positions.count)
+        weights0.reserveCapacity(rigidMesh.positions.count)
+
+        var verticesZeroWeight = 0
+        var droppedWeightSum: Float = 0
+
+        for v in 0..<rigidMesh.positions.count {
+            let cp = Int(rigidMesh.controlPointIndexByVertex[v])
+            let inf = influencesByCP[cp] ?? []
+            if inf.isEmpty {
+                verticesZeroWeight += 1
+                joints0.append(SIMD4<UInt8>(0, 0, 0, 0))
+                weights0.append(SIMD4<Float>(0, 0, 0, 0))
+                continue
+            }
+
+            // Sort by weight descending.
+            let sorted = inf.sorted { a, b in a.w > b.w }
+            if sorted.count > maxInfluencesBeforeClamp { maxInfluencesBeforeClamp = sorted.count }
+
+            let top = sorted.prefix(4)
+            var js: [UInt8] = [0, 0, 0, 0]
+            var ws: [Float] = [0, 0, 0, 0]
+            var sum: Float = 0
+            var k = 0
+            for one in top {
+                let j = one.j
+                if j < 0 || j >= 256 { continue } // hard limit for JOINTS_0 U8
+                js[k] = UInt8(j)
+                let w = max(0, one.w)
+                ws[k] = w
+                sum += w
+                k += 1
+                if k >= 4 { break }
+            }
+
+            if sorted.count > 4 {
+                for i in 4..<sorted.count {
+                    droppedWeightSum += max(0, sorted[i].w)
+                }
+            }
+
+            if sum > 1e-12 {
+                let inv = 1.0 / sum
+                ws[0] *= inv
+                ws[1] *= inv
+                ws[2] *= inv
+                ws[3] *= inv
+            } else {
+                // All weights collapsed to 0 (e.g. non-finite inputs); treat as unweighted.
+                verticesZeroWeight += 1
+                js = [0, 0, 0, 0]
+                ws = [0, 0, 0, 0]
+            }
+
+            joints0.append(SIMD4<UInt8>(js[0], js[1], js[2], js[3]))
+            weights0.append(SIMD4<Float>(ws[0], ws[1], ws[2], ws[3]))
+        }
+
+        // 5) Rest-pose palette: bindGlobal * invBind (should be identity where bind is present).
+        var restPalette: [simd_float4x4] = []
+        restPalette.reserveCapacity(jointCount)
+        for j in 0..<jointCount {
+            restPalette.append(bindGlobals[j] * invBind[j])
+        }
+
+        let skinnedMesh = SkinnedMeshData(
+            positions: rigidMesh.positions,
+            normals: rigidMesh.normals,
+            joints0: joints0,
+            weights0: weights0,
+            indices: rigidMesh.indices
+        )
+
+        let skin = SkinningData(
+            jointParents: skeleton.jointParents,
+            jointBindGlobalsModel: bindGlobals,
+            inverseBindMatrices: invBind,
+            jointMatricesRestPose: restPalette,
+            verticesZeroWeight: verticesZeroWeight,
+            maxInfluencesBeforeClamp: maxInfluencesBeforeClamp,
+            droppedWeightSum: droppedWeightSum,
+            jointsMissingClusterBind: jointsMissingClusterBind
+        )
+
+        return (skinnedMesh, skin)
+    }
+
+    // MARK: - DOM helpers (local copies; can be deduplicated later)
+
+    private struct Connection {
+        var kind: String
+        var fromId: Int64
+        var toId: Int64
+    }
+
+    private static func parseConnection(_ c: FBXNode) -> Connection? {
+        guard c.properties.count >= 3 else { return nil }
+        guard let kind = firstString(c.properties) else { return nil }
+        let ids = c.properties.compactMap { p -> Int64? in
+            switch p {
+            case .int64(let v): return v
+            case .int32(let v): return Int64(v)
+            case .int16(let v): return Int64(v)
+            default: return nil
+            }
+        }
+        guard ids.count >= 2 else { return nil }
+        return Connection(kind: kind, fromId: ids[0], toId: ids[1])
+    }
+
+    private static func firstInt64(_ props: [FBXProperty]) -> Int64? {
+        for p in props {
+            if case .int64(let v) = p { return v }
+        }
+        return nil
+    }
+
+    private static func firstString(_ props: [FBXProperty]) -> String? {
+        for p in props {
+            if case .string(let s) = p { return s }
+        }
+        return nil
+    }
+
+    private static func secondString(_ props: [FBXProperty]) -> String? {
+        var count = 0
+        for p in props {
+            if case .string(let s) = p {
+                count += 1
+                if count == 2 { return s }
+            }
+        }
+        return nil
+    }
+
+    private static func sanitizeName(_ s: String) -> String {
+        let prefix = s.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? s
+        let filtered = prefix.unicodeScalars.filter { u in
+            if u.value < 0x20 { return u == "\n" || u == "\t" }
+            return true
+        }
+        let cleaned = String(String.UnicodeScalarView(filtered))
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func firstArrayInt32(_ node: FBXNode) -> [Int32]? {
+        for p in node.properties {
+            if case .arrayInt32(let a) = p { return a }
+        }
+        return nil
+    }
+
+    private static func firstArrayDoubleOrFloat(_ node: FBXNode) -> [Double]? {
+        for p in node.properties {
+            switch p {
+            case .arrayDouble(let a):
+                return a
+            case .arrayFloat(let f):
+                return f.map(Double.init)
+            default:
+                break
+            }
+        }
+        return nil
+    }
+
+    /// FBX matrices are commonly stored as 16 scalars in row-major order.
+    /// Swift `simd_float4x4` is column-major; convert accordingly.
+    private static func mat4FromRowMajor16(_ a: [Double]) -> simd_float4x4 {
+        let v0 = Float(a[0]), v1 = Float(a[1]), v2 = Float(a[2]), v3 = Float(a[3])
+        let v4 = Float(a[4]), v5 = Float(a[5]), v6 = Float(a[6]), v7 = Float(a[7])
+        let v8 = Float(a[8]), v9 = Float(a[9]), v10 = Float(a[10]), v11 = Float(a[11])
+        let v12 = Float(a[12]), v13 = Float(a[13]), v14 = Float(a[14]), v15 = Float(a[15])
+        return simd_float4x4(columns: (
+            SIMD4<Float>(v0, v4, v8, v12),
+            SIMD4<Float>(v1, v5, v9, v13),
+            SIMD4<Float>(v2, v6, v10, v14),
+            SIMD4<Float>(v3, v7, v11, v15)
+        ))
+    }
+}
+

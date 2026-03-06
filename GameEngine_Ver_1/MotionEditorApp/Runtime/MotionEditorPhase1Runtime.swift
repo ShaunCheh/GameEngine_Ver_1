@@ -14,6 +14,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private let orbitConfig: OrbitCameraControllerConfig = .init(minDistance: 0.001, maxDistance: 200.0)
 
     private let gizmoController = MotionEditorSkeletonGizmoController()
+    private let fbxGizmoController = MotionEditorSkeletonGizmoController()
     private var selectedChildJointIndex: Int? = nil
     private var hoveredChildJointIndex: Int? = nil
 
@@ -37,6 +38,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     }
     private var fbxPreviewMeshes: [FbxPreviewMeshEntry] = []
     private var fbxPreviewSkeletonLines: [RenderLineVertex] = []
+    // Phase 3: FBX skinning (per preview mesh resource name).
+    private var fbxPreviewSkinByTempName: [String: FBXSkinningExtractor.SkinningData] = [:]
+    private var fbxPreviewSkeletonDebugByTempName: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
+    private var fbxPreviewSkeletonLinesByTempName: [String: GltfSkeletonLoader.SkeletonLines] = [:]
+    private var fbxActiveGizmoTempName: String? = nil
 
     private func isFinite3(_ v: SIMD3<Float>) -> Bool {
         v.x.isFinite && v.y.isFinite && v.z.isFinite
@@ -115,6 +121,43 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         gizmoController.ensureEditPoseCaches()
         if gizmoController.paletteJointMatricesModel == nil {
             _ = gizmoController.rebuildPalette()
+        }
+
+        // If a Phase-3-skinned FBX preview mesh is selected, inject its skeleton facts into a dedicated controller.
+        let selectedFbxTempName: String? = {
+            guard let idx = fbxPreviewSelectedMeshIndex, idx >= 0, idx < fbxPreviewMeshes.count else { return nil }
+            return fbxPreviewMeshes[idx].name
+        }()
+        if let name = selectedFbxTempName,
+           let dbg = fbxPreviewSkeletonDebugByTempName[name],
+           let lines = fbxPreviewSkeletonLinesByTempName[name] {
+            if fbxActiveGizmoTempName != name {
+                fbxActiveGizmoTempName = name
+                fbxGizmoController.setInjectedSkeletonDebugData(dbg, lines: lines)
+            }
+            fbxGizmoController.ensureEditPoseCaches()
+            if fbxGizmoController.paletteJointMatricesModel == nil {
+                _ = fbxGizmoController.rebuildPalette()
+            }
+
+            // Phase 3 validation (stay_preview):
+            // Apply a small deterministic rotation so skinning correctness is visible immediately.
+            // This is applied to joint #1 when available (root is often joint #0).
+            let jointCount = dbg.jointParents.count
+            if jointCount > 1 {
+                let j = 1
+                let t = Float(CFAbsoluteTimeGetCurrent())
+                let angle = sin(t * 0.7) * (25.0 * (Float.pi / 180.0))
+                let start = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
+                fbxGizmoController.applyRotationAbsolute(jointIndex: j,
+                                                        axisLocal: SIMD3<Float>(0, 1, 0),
+                                                        angleRad: angle,
+                                                        startExtraRot: start)
+            }
+        } else {
+            fbxActiveGizmoTempName = nil
+            // Keep injected controller state cleared so we don't accidentally apply edits to stale data.
+            fbxGizmoController.setInjectedSkeletonDebugData(nil, lines: nil)
         }
 
         // Defaults (align with Nier2B viewer), but freeze the interaction config while dragging.
@@ -657,6 +700,13 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     )
                 }
 
+                // Phase 3: If this mesh has skinning data and is selected, pass an explicit palette to enable skinned rendering.
+                let palette: [simd_float4x4]? = {
+                    guard let sel = fbxPreviewSelectedMeshIndex, sel == i else { return nil }
+                    guard let skin = fbxPreviewSkinByTempName[e.name] else { return nil }
+                    return fbxGizmoController.paletteJointMatricesModel ?? skin.jointMatricesRestPose
+                }()
+
                 items.append(
                     RenderItem(
                         mesh: .fbxTemp(name: e.name),
@@ -664,7 +714,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         shading: .unlitVertexColor,
                         modelMatrix: m,
                         skinningMode: .none,
-                        jointMatricesModel: nil,
+                        jointMatricesModel: palette,
                         debugDrawAxes: (i == 0),
                         debugDrawSkeleton: false,
                         debugSkeletonStyle: .lines,
@@ -712,6 +762,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         tools.setFbxPreviewMeshList([])
         tools.setFbxPreviewSelectedMeshIndex(nil)
         fbxPreviewSelectedMeshIndex = nil
+        fbxPreviewSkinByTempName.removeAll(keepingCapacity: true)
+        fbxPreviewSkeletonDebugByTempName.removeAll(keepingCapacity: true)
+        fbxPreviewSkeletonLinesByTempName.removeAll(keepingCapacity: true)
+        fbxActiveGizmoTempName = nil
+        fbxGizmoController.setInjectedSkeletonDebugData(nil, lines: nil)
 
         tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
         tools.appendFbxImportLogLine("[FBXImport] runId=\(runId)")
@@ -766,6 +821,13 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             if fbxImportDiagEnabled {
                 dumpFbxGeometryArraysDiag(doc: doc, tools: tools, runId: runId, geoId: watchGeoId)
             }
+            // Phase 2: extract skeleton early so Phase 3 skinning can be computed per mesh.
+            // Also clear any prior skeleton debug lines (Phase 2) so Phase 3 can build per-mesh skeleton caches cleanly.
+            fbxPreviewSkeletonLines = []
+            let skelPhase2: FBXSkeletonExtractor.Skeleton? = {
+                do { return try FBXSkeletonExtractor.extractSkeleton(doc: doc) }
+                catch { return nil }
+            }()
             // Phase 1: extract static triangle meshes (rigid) from all Geometry nodes.
             do {
                 let extractedAll = try FBXMeshExtractor.extractAllMeshes(doc: doc)
@@ -809,6 +871,45 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                             let gpuOk = assets.getOrLoadMeshGPU(resource: .fbxTemp(name: tempName), variant: .rigid) != nil
                             if !gpuOk {
                                 tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) WARN gpuLoadFailed resource=.fbxTemp(name: \"\(tempName)\") pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)")
+                            }
+                        }
+
+                        // Phase 3: if a skeleton exists, attempt to extract skinning and register a skinned temp mesh.
+                        if let skel = skelPhase2 {
+                            do {
+                                let (skinnedMesh, skin) = try FBXSkinningExtractor.extractSkinning(
+                                    doc: doc,
+                                    geometryId: sum.geometryId,
+                                    skeleton: skel,
+                                    rigidMesh: one.mesh
+                                )
+                                assets.setFbxTempSkinnedMesh(name: tempName, mesh: skinnedMesh)
+                                fbxPreviewSkinByTempName[tempName] = skin
+
+                                let bindPos: [SIMD3<Float>] = skin.jointBindGlobalsModel.map { m in
+                                    SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+                                }
+                                fbxPreviewSkeletonLinesByTempName[tempName] = GltfSkeletonLoader.SkeletonLines(
+                                    jointParents: skin.jointParents,
+                                    jointPositionsModel: bindPos
+                                )
+                                fbxPreviewSkeletonDebugByTempName[tempName] = GltfSkeletonDebugLoader.SkeletonDebugData(
+                                    jointNodes: Array(0..<skin.jointParents.count),
+                                    jointParents: skin.jointParents,
+                                    jointBindPositionsModel: bindPos,
+                                    jointBindGlobalsModel: skin.jointBindGlobalsModel,
+                                    inverseBindMatrices: skin.inverseBindMatrices,
+                                    jointMatricesRestPose: skin.jointMatricesRestPose
+                                )
+
+                                if fbxImportDiagEnabled {
+                                    let skGpuOk = assets.getOrLoadMeshGPU(resource: .fbxTemp(name: tempName), variant: .skinned) != nil
+                                    tools.appendFbxImportLogLine(
+                                        "[FBXSkin] runId=\(runId) #\(i) ok=1 skGpuOk=\(skGpuOk) zeroW=\(skin.verticesZeroWeight) maxInf=\(skin.maxInfluencesBeforeClamp) dropW=\(String(format: "%.3f", Double(skin.droppedWeightSum))) missingBind=\(skin.jointsMissingClusterBind)"
+                                    )
+                                }
+                            } catch {
+                                tools.appendFbxImportLogLine("[FBXSkin] runId=\(runId) #\(i) FAILED geoId=\(sum.geometryId) error=\(error)")
                             }
                         }
                         let geoId = sum.geometryId
