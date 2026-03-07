@@ -990,10 +990,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     let a = skel.jointPositionsModel[parent]
                     let b = skel.jointPositionsModel[j]
                     let boneLen = simd_length(b - a)
-                    let r = boneLen * 0.35
-                    if r.isFinite { return min(0.60, max(0.08, r)) }
+                    // Make the marker intentionally bold/large for visibility.
+                    let r = boneLen * 1.10
+                    if r.isFinite { return min(3.00, max(0.80, r)) }
                 }
-                return 0.20
+                return 1.20
             }()
             let end = origin + axis * (baseLen * s)
 
@@ -1013,24 +1014,51 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             if r2 > 1e-12 { camR /= sqrt(r2) } else { camR = SIMD3<Float>(1, 0, 0) }
             if u2 > 1e-12 { camU /= sqrt(u2) } else { camU = SIMD3<Float>(0, 1, 0) }
 
-            let eps = (baseLen * 0.015) * s
+            // Simulate bold lines by drawing multiple parallels.
+            let eps = (baseLen * 0.06) * s
             let offsets: [SIMD3<Float>] = [
                 .zero,
                 camR * eps, camR * -eps,
                 camU * eps, camU * -eps,
+                (camR + camU) * (eps * 0.70),
+                (camR + camU) * (-eps * 0.70),
+                (camR - camU) * (eps * 0.70),
+                (camR - camU) * (-eps * 0.70),
             ]
 
             var out: [RenderLineVertex] = []
-            out.reserveCapacity(offsets.count * 2 + 24)
+            out.reserveCapacity(offsets.count * 2 + 80)
             for o in offsets {
                 out.append(RenderLineVertex(positionWorld: origin + o, color: c))
                 out.append(RenderLineVertex(positionWorld: end + o, color: c))
             }
 
+            // Add a conspicuous marker at the axis origin (cross in camera plane).
+            let crossR = camR * (eps * 2.2)
+            let crossU = camU * (eps * 2.2)
+            out.append(RenderLineVertex(positionWorld: origin - crossR, color: c))
+            out.append(RenderLineVertex(positionWorld: origin + crossR, color: c))
+            out.append(RenderLineVertex(positionWorld: origin - crossU, color: c))
+            out.append(RenderLineVertex(positionWorld: origin + crossU, color: c))
+
+            // Optional: small circle-ish marker (octagon) in camera plane.
+            let ringR = eps * 2.0
+            let segs = 8
+            var prev: SIMD3<Float>? = nil
+            for i in 0...segs {
+                let t = Float(i) / Float(segs) * (Float.pi * 2.0)
+                let p = origin + camR * (cos(t) * ringR) + camU * (sin(t) * ringR)
+                if let q = prev {
+                    out.append(RenderLineVertex(positionWorld: q, color: c))
+                    out.append(RenderLineVertex(positionWorld: p, color: c))
+                }
+                prev = p
+            }
+
             // Label: "J1 Y" (meaning: joint #1 local Y axis)
             // Draw as line strokes in camera plane near the axis origin.
-            let labelAnchor = origin + camR * (eps * 6.0) + camU * (eps * 6.0)
-            let size = (baseLen * 0.18) * s
+            let labelAnchor = origin + camR * (eps * 8.0) + camU * (eps * 6.0)
+            let size = (baseLen * 0.42) * s
             @inline(__always)
             func p(_ ux: Float, _ uy: Float) -> SIMD3<Float> {
                 labelAnchor + camR * (ux * size) + camU * (uy * size)
@@ -1057,14 +1085,66 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return out
         }()
 
+        let fbxTestPoseRotationArmWorld: [RenderLineVertex] = {
+            // Draw a "rotation arm" from joint #1 to the selected mesh center (WORLD space).
+            guard fbxPreviewSkinnedEnabled, fbxPreviewAutoTestPoseEnabled else { return [] }
+            guard let sel = fbxPreviewSelectedMeshIndex, sel >= 0, sel < fbxPreviewMeshes.count else { return [] }
+            guard let skel = fbxGlobalSkeletonLinesModel else { return [] }
+            let j = 1
+            guard j >= 0, j < skel.jointPositionsModel.count else { return [] }
+
+            let s = fbxPreviewMeshScale
+            let jointWorld = skel.jointPositionsModel[j] * s
+
+            let e = fbxPreviewMeshes[sel]
+            let centerModel = (e.boundsMin + e.boundsMax) * 0.5
+            let modelMatrix = e.modelGlobal * simd_float4x4.scaleUniform(s)
+            let centerWorld = fbxMulPoint(modelMatrix, centerModel)
+
+            // Bold arm line using camera-plane offsets (same trick as axis bolding).
+            let invView = simd_inverse(cam.viewMatrix)
+            var camR = SIMD3<Float>(invView.columns.0.x, invView.columns.0.y, invView.columns.0.z)
+            var camU = SIMD3<Float>(invView.columns.1.x, invView.columns.1.y, invView.columns.1.z)
+            let r2 = simd_length_squared(camR)
+            let u2 = simd_length_squared(camU)
+            if r2 > 1e-12 { camR /= sqrt(r2) } else { camR = SIMD3<Float>(1, 0, 0) }
+            if u2 > 1e-12 { camU /= sqrt(u2) } else { camU = SIMD3<Float>(0, 1, 0) }
+
+            let armLen = simd_length(centerWorld - jointWorld)
+            let eps = max(0.02, min(0.20, armLen * 0.02))
+            let offsets: [SIMD3<Float>] = [
+                .zero,
+                camR * eps, camR * -eps,
+                camU * eps, camU * -eps,
+            ]
+
+            let c = SIMD3<Float>(0.20, 0.45, 1.00) // match axis blue
+            var out: [RenderLineVertex] = []
+            out.reserveCapacity(offsets.count * 2 + 8)
+            for o in offsets {
+                out.append(RenderLineVertex(positionWorld: jointWorld + o, color: c))
+                out.append(RenderLineVertex(positionWorld: centerWorld + o, color: c))
+            }
+
+            // Mark the mesh center with a small cross.
+            let crossR = camR * (eps * 2.0)
+            let crossU = camU * (eps * 2.0)
+            out.append(RenderLineVertex(positionWorld: centerWorld - crossR, color: c))
+            out.append(RenderLineVertex(positionWorld: centerWorld + crossR, color: c))
+            out.append(RenderLineVertex(positionWorld: centerWorld - crossU, color: c))
+            out.append(RenderLineVertex(positionWorld: centerWorld + crossU, color: c))
+
+            return out
+        }()
+
         return RenderFrame(
             camera: cam,
             lighting: lighting,
             items: [item] + previewItems,
             outline: outline,
-            debugLineBatches: (fbxGlobalSkeletonLinesWorld.isEmpty && fbxTestPoseAxisHighlightWorld.isEmpty)
+            debugLineBatches: (fbxGlobalSkeletonLinesWorld.isEmpty && fbxTestPoseAxisHighlightWorld.isEmpty && fbxTestPoseRotationArmWorld.isEmpty)
                 ? []
-                : [RenderLineBatch(vertices: fbxGlobalSkeletonLinesWorld + fbxTestPoseAxisHighlightWorld, depthMode: .overlay)],
+                : [RenderLineBatch(vertices: fbxGlobalSkeletonLinesWorld + fbxTestPoseAxisHighlightWorld + fbxTestPoseRotationArmWorld, depthMode: .overlay)],
             extraPasses: [],
             ui: nil
         )
@@ -1158,6 +1238,18 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     jointParents: skel.jointParents,
                     jointPositionsModel: bindPos
                 )
+
+                // Diagnostic: print joint #1 rest position (MODEL space) and scaled position (WORLD debug space).
+                if skel.jointParents.count > 1, bindPos.count > 1 {
+                    let j = 1
+                    let p = skel.jointParents[j]
+                    let posModel = bindPos[j]
+                    let posScaled = posModel * fbxPreviewMeshScale
+                    let name = skel.joints.indices.contains(j) ? skel.joints[j].name : "<unknown>"
+                    tools.appendFbxImportLogLine(
+                        "[FBXJoint] j=\(j) name=\(name) parent=\(p) posModel=\(fbxFmtVec3(posModel)) posScaled=\(fbxFmtVec3(posScaled)) scale=\(String(format: "%.3f", Double(fbxPreviewMeshScale)))"
+                    )
+                }
             }
             // Phase 1: extract static triangle meshes (rigid) from all Geometry nodes.
             do {
