@@ -15,6 +15,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
     private let gizmoController = MotionEditorSkeletonGizmoController()
     private let fbxGizmoController = MotionEditorSkeletonGizmoController()
+    // Scheme A: a single global skeleton controller for Test Pose (FBX Model-graph global space).
+    private let fbxGlobalPoseController = MotionEditorSkeletonGizmoController()
     private var selectedChildJointIndex: Int? = nil
     private var hoveredChildJointIndex: Int? = nil
 
@@ -44,11 +46,25 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxGlobalSkeletonLinesModel: GltfSkeletonLoader.SkeletonLines? = nil
     // Phase 2 skeleton globals (MODEL space) for optional debug axis highlight.
     private var fbxGlobalSkeletonRestGlobalsModel: [simd_float4x4] = []
+    private var fbxGlobalSkeletonDebugData: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
+    private var fbxGlobalTestPoseGlobals: [simd_float4x4]? = nil
+    private var fbxSelectedTestPosePaletteModel: [simd_float4x4]? = nil
+    private var fbxSelectedTestPoseTempName: String? = nil
     // Phase 3: FBX skinning (per preview mesh resource name).
     private var fbxPreviewSkinByTempName: [String: FBXSkinningExtractor.SkinningData] = [:]
     private var fbxPreviewSkeletonDebugByTempName: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
     private var fbxPreviewSkeletonLinesByTempName: [String: GltfSkeletonLoader.SkeletonLines] = [:]
     private var fbxActiveGizmoTempName: String? = nil
+    // Phase 3 debug: dynamic rotation-arm endpoint sampling (per temp mesh).
+    // We sample a small set of vertices and skin them on CPU using the same palette used by GPU,
+    // to produce a stable "animated center" for the rotation arm.
+    private struct FbxArmSample {
+        var p: SIMD3<Float>          // vertex position in mesh MODEL space
+        var j: SIMD4<UInt8>          // joints0 (U8 indices)
+        var w: SIMD4<Float>          // weights0
+    }
+    private var fbxRotationArmSamplesByTempName: [String: [FbxArmSample]] = [:]
+    private var fbxJoint1DiagLastLogTime: Double = 0
     // FBX placement investigation: cache Model Properties70 extras per temp mesh.
     // Key: temp mesh resource name (e.g. "A2/2A#0"), Value: formatted summary string.
     private var fbxPreviewModelXformExtrasByTempName: [String: String] = [:]
@@ -75,6 +91,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private func fbxMulPoint(_ m: simd_float4x4, _ p: SIMD3<Float>) -> SIMD3<Float> {
         let hp = simd_mul(m, SIMD4<Float>(p.x, p.y, p.z, 1))
         return SIMD3<Float>(hp.x, hp.y, hp.z)
+    }
+
+    private func fbxInverseBindForGlobals(_ globals: [simd_float4x4]) -> [simd_float4x4] {
+        globals.map { simd_inverse($0) }
     }
 
     private func fbxModelXformExtrasSummary(doc: FBXDocument, modelId: Int64) -> String? {
@@ -232,48 +252,127 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             _ = gizmoController.rebuildPalette()
         }
 
-        // If skinned FBX preview is enabled and a Phase-3-skinned FBX preview mesh is selected,
-        // inject its skeleton facts into a dedicated controller for optional test-pose validation.
+        // Scheme A:
+        // - Test Pose is defined in a single FBX global skeleton space (shared across all meshes).
+        // - For the selected mesh, we convert the global pose into a per-mesh palette for GPU skinning.
         let selectedFbxTempName: String? = {
             guard let idx = fbxPreviewSelectedMeshIndex, idx >= 0, idx < fbxPreviewMeshes.count else { return nil }
             return fbxPreviewMeshes[idx].name
         }()
+        fbxGlobalTestPoseGlobals = nil
+        fbxSelectedTestPosePaletteModel = nil
+        fbxSelectedTestPoseTempName = nil
+
         if fbxPreviewSkinnedEnabled,
+           fbxPreviewAutoTestPoseEnabled,
            let name = selectedFbxTempName,
            let selectedIdx = fbxPreviewSelectedMeshIndex,
            selectedIdx >= 0,
            selectedIdx < fbxPreviewMeshes.count,
-           let dbg = fbxPreviewSkeletonDebugByTempName[name],
-           let lines = fbxPreviewSkeletonLinesByTempName[name] {
-            if fbxActiveGizmoTempName != name {
-                fbxActiveGizmoTempName = name
-                fbxGizmoController.setInjectedSkeletonDebugData(dbg, lines: lines)
-            }
-            fbxGizmoController.ensureEditPoseCaches()
-            if fbxGizmoController.paletteJointMatricesModel == nil {
-                _ = fbxGizmoController.rebuildPalette()
+           let globalDbg = fbxGlobalSkeletonDebugData,
+           let skin = fbxPreviewSkinByTempName[name] {
+            // Ensure global controller is injected once.
+            fbxGlobalPoseController.setInjectedSkeletonDebugData(globalDbg, lines: nil)
+            fbxGlobalPoseController.ensureEditPoseCaches()
+            if fbxGlobalPoseController.paletteJointMatricesModel == nil {
+                _ = fbxGlobalPoseController.rebuildPalette()
             }
 
-            // Phase 3 validation (optional):
-            // Apply a small deterministic rotation so skinning correctness is visible immediately.
-            // This is applied to joint #1 when available (root is often joint #0).
-            if fbxPreviewAutoTestPoseEnabled {
-                let jointCount = dbg.jointParents.count
-                if jointCount > 1 {
-                    let j = 1
-                    let t = Float(CFAbsoluteTimeGetCurrent())
-                    let angle = sin(t * 0.7) * (25.0 * (Float.pi / 180.0))
-                    let start = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
-                    fbxGizmoController.applyRotationAbsolute(jointIndex: j,
-                                                            axisLocal: SIMD3<Float>(0, 1, 0),
-                                                            angleRad: angle,
-                                                            startExtraRot: start)
+            // Apply deterministic rotation on the GLOBAL skeleton (joint #1 local Y).
+            if globalDbg.jointParents.count > 1 {
+                let j = 1
+                let t = Float(CFAbsoluteTimeGetCurrent())
+                let angle = sin(t * 0.7) * (25.0 * (Float.pi / 180.0))
+                let start = simd_quatf(angle: 0, axis: SIMD3<Float>(0, 0, 1))
+                fbxGlobalPoseController.applyRotationAbsolute(
+                    jointIndex: j,
+                    axisLocal: SIMD3<Float>(0, 1, 0),
+                    angleRad: angle,
+                    startExtraRot: start
+                )
+            }
+
+            // Reconstruct GLOBAL animated joint globals from palette:
+            // paletteGlobal = globalAnimated * invBindGlobal
+            // => globalAnimated = paletteGlobal * inverse(invBindGlobal)
+            if let paletteGlobal = fbxGlobalPoseController.paletteJointMatricesModel,
+               paletteGlobal.count == globalDbg.inverseBindMatrices.count,
+               !paletteGlobal.isEmpty {
+                var globalsAnimated: [simd_float4x4] = []
+                globalsAnimated.reserveCapacity(paletteGlobal.count)
+                for j in 0..<paletteGlobal.count {
+                    globalsAnimated.append(paletteGlobal[j] * simd_inverse(globalDbg.inverseBindMatrices[j]))
+                }
+                fbxGlobalTestPoseGlobals = globalsAnimated
+
+                // Convert GLOBAL pose to selected-mesh palette (mesh MODEL space):
+                // jointGlobalMesh = meshInvBindGlobal * jointGlobalGlobal
+                // paletteMesh = jointGlobalMesh * invBindMesh
+                let count = min(globalsAnimated.count, skin.inverseBindMatrices.count)
+                var paletteMesh: [simd_float4x4] = []
+                paletteMesh.reserveCapacity(count)
+                for j in 0..<count {
+                    let jointGlobalMesh = skin.meshInvBindGlobal * globalsAnimated[j]
+                    paletteMesh.append(jointGlobalMesh * skin.inverseBindMatrices[j])
+                }
+                fbxSelectedTestPosePaletteModel = paletteMesh
+                fbxSelectedTestPoseTempName = name
+            }
+
+            // Diagnostic: locate joint #1 position across reference spaces (Phase2 global rest vs Phase3 mesh-local bind/anim).
+            // Throttle to avoid log spam.
+            do {
+                let now = CFAbsoluteTimeGetCurrent()
+                if now - fbxJoint1DiagLastLogTime > 1.0,
+                   fbxPreviewAutoTestPoseEnabled,
+                   let skin = fbxPreviewSkinByTempName[name],
+                   let palette = fbxSelectedTestPosePaletteModel,
+                   palette.count == skin.inverseBindMatrices.count,
+                   palette.count == skin.jointParents.count,
+                   palette.indices.contains(1),
+                   skin.jointBindGlobalsModel.indices.contains(1),
+                   skin.inverseBindMatrices.indices.contains(1) {
+                    fbxJoint1DiagLastLogTime = now
+
+                    let e = fbxPreviewMeshes[selectedIdx]
+                    let s = fbxPreviewMeshScale
+                    let modelMatrix = e.modelGlobal * simd_float4x4.scaleUniform(s)
+
+                    // Phase2: global rest joint position (FBX global rest space). In debug rendering, we apply scale only.
+                    let j2Global: SIMD3<Float> = {
+                        guard let skel2 = fbxGlobalSkeletonLinesModel,
+                              skel2.jointPositionsModel.indices.contains(1) else { return SIMD3<Float>(0, 0, 0) }
+                        return skel2.jointPositionsModel[1]
+                    }()
+                    let j2World = j2Global * s
+
+                    // Phase3: bind global for joint #1 in mesh MODEL (local) space.
+                    let jb = skin.jointBindGlobalsModel[1]
+                    let jBindLocal = SIMD3<Float>(jb.columns.3.x, jb.columns.3.y, jb.columns.3.z)
+                    let jBindWorld = fbxMulPoint(modelMatrix, jBindLocal)
+
+                    // Phase3: animated joint global for joint #1 in mesh MODEL (local) space (derived from palette).
+                    // palette = globalAnimated * invBind  => globalAnimated = palette * inverse(invBind)
+                    let jAnim = palette[1] * simd_inverse(skin.inverseBindMatrices[1])
+                    let jAnimLocal = SIMD3<Float>(jAnim.columns.3.x, jAnim.columns.3.y, jAnim.columns.3.z)
+                    let jAnimWorld = fbxMulPoint(modelMatrix, jAnimLocal)
+
+                    let dAnimVsBindW = jAnimWorld - jBindWorld
+                    let dAnimVsPhase2W = jAnimWorld - j2World
+
+                    ctx.tools.appendFbxImportLogLine(
+                        "[FBXJ1Diag] res=\(name) sel=\(selectedIdx) modelGlobal{\(fbxFmtMatBasisAndT(e.modelGlobal))} scale=\(String(format: "%.3f", Double(s))) " +
+                        "j1_phase2Global=\(fbxFmtVec3(j2Global)) j1_phase2World=\(fbxFmtVec3(j2World)) " +
+                        "j1_bindLocal=\(fbxFmtVec3(jBindLocal)) j1_bindWorld=\(fbxFmtVec3(jBindWorld)) " +
+                        "j1_animLocal=\(fbxFmtVec3(jAnimLocal)) j1_animWorld=\(fbxFmtVec3(jAnimWorld)) " +
+                        "dAnimVsBindW=\(fbxFmtVec3(dAnimVsBindW)) dAnimVsPhase2W=\(fbxFmtVec3(dAnimVsPhase2W))"
+                    )
                 }
             }
 
             // Update animated skeleton debug lines from the current palette so the user can SEE bones moving.
             if let skin = fbxPreviewSkinByTempName[name],
-               let palette = fbxGizmoController.paletteJointMatricesModel,
+               let palette = fbxSelectedTestPosePaletteModel,
                palette.count == skin.inverseBindMatrices.count,
                palette.count == skin.jointParents.count,
                !palette.isEmpty {
@@ -307,8 +406,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             }
         } else {
             fbxActiveGizmoTempName = nil
-            // Keep injected controller state cleared so we don't accidentally apply edits to stale data.
-            fbxGizmoController.setInjectedSkeletonDebugData(nil, lines: nil)
         }
 
         // Defaults (align with Nier2B viewer), but freeze the interaction config while dragging.
@@ -905,7 +1002,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     // - If test-pose is OFF, use rest pose palette (does not move mesh on selection).
                     // - If test-pose is ON, use the injected controller palette when available.
                     if fbxPreviewAutoTestPoseEnabled {
-                        return fbxGizmoController.paletteJointMatricesModel ?? skin.jointMatricesRestPose
+                        if fbxSelectedTestPoseTempName == e.name {
+                            return fbxSelectedTestPosePaletteModel ?? skin.jointMatricesRestPose
+                        }
+                        return skin.jointMatricesRestPose
                     }
                     return skin.jointMatricesRestPose
                 }()
@@ -975,10 +1075,20 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             else { return [] }
 
             let s = fbxPreviewMeshScale
-            let origin = skel.jointPositionsModel[j] * s
+            // Scheme A: prefer animated global pose joint position (stable across mesh selection).
+            let origin: SIMD3<Float> = {
+                if let g = fbxGlobalTestPoseGlobals, g.indices.contains(j) {
+                    let p = SIMD3<Float>(g[j].columns.3.x, g[j].columns.3.y, g[j].columns.3.z)
+                    return p * s
+                }
+                return skel.jointPositionsModel[j] * s
+            }()
 
             // Local Y axis direction from rest global basis (MODEL space).
-            let gm = fbxGlobalSkeletonRestGlobalsModel[j]
+            let gm: simd_float4x4 = {
+                if let g = fbxGlobalTestPoseGlobals, g.indices.contains(j) { return g[j] }
+                return fbxGlobalSkeletonRestGlobalsModel[j]
+            }()
             var axis = SIMD3<Float>(gm.columns.1.x, gm.columns.1.y, gm.columns.1.z)
             let len2 = simd_length_squared(axis)
             if len2 > 1e-12 { axis /= sqrt(len2) } else { axis = SIMD3<Float>(0, 1, 0) }
@@ -1094,12 +1204,63 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             guard j >= 0, j < skel.jointPositionsModel.count else { return [] }
 
             let s = fbxPreviewMeshScale
-            let jointWorld = skel.jointPositionsModel[j] * s
-
             let e = fbxPreviewMeshes[sel]
-            let centerModel = (e.boundsMin + e.boundsMax) * 0.5
             let modelMatrix = e.modelGlobal * simd_float4x4.scaleUniform(s)
-            let centerWorld = fbxMulPoint(modelMatrix, centerModel)
+
+            // Scheme A: arm origin is the GLOBAL animated joint #1 position (stable across mesh selection).
+            let jointWorld: SIMD3<Float> = {
+                if let g = fbxGlobalTestPoseGlobals, g.indices.contains(j) {
+                    let p = SIMD3<Float>(g[j].columns.3.x, g[j].columns.3.y, g[j].columns.3.z)
+                    return p * s
+                }
+                return skel.jointPositionsModel[j] * s
+            }()
+
+            // Dynamic arm endpoint:
+            // - Skin a small vertex sample set on CPU using the SAME palette used by GPU.
+            // - Average the skinned positions (MODEL space), then transform to WORLD using the mesh modelMatrix.
+            let centerWorld: SIMD3<Float> = {
+                guard let skin = fbxPreviewSkinByTempName[e.name] else {
+                    let centerModel = (e.boundsMin + e.boundsMax) * 0.5
+                    return fbxMulPoint(modelMatrix, centerModel)
+                }
+                let palette = (fbxSelectedTestPoseTempName == e.name) ? (fbxSelectedTestPosePaletteModel ?? skin.jointMatricesRestPose) : skin.jointMatricesRestPose
+                guard let samples = fbxRotationArmSamplesByTempName[e.name], !samples.isEmpty else {
+                    let centerModel = (e.boundsMin + e.boundsMax) * 0.5
+                    return fbxMulPoint(modelMatrix, centerModel)
+                }
+
+                var acc = SIMD3<Float>(0, 0, 0)
+                var n: Float = 0
+                for s0 in samples {
+                    let p4 = SIMD4<Float>(s0.p.x, s0.p.y, s0.p.z, 1)
+                    let js = s0.j
+                    let ws = s0.w
+
+                    @inline(__always)
+                    func add(_ ji: Int, _ w: Float, _ out: inout SIMD4<Float>) {
+                        guard w > 0, w.isFinite, palette.indices.contains(ji) else { return }
+                        out += simd_mul(palette[ji], p4) * w
+                    }
+
+                    var hp = SIMD4<Float>(0, 0, 0, 0)
+                    add(Int(js.x), ws.x, &hp)
+                    add(Int(js.y), ws.y, &hp)
+                    add(Int(js.z), ws.z, &hp)
+                    add(Int(js.w), ws.w, &hp)
+                    if hp.x.isFinite, hp.y.isFinite, hp.z.isFinite {
+                        acc += SIMD3<Float>(hp.x, hp.y, hp.z)
+                        n += 1
+                    }
+                }
+
+                if n > 0 {
+                    let centerModelAnimated = acc / n
+                    return fbxMulPoint(modelMatrix, centerModelAnimated)
+                }
+                let centerModel = (e.boundsMin + e.boundsMax) * 0.5
+                return fbxMulPoint(modelMatrix, centerModel)
+            }()
 
             // Bold arm line using camera-plane offsets (same trick as axis bolding).
             let invView = simd_inverse(cam.viewMatrix)
@@ -1163,6 +1324,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         fbxPreviewSkinByTempName.removeAll(keepingCapacity: true)
         fbxPreviewSkeletonDebugByTempName.removeAll(keepingCapacity: true)
         fbxPreviewSkeletonLinesByTempName.removeAll(keepingCapacity: true)
+        fbxRotationArmSamplesByTempName.removeAll(keepingCapacity: true)
         fbxPreviewModelXformExtrasByTempName.removeAll(keepingCapacity: true)
         fbxGlobalSkeletonLinesModel = nil
         fbxGlobalSkeletonRestGlobalsModel.removeAll(keepingCapacity: true)
@@ -1238,6 +1400,18 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     jointParents: skel.jointParents,
                     jointPositionsModel: bindPos
                 )
+                // Scheme A: global skeleton debug data (FBX Model-graph global space).
+                // Bind globals are the Phase2 global rest; inverse binds are their inverses.
+                let invBind = bindPos.isEmpty ? [] : fbxInverseBindForGlobals(skel.jointGlobalRest)
+                let restPalette: [simd_float4x4] = invBind.isEmpty ? [] : zip(skel.jointGlobalRest, invBind).map { $0 * $1 }
+                fbxGlobalSkeletonDebugData = GltfSkeletonDebugLoader.SkeletonDebugData(
+                    jointNodes: Array(0..<skel.jointParents.count),
+                    jointParents: skel.jointParents,
+                    jointBindPositionsModel: bindPos,
+                    jointBindGlobalsModel: skel.jointGlobalRest,
+                    inverseBindMatrices: invBind,
+                    jointMatricesRestPose: restPalette
+                )
 
                 // Diagnostic: print joint #1 rest position (MODEL space) and scaled position (WORLD debug space).
                 if skel.jointParents.count > 1, bindPos.count > 1 {
@@ -1308,6 +1482,47 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                                 )
                                 assets.setFbxTempSkinnedMesh(name: tempName, mesh: skinnedMesh)
                                 fbxPreviewSkinByTempName[tempName] = skin
+
+                                // Precompute a small vertex sample set for dynamic rotation-arm endpoint.
+                                // We keep this light (<=256 samples) to avoid per-frame CPU cost explosion.
+                                do {
+                                    let vCount = skinnedMesh.positions.count
+                                    let target = min(256, max(16, vCount))
+                                    let stride = max(1, vCount / target)
+                                    var samples: [FbxArmSample] = []
+                                    samples.reserveCapacity(min(target, vCount))
+                                    var idx = 0
+                                    while idx < vCount && samples.count < target {
+                                        let w = skinnedMesh.weights0[idx]
+                                        let sumW = w.x + w.y + w.z + w.w
+                                        if sumW.isFinite && sumW > 1e-6 {
+                                            samples.append(
+                                                FbxArmSample(
+                                                    p: skinnedMesh.positions[idx],
+                                                    j: skinnedMesh.joints0[idx],
+                                                    w: w
+                                                )
+                                            )
+                                        }
+                                        idx += stride
+                                    }
+                                    if samples.isEmpty, vCount > 0 {
+                                        // Fallback: take a few vertices even if weights are zero (should be rare).
+                                        let take = min(32, vCount)
+                                        for i in 0..<take {
+                                            samples.append(
+                                                FbxArmSample(
+                                                    p: skinnedMesh.positions[i],
+                                                    j: skinnedMesh.joints0[i],
+                                                    w: skinnedMesh.weights0[i]
+                                                )
+                                            )
+                                        }
+                                    }
+                                    if !samples.isEmpty {
+                                        fbxRotationArmSamplesByTempName[tempName] = samples
+                                    }
+                                }
 
                                 let bindPos: [SIMD3<Float>] = skin.jointBindGlobalsModel.map { m in
                                     SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)

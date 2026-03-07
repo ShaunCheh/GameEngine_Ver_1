@@ -8,6 +8,12 @@ import simd
 /// - Use `Connections/C("OO", childId, parentId)` to establish parent relationships
 /// - Read local TRS from `Properties70/P` (Lcl Translation/Rotation/Scaling)
 /// - Compute local/global rest matrices (no PreRotation/PostRotation/GeometricTransform yet)
+///
+/// IMPORTANT (Phase 3+ skinning alignment):
+/// - FBX skinning Cluster payload (`Transform` / `TransformLink`) is expressed in the FBX Model graph global space.
+/// - If we compute joint globals only over the skeleton-subgraph (LimbNode/Root only), we can miss non-skeleton parents
+///   (e.g. Null/Armature groups), producing joint globals in a different space than `TransformLink`.
+/// - To keep Phase2 skeleton globals compatible with Phase3 Cluster binds, we prefer full-Model-graph globals when available.
 enum FBXSkeletonExtractor {
     struct Joint: Equatable {
         var id: Int64
@@ -28,7 +34,7 @@ enum FBXSkeletonExtractor {
         var jointParents: [Int]
         /// Local rest matrices (MODEL space).
         var jointLocalRest: [simd_float4x4]
-        /// Global rest matrices (MODEL space).
+        /// Global rest matrices in FBX Model-graph global space.
         var jointGlobalRest: [simd_float4x4]
     }
 
@@ -157,20 +163,31 @@ enum FBXSkeletonExtractor {
             }
         }
 
-        // 8) Compute local/global rest matrices.
+        // 8) Compute local rest matrices.
         var localM: [simd_float4x4] = []
         localM.reserveCapacity(ordered.count)
         for j in ordered {
             localM.append(makeLocalMatrixRest(t: j.localT, rDeg: j.localRDeg, s: j.localS))
         }
 
+        // 9) Compute global rest matrices.
+        //
+        // Prefer full Model-graph globals (includes non-skeleton parents) so Phase2 matches Phase3 Cluster.TransformLink space.
+        // Fallback: skeleton-subgraph globals.
         var globalM: [simd_float4x4] = Array(repeating: matrix_identity_float4x4, count: ordered.count)
-        for i in 0..<ordered.count {
-            let p = parents[i]
-            if p >= 0 {
-                globalM[i] = globalM[p] * localM[i]
-            } else {
-                globalM[i] = localM[i]
+        if let placement = try? FBXModelPlacementExtractor.extractPlacement(doc: doc) {
+            for i in 0..<ordered.count {
+                let id = ordered[i].id
+                globalM[i] = placement.modelGlobalById[id] ?? localM[i]
+            }
+        } else {
+            for i in 0..<ordered.count {
+                let p = parents[i]
+                if p >= 0 {
+                    globalM[i] = globalM[p] * localM[i]
+                } else {
+                    globalM[i] = localM[i]
+                }
             }
         }
 

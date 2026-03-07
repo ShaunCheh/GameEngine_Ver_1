@@ -32,6 +32,15 @@ enum FBXSkinningExtractor {
     struct SkinningData: Equatable {
         /// Per-joint parent index (same ordering as `skeleton.joints`). -1 means root.
         var jointParents: [Int]
+        /// Inverse of mesh bind global (FBX global -> mesh MODEL space).
+        ///
+        /// Derived from the first Cluster `Transform` we observe for this Geometry:
+        /// `meshInvBindGlobal = inverse(Cluster.Transform)`.
+        ///
+        /// Rationale:
+        /// - GPU skinning operates in mesh MODEL space.
+        /// - Test Pose in a global skeleton space needs a per-mesh conversion: `jointGlobalMesh = meshInvBindGlobal * jointGlobalGlobal`.
+        var meshInvBindGlobal: simd_float4x4
         /// Joint global bind matrices in mesh MODEL space (one per joint).
         var jointBindGlobalsModel: [simd_float4x4]
         /// inverseBindMatrices in mesh MODEL space (one per joint).
@@ -382,6 +391,7 @@ enum FBXSkinningExtractor {
 
         let skin = SkinningData(
             jointParents: skeleton.jointParents,
+            meshInvBindGlobal: meshInvBase ?? matrix_identity_float4x4,
             jointBindGlobalsModel: bindGlobals,
             inverseBindMatrices: invBind,
             jointMatricesRestPose: restPalette,
