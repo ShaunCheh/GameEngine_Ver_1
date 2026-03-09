@@ -719,6 +719,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         // Match `Nier2BSkeletonViewerScene` initial camera tilt.
         rig.rotate(yawRadians: 0, pitchRadians: -0.45)
         self.orbitRig = rig
+        fbxGizmoController.fixedWorldRadiusEnabled = true
+        fbxGizmoController.fixedWorldRadius = 0.12
+        fbxGlobalPoseController.fixedWorldRadiusEnabled = true
+        fbxGlobalPoseController.fixedWorldRadius = 0.12
     }
 
     func tick(ctx: MotionEditorHostFrameContext) -> RenderFrame {
@@ -1538,6 +1542,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             debugSkeletonGizmoFacingMode: gizmoController.facingMode,
             debugSkeletonGizmoFixedSizeEnabled: gizmoController.fixedSizeEnabled,
             debugSkeletonGizmoFixedDiameterPx: gizmoController.fixedDiameterPx,
+            debugSkeletonGizmoFixedWorldRadiusEnabled: gizmoController.fixedWorldRadiusEnabled,
+            debugSkeletonGizmoFixedWorldRadius: gizmoController.fixedWorldRadius,
             debugHoveredSkeletonBone: importedPreviewRenderActive ? nil : hoveredChild,
             debugSkeletonBaseColor: baseColor,
             debugSkeletonHoverColor: hoverColor,
@@ -1605,6 +1611,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         debugSkeletonGizmoFacingMode: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.facingMode : .screen,
                         debugSkeletonGizmoFixedSizeEnabled: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedSizeEnabled : false,
                         debugSkeletonGizmoFixedDiameterPx: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedDiameterPx : 160,
+                        debugSkeletonGizmoFixedWorldRadiusEnabled: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedWorldRadiusEnabled : false,
+                        debugSkeletonGizmoFixedWorldRadius: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedWorldRadius : 0.12,
                         debugHoveredSkeletonBone: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? hoveredChild : nil,
                         debugSkeletonBaseColor: importedPreviewBaseColor,
                         debugSkeletonHoverColor: importedPreviewHoverColor,

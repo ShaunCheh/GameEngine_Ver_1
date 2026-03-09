@@ -125,6 +125,10 @@ struct RenderItem {
     var debugSkeletonGizmoFixedSizeEnabled: Bool
     /// Desired gizmo ring diameter in SCREEN pixels (top-left viewport space).
     var debugSkeletonGizmoFixedDiameterPx: Float
+    /// When true, gizmo ring radius is fixed in WORLD space and does not shrink with model scale.
+    var debugSkeletonGizmoFixedWorldRadiusEnabled: Bool
+    /// Desired gizmo ring radius in WORLD units.
+    var debugSkeletonGizmoFixedWorldRadius: Float
     /// Hovered bone index (child joint index for the parent->child segment), used for debug highlight.
     var debugHoveredSkeletonBone: Int?
     /// Base skeleton color (used when not hovered/selected).
@@ -157,6 +161,8 @@ struct RenderItem {
         debugSkeletonGizmoFacingMode: RenderGizmoFacingMode = .local,
         debugSkeletonGizmoFixedSizeEnabled: Bool = false,
         debugSkeletonGizmoFixedDiameterPx: Float = 160.0,
+        debugSkeletonGizmoFixedWorldRadiusEnabled: Bool = false,
+        debugSkeletonGizmoFixedWorldRadius: Float = 0.12,
         debugHoveredSkeletonBone: Int? = nil,
         debugSkeletonBaseColor: SIMD3<Float> = SIMD3<Float>(0, 1, 0),
         debugSkeletonHoverColor: SIMD3<Float> = SIMD3<Float>(0.10, 0.80, 1.0),
@@ -181,6 +187,8 @@ struct RenderItem {
         self.debugSkeletonGizmoFacingMode = debugSkeletonGizmoFacingMode
         self.debugSkeletonGizmoFixedSizeEnabled = debugSkeletonGizmoFixedSizeEnabled
         self.debugSkeletonGizmoFixedDiameterPx = debugSkeletonGizmoFixedDiameterPx
+        self.debugSkeletonGizmoFixedWorldRadiusEnabled = debugSkeletonGizmoFixedWorldRadiusEnabled
+        self.debugSkeletonGizmoFixedWorldRadius = debugSkeletonGizmoFixedWorldRadius
         self.debugHoveredSkeletonBone = debugHoveredSkeletonBone
         self.debugSkeletonBaseColor = debugSkeletonBaseColor
         self.debugSkeletonHoverColor = debugSkeletonHoverColor
@@ -2072,6 +2080,8 @@ final class Renderer {
                             gizmoFacingMode: item.debugSkeletonGizmoFacingMode,
                             fixedSizeEnabled: item.debugSkeletonGizmoFixedSizeEnabled,
                             fixedDiameterPx: item.debugSkeletonGizmoFixedDiameterPx,
+                            fixedWorldRadiusEnabled: item.debugSkeletonGizmoFixedWorldRadiusEnabled,
+                            fixedWorldRadius: item.debugSkeletonGizmoFixedWorldRadius,
                             basisOverrideModel: basisOverrideModel,
                             viewModel: viewModel,
                             proj: proj,
@@ -2504,6 +2514,8 @@ final class Renderer {
                             gizmoFacingMode: item.debugSkeletonGizmoFacingMode,
                             fixedSizeEnabled: item.debugSkeletonGizmoFixedSizeEnabled,
                             fixedDiameterPx: item.debugSkeletonGizmoFixedDiameterPx,
+                            fixedWorldRadiusEnabled: item.debugSkeletonGizmoFixedWorldRadiusEnabled,
+                            fixedWorldRadius: item.debugSkeletonGizmoFixedWorldRadius,
                             basisOverrideModel: basisOverrideModel,
                             viewModel: viewModel,
                             proj: proj,
@@ -3179,6 +3191,8 @@ final class Renderer {
         gizmoFacingMode: RenderGizmoFacingMode,
         fixedSizeEnabled: Bool,
         fixedDiameterPx: Float,
+        fixedWorldRadiusEnabled: Bool,
+        fixedWorldRadius: Float,
         /// Optional override basis in MODEL space (used for screen-facing/billboard gizmo).
         basisOverrideModel: (x: SIMD3<Float>, y: SIMD3<Float>, z: SIMD3<Float>)? = nil,
         /// View*Model matrix for this item, used for pixel-scale estimation.
@@ -3209,6 +3223,17 @@ final class Renderer {
             }
             // jointMatrix = jointGlobal * inverseBind  =>  jointGlobal = jointMatrix * bindGlobal
             return jm[j] * bindGlobals[j]
+        }
+
+        @inline(__always)
+        func approxUniformScale(_ m: simd_float4x4) -> Float {
+            let x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+            let y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+            let z = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+            let sx = simd_length(x)
+            let sy = simd_length(y)
+            let sz = simd_length(z)
+            return max(1e-4, (sx + sy + sz) / 3)
         }
 
         let j = jointIndex
@@ -3248,7 +3273,6 @@ final class Renderer {
             if zLen2 > 1e-12 { z /= sqrt(zLen2) } else { z = SIMD3<Float>(0, 0, 1) }
         }
 
-        let boneLen = simd_length(posJ - posP)
         let radius: Float = {
             if fixedSizeEnabled {
                 if let r = GizmoSizing.modelRadiusForScreenDiameterPx(
@@ -3262,8 +3286,12 @@ final class Renderer {
                     return r
                 }
             }
+            if fixedWorldRadiusEnabled {
+                return max(0, fixedWorldRadius / approxUniformScale(viewModel))
+            }
             let minR: Float = 0.06
             let maxR: Float = 0.18
+            let boneLen = simd_length(posJ - posP)
             let r = boneLen * 0.35
             return min(maxR, max(minR, r.isFinite ? r : minR))
         }()

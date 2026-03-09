@@ -29,6 +29,8 @@ final class MotionEditorSkeletonGizmoController {
     var snapStepDeg: Float = 15.0
     var fixedSizeEnabled: Bool = false
     var fixedDiameterPx: Float = 160.0
+    var fixedWorldRadiusEnabled: Bool = false
+    var fixedWorldRadius: Float = 0.12
 
 #if DEBUG
     /// Runtime may latch drag frame; while active, callers should not use the live-frame API.
@@ -91,6 +93,16 @@ final class MotionEditorSkeletonGizmoController {
             jointParents: skeleton.jointParents,
             jointPositionsModel: skeleton.jointBindPositionsModel
         )
+    }
+
+    private func approxUniformScale(_ m: simd_float4x4) -> Float {
+        let x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+        let y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+        let z = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+        let sx = simd_length(x)
+        let sy = simd_length(y)
+        let sz = simd_length(z)
+        return max(1e-4, (sx + sy + sz) / 3)
     }
 
     func ensureSkeletonLoadedIfNeeded(assets: AssetManager, resourceName: String) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
@@ -406,10 +418,13 @@ final class MotionEditorSkeletonGizmoController {
             }
         }()
 
-        let boneLen = simd_length(posJ - posP)
         let radius: Float = {
+            if fixedWorldRadiusEnabled {
+                return max(0, fixedWorldRadius / approxUniformScale(modelMatrix))
+            }
             let minR: Float = 0.06
             let maxR: Float = 0.18
+            let boneLen = simd_length(posJ - posP)
             let r = boneLen * 0.35
             return min(maxR, max(minR, r.isFinite ? r : minR))
         }()
@@ -907,17 +922,6 @@ final class MotionEditorSkeletonGizmoController {
         if d2 < 1e-12 { return (nil, diag) }
         let rd = d / sqrt(d2)
         let ro = n
-
-        @inline(__always)
-        func approxUniformScale(_ m: simd_float4x4) -> Float {
-            let x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
-            let y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
-            let z = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
-            let sx = simd_length(x)
-            let sy = simd_length(y)
-            let sz = simd_length(z)
-            return max(1e-4, (sx + sy + sz) / 3)
-        }
 
         let baseRadius: Float = {
             switch skeletonStyle {
