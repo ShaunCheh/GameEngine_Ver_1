@@ -39,6 +39,14 @@ enum FBXSkinningExtractor {
         var source: String
     }
 
+    private struct SkinningGraphContext {
+        var modelNameById: [Int64: String]
+        var deformerById: [Int64: DeformerNode]
+        var toListByFrom: [Int64: [Int64]]
+        var fromListByTo: [Int64: [Int64]]
+        var placement: FBXModelPlacementExtractor.Placement?
+    }
+
     struct SkinnedMeshData: Equatable {
         var positions: [SIMD3<Float>]
         var normals: [SIMD3<Float>]
@@ -125,45 +133,18 @@ enum FBXSkinningExtractor {
             throw ExtractError.missingControlPointMap
         }
 
-        // Gather Deformer nodes.
-        let deformers = objects.children(named: "Deformer")
-        guard !deformers.isEmpty else { throw ExtractError.noDeformers }
-
-        var deformerById: [Int64: DeformerNode] = [:]
-        deformerById.reserveCapacity(deformers.count)
-        for d in deformers {
-            guard let id = firstInt64(d.properties) else { continue }
-            let name = sanitizeName(firstString(d.properties) ?? "Deformer(\(id))")
-            let type = secondString(d.properties) ?? ""
-            deformerById[id] = DeformerNode(id: id, name: name, type: type, node: d)
-        }
-
-        // Parse OO connections into adjacency lists.
-        // We keep *all* OO edges and filter later (geometry->skin, skin->cluster, cluster->model).
-        var toListByFrom: [Int64: [Int64]] = [:]
-        toListByFrom.reserveCapacity(conns.children.count)
-        var fromListByTo: [Int64: [Int64]] = [:]
-        fromListByTo.reserveCapacity(conns.children.count)
-        for c in conns.children {
-            guard c.name == "C" else { continue }
-            guard let conn = parseConnection(c), conn.kind == "OO" else { continue }
-            toListByFrom[conn.fromId, default: []].append(conn.toId)
-            fromListByTo[conn.toId, default: []].append(conn.fromId)
-        }
+        let context = buildSkinningGraphContext(objects: objects, conns: conns, doc: doc)
+        guard !context.deformerById.isEmpty else { throw ExtractError.noDeformers }
 
         // 1) Geometry <-> Skin
         // FBX exporters are inconsistent about the edge direction here:
         // - some emit Geometry -> Skin
         // - others emit Skin -> Geometry
-        let skinIds: [Int64] = ((toListByFrom[geometryId] ?? []) + (fromListByTo[geometryId] ?? [])).filter { id in
-            deformerById[id]?.type == "Skin"
-        }
+        let skinIds = skinIds(for: geometryId, context: context)
         guard let skinId = skinIds.first else { throw ExtractError.noSkinForGeometry(geoId: geometryId) }
 
         // 2) Skin <-> Cluster*
-        let clusterIds: [Int64] = ((toListByFrom[skinId] ?? []) + (fromListByTo[skinId] ?? [])).filter { id in
-            deformerById[id]?.type == "Cluster"
-        }
+        let clusterIds = clusterIds(for: skinId, context: context)
         guard !clusterIds.isEmpty else { throw ExtractError.noClustersForSkin(skinId: skinId) }
 
         // Skeleton joint id -> joint index.
@@ -189,33 +170,12 @@ enum FBXSkinningExtractor {
 
         var layout: MatrixLayout? = nil
 
-        @inline(__always)
-        func linkBindError(_ m: simd_float4x4, _ ref: simd_float4x4) -> Double {
-            // Compare translation + 3x3 basis columns; enough to distinguish transpose errors.
-            let dt = SIMD3<Double>(Double(m.columns.3.x - ref.columns.3.x),
-                                   Double(m.columns.3.y - ref.columns.3.y),
-                                   Double(m.columns.3.z - ref.columns.3.z))
-            let eT = simd_length_squared(dt)
-            let a0 = SIMD3<Double>(Double(m.columns.0.x - ref.columns.0.x),
-                                   Double(m.columns.0.y - ref.columns.0.y),
-                                   Double(m.columns.0.z - ref.columns.0.z))
-            let a1 = SIMD3<Double>(Double(m.columns.1.x - ref.columns.1.x),
-                                   Double(m.columns.1.y - ref.columns.1.y),
-                                   Double(m.columns.1.z - ref.columns.1.z))
-            let a2 = SIMD3<Double>(Double(m.columns.2.x - ref.columns.2.x),
-                                   Double(m.columns.2.y - ref.columns.2.y),
-                                   Double(m.columns.2.z - ref.columns.2.z))
-            return Double(eT + simd_length_squared(a0) + simd_length_squared(a1) + simd_length_squared(a2))
-        }
-
         for cid in clusterIds {
-            guard let dn = deformerById[cid] else { continue }
-            let linked: [Int64] = ((toListByFrom[cid] ?? []) + (fromListByTo[cid] ?? []))
-            guard let linkModelId = linked.first(where: { jointIndexByModelId[$0] != nil }),
-                  let jointIndex = jointIndexByModelId[linkModelId],
+            guard let dn = context.deformerById[cid],
+                  let info = linkedJointInfo(clusterId: cid, jointIndexByModelId: jointIndexByModelId, context: context),
                   let linkBindArr = dn.node.firstChild(named: "TransformLink").flatMap(firstArrayDoubleOrFloat),
                   linkBindArr.count >= 16 else { continue }
-            let ref = skeleton.jointGlobalRest[jointIndex]
+            let ref = skeleton.jointGlobalRest[info.jointIndex]
             let linkRow = mat4FromRowMajor16(linkBindArr)
             let linkCol = mat4FromColumnMajor16(linkBindArr)
             let errRow = linkBindError(linkRow, ref)
@@ -224,31 +184,27 @@ enum FBXSkinningExtractor {
             break
         }
         let resolvedLayout = layout ?? .rowMajor
+        let poseMatrixByNodeId = loadPoseMatrices(doc: doc, layout: resolvedLayout)
         let geometryBind = try resolveGeometryBindGlobal(
-            doc: doc,
             geometryId: geometryId,
-            layout: resolvedLayout,
+            context: context,
+            poseMatrixByNodeId: poseMatrixByNodeId,
             clusterIds: clusterIds,
-            deformerById: deformerById,
-            toListByFrom: toListByFrom,
-            fromListByTo: fromListByTo
+            layout: resolvedLayout
         )
         let meshInvBindGlobal = simd_inverse(geometryBind.geometryBindGlobal)
 
         // 3) For each Cluster, read payload and collect influences.
         for cid in clusterIds {
-            guard let dn = deformerById[cid] else { continue }
+            guard let dn = context.deformerById[cid] else { continue }
             let node = dn.node
 
             // Cluster <-> joint Model link (pick the first connected Model id that exists in the skeleton).
-            let linked: [Int64] = ((toListByFrom[cid] ?? []) + (fromListByTo[cid] ?? []))
-            guard let linkModelId = linked.first(where: { jointIndexByModelId[$0] != nil }) else {
+            guard let info = linkedJointInfo(clusterId: cid, jointIndexByModelId: jointIndexByModelId, context: context) else {
                 throw ExtractError.malformedCluster(clusterId: cid, reason: "missing Cluster<->Model link in Connections (no linked skeleton joint id found)")
             }
-            guard let jointIndex = jointIndexByModelId[linkModelId] else {
-                // Cluster could be linked to a non-skeleton model; treat as malformed for Phase 3.
-                throw ExtractError.malformedCluster(clusterId: cid, reason: "linked modelId=\(linkModelId) not found in skeleton joints")
-            }
+            let linkModelId = info.modelId
+            let jointIndex = info.jointIndex
             if jointIndex < 0 || jointIndex >= jointCount {
                 throw ExtractError.jointIndexOutOfRange(jointId: linkModelId, index: jointIndex)
             }
@@ -420,36 +376,7 @@ enum FBXSkinningExtractor {
             return ["error=connectionsMissing geoId=\(geometryId)"]
         }
 
-        let models = objects.children(named: "Model")
-        let deformers = objects.children(named: "Deformer")
-        var modelNameById: [Int64: String] = [:]
-        modelNameById.reserveCapacity(models.count)
-        for m in models {
-            guard let id = firstInt64(m.properties) else { continue }
-            let name = sanitizeName(firstString(m.properties) ?? "Model(\(id))")
-            let type = secondString(m.properties) ?? ""
-            modelNameById[id] = type.isEmpty ? name : "\(name):\(type)"
-        }
-
-        var deformerById: [Int64: DeformerNode] = [:]
-        deformerById.reserveCapacity(deformers.count)
-        for d in deformers {
-            guard let id = firstInt64(d.properties) else { continue }
-            let name = sanitizeName(firstString(d.properties) ?? "Deformer(\(id))")
-            let type = secondString(d.properties) ?? ""
-            deformerById[id] = DeformerNode(id: id, name: name, type: type, node: d)
-        }
-
-        var toListByFrom: [Int64: [Int64]] = [:]
-        var fromListByTo: [Int64: [Int64]] = [:]
-        toListByFrom.reserveCapacity(conns.children.count)
-        fromListByTo.reserveCapacity(conns.children.count)
-        for c in conns.children {
-            guard c.name == "C" else { continue }
-            guard let conn = parseConnection(c), conn.kind == "OO" else { continue }
-            toListByFrom[conn.fromId, default: []].append(conn.toId)
-            fromListByTo[conn.toId, default: []].append(conn.fromId)
-        }
+        let context = buildSkinningGraphContext(objects: objects, conns: conns, doc: doc)
 
         var jointIndexByModelId: [Int64: Int] = [:]
         jointIndexByModelId.reserveCapacity(skeleton.joints.count)
@@ -457,35 +384,20 @@ enum FBXSkinningExtractor {
             jointIndexByModelId[joint.id] = i
         }
 
-        let geometryModelId: Int64? = ((toListByFrom[geometryId] ?? []) + (fromListByTo[geometryId] ?? [])).first {
-            modelNameById[$0] != nil
-        }
-        let skinIds: [Int64] = ((toListByFrom[geometryId] ?? []) + (fromListByTo[geometryId] ?? [])).filter {
-            deformerById[$0]?.type == "Skin"
-        }
+        let geometryModelId = resolveGeometryModelId(geometryId: geometryId, context: context)
+        let skinIds = skinIds(for: geometryId, context: context)
         guard let skinId = skinIds.first else {
             return ["error=noSkinForGeometry geoId=\(geometryId) geometryModelId=\(geometryModelId.map(String.init) ?? "nil")"]
         }
-        let clusterIds: [Int64] = ((toListByFrom[skinId] ?? []) + (fromListByTo[skinId] ?? [])).filter {
-            deformerById[$0]?.type == "Cluster"
-        }
-
-        func linkedJointInfo(clusterId: Int64) -> (modelId: Int64, jointIndex: Int)? {
-            let linked = ((toListByFrom[clusterId] ?? []) + (fromListByTo[clusterId] ?? []))
-            guard let linkModelId = linked.first(where: { jointIndexByModelId[$0] != nil }),
-                  let jointIndex = jointIndexByModelId[linkModelId] else {
-                return nil
-            }
-            return (linkModelId, jointIndex)
-        }
+        let clusterIds = clusterIds(for: skinId, context: context)
 
         var layout: MatrixLayout = .rowMajor
         var layoutSourceClusterId: Int64? = nil
         var layoutErrRow: Double = .nan
         var layoutErrCol: Double = .nan
         for cid in clusterIds {
-            guard let info = linkedJointInfo(clusterId: cid),
-                  let linkBindArr = deformerById[cid]?.node.firstChild(named: "TransformLink").flatMap(firstArrayDoubleOrFloat),
+            guard let info = linkedJointInfo(clusterId: cid, jointIndexByModelId: jointIndexByModelId, context: context),
+                  let linkBindArr = context.deformerById[cid]?.node.firstChild(named: "TransformLink").flatMap(firstArrayDoubleOrFloat),
                   linkBindArr.count >= 16 else { continue }
             let ref = skeleton.jointGlobalRest[info.jointIndex]
             let linkRow = mat4FromRowMajor16(linkBindArr)
@@ -499,18 +411,16 @@ enum FBXSkinningExtractor {
 
         let poseMatrixByNodeId = loadPoseMatrices(doc: doc, layout: layout)
         let geometryBind = try? resolveGeometryBindGlobal(
-            doc: doc,
             geometryId: geometryId,
-            layout: layout,
+            context: context,
+            poseMatrixByNodeId: poseMatrixByNodeId,
             clusterIds: clusterIds,
-            deformerById: deformerById,
-            toListByFrom: toListByFrom,
-            fromListByTo: fromListByTo
+            layout: layout
         )
 
         var lines: [String] = []
         lines.reserveCapacity(16)
-        let geometryModelName = geometryModelId.flatMap { modelNameById[$0] } ?? "nil"
+        let geometryModelName = geometryModelId.flatMap { context.modelNameById[$0] } ?? "nil"
         lines.append(
             "summary geoId=\(geometryId) geometryModelId=\(geometryModelId.map(String.init) ?? "nil") geometryModel=\(geometryModelName) skinId=\(skinId) clusterCount=\(clusterIds.count) poseNodeCount=\(poseMatrixByNodeId.count) layout=\(layout == .rowMajor ? "rowMajor" : "columnMajor") layoutSourceClusterId=\(layoutSourceClusterId.map(String.init) ?? "nil") geometryBindSource=\(geometryBind?.source ?? "unresolved") errRow=\(fmtDouble(layoutErrRow)) errCol=\(fmtDouble(layoutErrCol))"
         )
@@ -532,7 +442,9 @@ enum FBXSkinningExtractor {
         for targetIdx in [rootIdx, j1] {
             guard skeleton.joints.indices.contains(targetIdx) else { continue }
             let targetModelId = skeleton.joints[targetIdx].id
-            if let cid = clusterIds.first(where: { linkedJointInfo(clusterId: $0)?.modelId == targetModelId }),
+            if let cid = clusterIds.first(where: {
+                linkedJointInfo(clusterId: $0, jointIndexByModelId: jointIndexByModelId, context: context)?.modelId == targetModelId
+            }),
                !interestingClusterIds.contains(cid) {
                 interestingClusterIds.append(cid)
             }
@@ -540,7 +452,7 @@ enum FBXSkinningExtractor {
 
         var firstMeshBind: simd_float4x4? = nil
         for cid in clusterIds {
-            guard let meshBindArr = deformerById[cid]?.node.firstChild(named: "Transform").flatMap(firstArrayDoubleOrFloat),
+            guard let meshBindArr = context.deformerById[cid]?.node.firstChild(named: "Transform").flatMap(firstArrayDoubleOrFloat),
                   meshBindArr.count >= 16 else { continue }
             firstMeshBind = decodeMatrix(meshBindArr, layout: layout)
             break
@@ -555,9 +467,9 @@ enum FBXSkinningExtractor {
         }
 
         for cid in interestingClusterIds {
-            guard let dn = deformerById[cid] else { continue }
+            guard let dn = context.deformerById[cid] else { continue }
             let node = dn.node
-            let info = linkedJointInfo(clusterId: cid)
+            let info = linkedJointInfo(clusterId: cid, jointIndexByModelId: jointIndexByModelId, context: context)
             let linkModelId = info?.modelId
             let jointIndex = info?.jointIndex
             let jointName = jointIndex.flatMap { skeleton.joints.indices.contains($0) ? skeleton.joints[$0].name : nil } ?? "nil"
@@ -718,37 +630,102 @@ enum FBXSkinningExtractor {
         return poseMatrixByNodeId
     }
 
+    private static func buildSkinningGraphContext(
+        objects: FBXNode,
+        conns: FBXNode,
+        doc: FBXDocument
+    ) -> SkinningGraphContext {
+        let models = objects.children(named: "Model")
+        let deformers = objects.children(named: "Deformer")
+
+        var modelNameById: [Int64: String] = [:]
+        modelNameById.reserveCapacity(models.count)
+        for m in models {
+            guard let id = firstInt64(m.properties) else { continue }
+            let name = sanitizeName(firstString(m.properties) ?? "Model(\(id))")
+            let type = secondString(m.properties) ?? ""
+            modelNameById[id] = type.isEmpty ? name : "\(name):\(type)"
+        }
+
+        var deformerById: [Int64: DeformerNode] = [:]
+        deformerById.reserveCapacity(deformers.count)
+        for d in deformers {
+            guard let id = firstInt64(d.properties) else { continue }
+            let name = sanitizeName(firstString(d.properties) ?? "Deformer(\(id))")
+            let type = secondString(d.properties) ?? ""
+            deformerById[id] = DeformerNode(id: id, name: name, type: type, node: d)
+        }
+
+        var toListByFrom: [Int64: [Int64]] = [:]
+        var fromListByTo: [Int64: [Int64]] = [:]
+        toListByFrom.reserveCapacity(conns.children.count)
+        fromListByTo.reserveCapacity(conns.children.count)
+        for c in conns.children {
+            guard c.name == "C" else { continue }
+            guard let conn = parseConnection(c), conn.kind == "OO" else { continue }
+            toListByFrom[conn.fromId, default: []].append(conn.toId)
+            fromListByTo[conn.toId, default: []].append(conn.fromId)
+        }
+
+        return SkinningGraphContext(
+            modelNameById: modelNameById,
+            deformerById: deformerById,
+            toListByFrom: toListByFrom,
+            fromListByTo: fromListByTo,
+            placement: try? FBXModelPlacementExtractor.extractPlacement(doc: doc)
+        )
+    }
+
+    private static func skinIds(
+        for geometryId: Int64,
+        context: SkinningGraphContext
+    ) -> [Int64] {
+        ((context.toListByFrom[geometryId] ?? []) + (context.fromListByTo[geometryId] ?? [])).filter { id in
+            context.deformerById[id]?.type == "Skin"
+        }
+    }
+
+    private static func clusterIds(
+        for skinId: Int64,
+        context: SkinningGraphContext
+    ) -> [Int64] {
+        ((context.toListByFrom[skinId] ?? []) + (context.fromListByTo[skinId] ?? [])).filter { id in
+            context.deformerById[id]?.type == "Cluster"
+        }
+    }
+
+    private static func linkedJointInfo(
+        clusterId: Int64,
+        jointIndexByModelId: [Int64: Int],
+        context: SkinningGraphContext
+    ) -> (modelId: Int64, jointIndex: Int)? {
+        let linked = ((context.toListByFrom[clusterId] ?? []) + (context.fromListByTo[clusterId] ?? []))
+        guard let linkModelId = linked.first(where: { jointIndexByModelId[$0] != nil }),
+              let jointIndex = jointIndexByModelId[linkModelId] else {
+            return nil
+        }
+        return (linkModelId, jointIndex)
+    }
+
     private static func resolveGeometryModelId(
-        doc: FBXDocument,
         geometryId: Int64,
-        toListByFrom: [Int64: [Int64]],
-        fromListByTo: [Int64: [Int64]]
+        context: SkinningGraphContext
     ) -> Int64? {
-        if let placement = try? FBXModelPlacementExtractor.extractPlacement(doc: doc),
-           let modelId = placement.modelIdByGeometryId[geometryId] {
+        if let modelId = context.placement?.modelIdByGeometryId[geometryId] {
             return modelId
         }
-        guard let objects = doc.findFirst(path: ["Objects"]) else { return nil }
-        let modelIds = Set(objects.children(named: "Model").compactMap { firstInt64($0.properties) })
-        return ((toListByFrom[geometryId] ?? []) + (fromListByTo[geometryId] ?? [])).first { modelIds.contains($0) }
+        let modelIds = Set(context.modelNameById.keys)
+        return ((context.toListByFrom[geometryId] ?? []) + (context.fromListByTo[geometryId] ?? [])).first { modelIds.contains($0) }
     }
 
     private static func resolveGeometryBindGlobal(
-        doc: FBXDocument,
         geometryId: Int64,
-        layout: MatrixLayout,
+        context: SkinningGraphContext,
+        poseMatrixByNodeId: [Int64: simd_float4x4],
         clusterIds: [Int64],
-        deformerById: [Int64: DeformerNode],
-        toListByFrom: [Int64: [Int64]],
-        fromListByTo: [Int64: [Int64]]
+        layout: MatrixLayout
     ) throws -> GeometryBindResolution {
-        let geometryModelId = resolveGeometryModelId(
-            doc: doc,
-            geometryId: geometryId,
-            toListByFrom: toListByFrom,
-            fromListByTo: fromListByTo
-        )
-        let poseMatrixByNodeId = loadPoseMatrices(doc: doc, layout: layout)
+        let geometryModelId = resolveGeometryModelId(geometryId: geometryId, context: context)
         if let geometryModelId, let pose = poseMatrixByNodeId[geometryModelId] {
             return GeometryBindResolution(
                 geometryModelId: geometryModelId,
@@ -757,8 +734,7 @@ enum FBXSkinningExtractor {
             )
         }
         if let geometryModelId,
-           let placement = try? FBXModelPlacementExtractor.extractPlacement(doc: doc),
-           let modelGlobal = placement.modelGlobalById[geometryModelId] {
+           let modelGlobal = context.placement?.modelGlobalById[geometryModelId] {
             return GeometryBindResolution(
                 geometryModelId: geometryModelId,
                 geometryBindGlobal: modelGlobal,
@@ -766,7 +742,7 @@ enum FBXSkinningExtractor {
             )
         }
         for cid in clusterIds {
-            guard let meshBindArr = deformerById[cid]?.node.firstChild(named: "Transform").flatMap(firstArrayDoubleOrFloat),
+            guard let meshBindArr = context.deformerById[cid]?.node.firstChild(named: "Transform").flatMap(firstArrayDoubleOrFloat),
                   meshBindArr.count >= 16 else { continue }
             return GeometryBindResolution(
                 geometryModelId: geometryModelId,
