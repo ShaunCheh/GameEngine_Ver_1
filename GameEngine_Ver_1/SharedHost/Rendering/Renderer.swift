@@ -21,6 +21,8 @@ enum MeshShadingMode: Equatable {
     case litLambert
     /// Lambert diffuse + ambient, using per-fragment face normals.
     case flatLambert
+    /// Sample a view-space normal driven MatCap texture, ignoring scene lights.
+    case matcap
     /// Visualize view-space normals directly as RGB.
     case normalDebug
 }
@@ -264,10 +266,12 @@ final class Renderer {
     private let pipelineUnlit: MTLRenderPipelineState
     private let pipelineLit: MTLRenderPipelineState
     private let pipelineFlatLit: MTLRenderPipelineState
+    private let pipelineMatcap: MTLRenderPipelineState
     private let pipelineNormalDebug: MTLRenderPipelineState
     private let pipelineUnlitSkinned: MTLRenderPipelineState
     private let pipelineLitSkinned: MTLRenderPipelineState
     private let pipelineFlatLitSkinned: MTLRenderPipelineState
+    private let pipelineMatcapSkinned: MTLRenderPipelineState
     private let pipelineNormalDebugSkinned: MTLRenderPipelineState
     private let pipelineUI: MTLRenderPipelineState
     /// Single-sample overlay pipelines (draw directly into `drawable.texture`).
@@ -278,6 +282,8 @@ final class Renderer {
     private let pipelineUnlit1x: MTLRenderPipelineState
     private let pipelineUI1x: MTLRenderPipelineState
     private let samplerUI: MTLSamplerState
+    private let samplerMatcap: MTLSamplerState
+    private let defaultMatcapTexture: MTLTexture
     private let depthStateMesh: MTLDepthStencilState
     private let depthStateLines: MTLDepthStencilState
     /// Debug line depth state: depth test enabled, no depth writes.
@@ -422,6 +428,14 @@ final class Renderer {
             vertexDescriptor: vdPCN,
             label: "Pipeline.FlatLambert"
         )
+        self.pipelineMatcap = Self.makePipeline(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_lit",
+            fragmentFnName: "fragment_matcap",
+            vertexDescriptor: vdPCN,
+            label: "Pipeline.MatCap"
+        )
         self.pipelineNormalDebug = Self.makePipeline(
             device: device,
             view: mtkView,
@@ -453,6 +467,14 @@ final class Renderer {
             fragmentFnName: "fragment_flat_lit",
             vertexDescriptor: vdSkinned,
             label: "Pipeline.FlatLambert.Skinned"
+        )
+        self.pipelineMatcapSkinned = Self.makePipeline(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_lit_skinned",
+            fragmentFnName: "fragment_matcap",
+            vertexDescriptor: vdSkinned,
+            label: "Pipeline.MatCap.Skinned"
         )
         self.pipelineNormalDebugSkinned = Self.makePipeline(
             device: device,
@@ -524,6 +546,11 @@ final class Renderer {
             fatalError("Failed to create UI sampler")
         }
         self.samplerUI = samp
+        guard let sampMatcap = device.makeSamplerState(descriptor: sampDesc) else {
+            fatalError("Failed to create MatCap sampler")
+        }
+        self.samplerMatcap = sampMatcap
+        self.defaultMatcapTexture = Self.makeDefaultMatcapTexture(device: device)
 
         // Screen-space outline pipelines:
         // - mask: render selected mesh into an offscreen RGBA8 mask (single-sample)
@@ -1500,7 +1527,7 @@ final class Renderer {
             // - Lit mesh items
             // - Lit debug geometry (e.g. 3D skeleton rods)
             let needsLighting = passItems.contains(where: { item in
-                if item.shading == .litLambert { return true }
+                if item.shading == .litLambert || item.shading == .flatLambert { return true }
                 if item.debugDrawSkeleton {
                     switch item.debugSkeletonStyle {
                     case .rods3D(_, _, _), .rods3DJointSpheres(_, _, _, _, _), .octahedral3D(_):
@@ -1594,6 +1621,31 @@ final class Renderer {
                     let normalMatrix = simd_transpose(simd_inverse(mv3))
                     var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
                     enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
+                    if isSkinned {
+                        bindDynamicJointMatrices(skinMats ?? [matrix_identity_float4x4], encoder: enc, at: 3)
+                    }
+                    enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
+                    enc.drawIndexedPrimitives(
+                        type: .triangle,
+                        indexCount: mesh.indexCount,
+                        indexType: .uint32,
+                        indexBuffer: mesh.indexBuffer,
+                        indexBufferOffset: 0
+                    )
+
+                case .matcap:
+                    enc.setRenderPipelineState(isSkinned ? pipelineMatcapSkinned : pipelineMatcap)
+                    enc.setDepthStencilState(depthStateMesh)
+                    let mv3 = simd_float3x3(columns: (
+                        SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
+                        SIMD3<Float>(viewModel.columns.1.x, viewModel.columns.1.y, viewModel.columns.1.z),
+                        SIMD3<Float>(viewModel.columns.2.x, viewModel.columns.2.y, viewModel.columns.2.z)
+                    ))
+                    let normalMatrix = simd_transpose(simd_inverse(mv3))
+                    var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
+                    enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
+                    enc.setFragmentTexture(defaultMatcapTexture, index: 0)
+                    enc.setFragmentSamplerState(samplerMatcap, index: 0)
                     if isSkinned {
                         bindDynamicJointMatrices(skinMats ?? [matrix_identity_float4x4], encoder: enc, at: 3)
                     }
@@ -2604,6 +2656,71 @@ final class Renderer {
             fatalError("Failed to create depth state")
         }
         return state
+    }
+
+    private static func makeDefaultMatcapTexture(device: MTLDevice, size: Int = 256) -> MTLTexture {
+        let dim = max(8, size)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm,
+            width: dim,
+            height: dim,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        guard let tex = device.makeTexture(descriptor: desc) else {
+            fatalError("Failed to create default MatCap texture")
+        }
+
+        var rgba = [UInt8](repeating: 0, count: dim * dim * 4)
+        let warm = SIMD3<Float>(0.92, 0.94, 1.00)
+        let cool = SIMD3<Float>(0.24, 0.30, 0.40)
+        let rim = SIMD3<Float>(0.86, 0.90, 0.98)
+
+        for y in 0..<dim {
+            let fy = (Float(y) / Float(dim - 1)) * 2.0 - 1.0
+            for x in 0..<dim {
+                let fx = (Float(x) / Float(dim - 1)) * 2.0 - 1.0
+                let r2 = fx * fx + fy * fy
+                let idx = (y * dim + x) * 4
+                if r2 > 1.0 {
+                    rgba[idx + 0] = 0
+                    rgba[idx + 1] = 0
+                    rgba[idx + 2] = 0
+                    rgba[idx + 3] = 255
+                    continue
+                }
+
+                let fz = sqrt(max(0.0, 1.0 - r2))
+                let n = simd_normalize(SIMD3<Float>(fx, fy, fz))
+                let hemi = max(0.0, n.z)
+                let sky = max(0.0, n.y * 0.5 + 0.5)
+                let rimMask = pow(max(0.0, 1.0 - hemi), 2.6)
+                let spec = pow(max(0.0, simd_dot(n, simd_normalize(SIMD3<Float>(-0.25, 0.35, 0.90)))), 36.0)
+                var rgb = cool + ((warm - cool) * sky)
+                rgb *= (0.35 + 0.65 * hemi)
+                rgb += rim * (0.20 * rimMask)
+                rgb += SIMD3<Float>(repeating: spec * 0.65)
+                rgb = simd_clamp(rgb, SIMD3<Float>(repeating: 0.0), SIMD3<Float>(repeating: 1.0))
+
+                rgba[idx + 0] = UInt8(rgb.x * 255.0)
+                rgba[idx + 1] = UInt8(rgb.y * 255.0)
+                rgba[idx + 2] = UInt8(rgb.z * 255.0)
+                rgba[idx + 3] = 255
+            }
+        }
+
+        rgba.withUnsafeBytes { bytes in
+            if let base = bytes.baseAddress {
+                tex.replace(
+                    region: MTLRegionMake2D(0, 0, dim, dim),
+                    mipmapLevel: 0,
+                    withBytes: base,
+                    bytesPerRow: dim * 4
+                )
+            }
+        }
+        tex.label = "Default.MatCap"
+        return tex
     }
 
     static func makeObjMesh(

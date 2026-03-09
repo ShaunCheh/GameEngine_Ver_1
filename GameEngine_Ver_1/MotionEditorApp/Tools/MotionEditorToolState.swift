@@ -10,6 +10,7 @@ final class MotionEditorToolState {
         case solidSmooth
         case solidFlat
         case unlit
+        case matcap
         case normalDebug
     }
 

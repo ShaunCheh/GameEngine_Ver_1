@@ -4,19 +4,19 @@ overview: 为当前 Swift/Metal 渲染链路增加一个最小可用版 MatCap �
 todos:
   - id: add-matcap-enums
     content: 扩展 `FbxPreviewShadingMode` 与 `MeshShadingMode`，把 MatCap 接进 runtime 映射
-    status: pending
+    status: completed
   - id: wire-matcap-ui
     content: 在 macOS/iOS FBX 预览面板的 `Shading` 控件中加入 `MatCap` 选项
-    status: pending
+    status: completed
   - id: add-matcap-renderer
     content: 在 `Renderer` 中新增 MatCap pipeline、默认贴图加载与绘制分支
-    status: pending
+    status: completed
   - id: add-matcap-shader
     content: 在 `Shaders.metal` 中实现 `fragment_matcap`，基于 `normalVS` 采样 MatCap 贴图
-    status: pending
+    status: completed
   - id: verify-matcap-mvp
     content: 验证 FBX 预览、skinned preview、backface culling 和其他 shading 模式切换不回归
-    status: pending
+    status: completed
 isProject: false
 ---
 

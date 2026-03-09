@@ -212,6 +212,21 @@ fragment float4 fragment_flat_lit(VertexOutLit in [[stage_in]],
     return float4(shade_lit_with_normal(in, lighting, faceN), 1.0);
 }
 
+fragment float4 fragment_matcap(VertexOutLit in [[stage_in]],
+                                texture2d<float> matcapTex [[texture(0)]],
+                                sampler matcapSampler [[sampler(0)]],
+                                bool isFrontFacing [[front_facing]])
+{
+    float3 n = normalize(in.normalVS);
+    if (!isFrontFacing) {
+        n = -n;
+    }
+    float2 uv = n.xy * 0.5 + 0.5;
+    uv.y = 1.0 - uv.y;
+    const float3 rgb = matcapTex.sample(matcapSampler, uv).rgb;
+    return float4(rgb, 1.0);
+}
+
 fragment float4 fragment_normal_debug(VertexOutLit in [[stage_in]])
 {
     const float3 n = normalize(in.normalVS);

@@ -188,6 +188,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return .flatLambert
         case .unlit:
             return .unlitVertexColor
+        case .matcap:
+            return .matcap
         case .normalDebug:
             return .normalDebug
         }

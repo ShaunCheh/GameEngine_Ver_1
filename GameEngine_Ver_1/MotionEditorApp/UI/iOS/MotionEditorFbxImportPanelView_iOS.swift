@@ -17,7 +17,7 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
     private let cullingLabel = UILabel()
     private let cullingSwitch = UISwitch()
     private let shadingLabel = UILabel()
-    private let shadingControl = UISegmentedControl(items: ["Smooth", "Flat", "Unlit", "Normals"])
+    private let shadingControl = UISegmentedControl(items: ["Smooth", "Flat", "Unlit", "MatCap", "Normals"])
     private let lightingLabel = UILabel()
     private let lightingControl = UISegmentedControl(items: ["Head", "Boost", "3Pt"])
     private let meshTable = UITableView(frame: .zero, style: .plain)
@@ -335,7 +335,8 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
             switch shadingControl.selectedSegmentIndex {
             case 1: return .solidFlat
             case 2: return .unlit
-            case 3: return .normalDebug
+            case 3: return .matcap
+            case 4: return .normalDebug
             default: return .solidSmooth
             }
         }()
@@ -445,7 +446,8 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
             case .solidSmooth: return 0
             case .solidFlat: return 1
             case .unlit: return 2
-            case .normalDebug: return 3
+            case .matcap: return 3
+            case .normalDebug: return 4
             }
         }()
         if shadingControl.selectedSegmentIndex != idx {

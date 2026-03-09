@@ -197,7 +197,7 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         shadingLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         shadingPopup.target = self
         shadingPopup.action = #selector(onShadingChanged)
-        shadingPopup.addItems(withTitles: ["Solid Smooth", "Solid Flat", "Unlit", "Normals"])
+        shadingPopup.addItems(withTitles: ["Solid Smooth", "Solid Flat", "Unlit", "MatCap", "Normals"])
 
         let shadingRow = NSStackView(views: [shadingLabel, shadingPopup])
         shadingRow.orientation = .horizontal
@@ -348,7 +348,8 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
             switch shadingPopup.indexOfSelectedItem {
             case 1: return .solidFlat
             case 2: return .unlit
-            case 3: return .normalDebug
+            case 3: return .matcap
+            case 4: return .normalDebug
             default: return .solidSmooth
             }
         }()
@@ -479,7 +480,8 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
             case .solidSmooth: return 0
             case .solidFlat: return 1
             case .unlit: return 2
-            case .normalDebug: return 3
+            case .matcap: return 3
+            case .normalDebug: return 4
             }
         }()
         if shadingPopup.indexOfSelectedItem != idx {
