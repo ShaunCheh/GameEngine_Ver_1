@@ -21,6 +21,11 @@ import simd
 /// - All matrices returned are in **mesh MODEL space** (same space as Phase 1 mesh positions),
 ///   before applying `RenderItem.modelMatrix`.
 enum FBXSkinningExtractor {
+    private enum MatrixLayout {
+        case rowMajor
+        case columnMajor
+    }
+
     struct SkinnedMeshData: Equatable {
         var positions: [SIMD3<Float>]
         var normals: [SIMD3<Float>]
@@ -175,10 +180,6 @@ enum FBXSkinningExtractor {
         var jointsMissingClusterBind = 0
         var jointsFilledFromSkeletonRest = 0
 
-        enum MatrixLayout {
-            case rowMajor
-            case columnMajor
-        }
         var layout: MatrixLayout? = nil
         var meshBindBase: simd_float4x4? = nil
         var meshInvBase: simd_float4x4? = nil
@@ -404,6 +405,217 @@ enum FBXSkinningExtractor {
         return (skinnedMesh, skin)
     }
 
+    static func makeBindingDiagnostics(
+        doc: FBXDocument,
+        geometryId: Int64,
+        skeleton: FBXSkeletonExtractor.Skeleton,
+        maxClusters: Int = 6
+    ) -> [String] {
+        guard let objects = doc.findFirst(path: ["Objects"]) else {
+            return ["error=objectsMissing geoId=\(geometryId)"]
+        }
+        guard let conns = doc.findFirst(path: ["Connections"]) else {
+            return ["error=connectionsMissing geoId=\(geometryId)"]
+        }
+
+        let models = objects.children(named: "Model")
+        let deformers = objects.children(named: "Deformer")
+        let poses = objects.children(named: "Pose")
+
+        struct DeformerNode {
+            var id: Int64
+            var name: String
+            var type: String
+            var node: FBXNode
+        }
+
+        var modelNameById: [Int64: String] = [:]
+        modelNameById.reserveCapacity(models.count)
+        for m in models {
+            guard let id = firstInt64(m.properties) else { continue }
+            let name = sanitizeName(firstString(m.properties) ?? "Model(\(id))")
+            let type = secondString(m.properties) ?? ""
+            modelNameById[id] = type.isEmpty ? name : "\(name):\(type)"
+        }
+
+        var deformerById: [Int64: DeformerNode] = [:]
+        deformerById.reserveCapacity(deformers.count)
+        for d in deformers {
+            guard let id = firstInt64(d.properties) else { continue }
+            let name = sanitizeName(firstString(d.properties) ?? "Deformer(\(id))")
+            let type = secondString(d.properties) ?? ""
+            deformerById[id] = DeformerNode(id: id, name: name, type: type, node: d)
+        }
+
+        var toListByFrom: [Int64: [Int64]] = [:]
+        var fromListByTo: [Int64: [Int64]] = [:]
+        toListByFrom.reserveCapacity(conns.children.count)
+        fromListByTo.reserveCapacity(conns.children.count)
+        for c in conns.children {
+            guard c.name == "C" else { continue }
+            guard let conn = parseConnection(c), conn.kind == "OO" else { continue }
+            toListByFrom[conn.fromId, default: []].append(conn.toId)
+            fromListByTo[conn.toId, default: []].append(conn.fromId)
+        }
+
+        var jointIndexByModelId: [Int64: Int] = [:]
+        jointIndexByModelId.reserveCapacity(skeleton.joints.count)
+        for (i, joint) in skeleton.joints.enumerated() {
+            jointIndexByModelId[joint.id] = i
+        }
+
+        let geometryModelId: Int64? = ((toListByFrom[geometryId] ?? []) + (fromListByTo[geometryId] ?? [])).first {
+            modelNameById[$0] != nil
+        }
+        let skinIds: [Int64] = ((toListByFrom[geometryId] ?? []) + (fromListByTo[geometryId] ?? [])).filter {
+            deformerById[$0]?.type == "Skin"
+        }
+        guard let skinId = skinIds.first else {
+            return ["error=noSkinForGeometry geoId=\(geometryId) geometryModelId=\(geometryModelId.map(String.init) ?? "nil")"]
+        }
+        let clusterIds: [Int64] = ((toListByFrom[skinId] ?? []) + (fromListByTo[skinId] ?? [])).filter {
+            deformerById[$0]?.type == "Cluster"
+        }
+
+        func linkedJointInfo(clusterId: Int64) -> (modelId: Int64, jointIndex: Int)? {
+            let linked = ((toListByFrom[clusterId] ?? []) + (fromListByTo[clusterId] ?? []))
+            guard let linkModelId = linked.first(where: { jointIndexByModelId[$0] != nil }),
+                  let jointIndex = jointIndexByModelId[linkModelId] else {
+                return nil
+            }
+            return (linkModelId, jointIndex)
+        }
+
+        var layout: MatrixLayout = .rowMajor
+        var layoutSourceClusterId: Int64? = nil
+        var layoutErrRow: Double = .nan
+        var layoutErrCol: Double = .nan
+        for cid in clusterIds {
+            guard let info = linkedJointInfo(clusterId: cid),
+                  let linkBindArr = deformerById[cid]?.node.firstChild(named: "TransformLink").flatMap(firstArrayDoubleOrFloat),
+                  linkBindArr.count >= 16 else { continue }
+            let ref = skeleton.jointGlobalRest[info.jointIndex]
+            let linkRow = mat4FromRowMajor16(linkBindArr)
+            let linkCol = mat4FromColumnMajor16(linkBindArr)
+            layoutErrRow = linkBindError(linkRow, ref)
+            layoutErrCol = linkBindError(linkCol, ref)
+            layout = (layoutErrCol < layoutErrRow) ? .columnMajor : .rowMajor
+            layoutSourceClusterId = cid
+            break
+        }
+
+        var poseMatrixByNodeId: [Int64: simd_float4x4] = [:]
+        poseMatrixByNodeId.reserveCapacity(256)
+        for pose in poses {
+            for poseNode in pose.children where poseNode.name == "PoseNode" {
+                guard let nodeId = poseNode.firstChild(named: "Node").flatMap(firstInt64),
+                      let matrixArr = poseNode.firstChild(named: "Matrix").flatMap(firstArrayDoubleOrFloat),
+                      matrixArr.count >= 16 else { continue }
+                poseMatrixByNodeId[nodeId] = decodeMatrix(matrixArr, layout: layout)
+            }
+        }
+
+        var lines: [String] = []
+        lines.reserveCapacity(16)
+        let geometryModelName = geometryModelId.flatMap { modelNameById[$0] } ?? "nil"
+        lines.append(
+            "summary geoId=\(geometryId) geometryModelId=\(geometryModelId.map(String.init) ?? "nil") geometryModel=\(geometryModelName) skinId=\(skinId) clusterCount=\(clusterIds.count) poseNodeCount=\(poseMatrixByNodeId.count) layout=\(layout == .rowMajor ? "rowMajor" : "columnMajor") layoutSourceClusterId=\(layoutSourceClusterId.map(String.init) ?? "nil") errRow=\(fmtDouble(layoutErrRow)) errCol=\(fmtDouble(layoutErrCol))"
+        )
+
+        if let geometryModelId, let pose = poseMatrixByNodeId[geometryModelId] {
+            lines.append(
+                "pose geometryModelId=\(geometryModelId) matrix{\(fmtMatBasisAndT(pose))}"
+            )
+        } else if let geometryModelId {
+            lines.append("pose geometryModelId=\(geometryModelId) matrix=nil")
+        }
+
+        var interestingClusterIds: [Int64] = Array(clusterIds.prefix(max(1, maxClusters)))
+        let rootIdx = skeleton.jointParents.firstIndex(where: { $0 < 0 }) ?? 0
+        let j1 = min(1, max(0, skeleton.joints.count - 1))
+        for targetIdx in [rootIdx, j1] {
+            guard skeleton.joints.indices.contains(targetIdx) else { continue }
+            let targetModelId = skeleton.joints[targetIdx].id
+            if let cid = clusterIds.first(where: { linkedJointInfo(clusterId: $0)?.modelId == targetModelId }),
+               !interestingClusterIds.contains(cid) {
+                interestingClusterIds.append(cid)
+            }
+        }
+
+        var firstMeshBind: simd_float4x4? = nil
+        for cid in clusterIds {
+            guard let meshBindArr = deformerById[cid]?.node.firstChild(named: "Transform").flatMap(firstArrayDoubleOrFloat),
+                  meshBindArr.count >= 16 else { continue }
+            firstMeshBind = decodeMatrix(meshBindArr, layout: layout)
+            break
+        }
+        if let firstMeshBind {
+            lines.append("clusterMeshBind first{\(fmtMatBasisAndT(firstMeshBind))}")
+            if let geometryModelId, let pose = poseMatrixByNodeId[geometryModelId] {
+                lines.append(
+                    "clusterMeshBindVsGeometryPose delta{\(fmtMatDelta(firstMeshBind, pose))}"
+                )
+            }
+        }
+
+        for cid in interestingClusterIds {
+            guard let dn = deformerById[cid] else { continue }
+            let node = dn.node
+            let info = linkedJointInfo(clusterId: cid)
+            let linkModelId = info?.modelId
+            let jointIndex = info?.jointIndex
+            let jointName = jointIndex.flatMap { skeleton.joints.indices.contains($0) ? skeleton.joints[$0].name : nil } ?? "nil"
+            let mode = node.firstChild(named: "Mode").flatMap(firstString) ?? "nil"
+            let indexCount = node.firstChild(named: "Indexes").flatMap(firstArrayInt32)?.count ?? 0
+            let weightCount = node.firstChild(named: "Weights").flatMap(firstArrayDoubleOrFloat)?.count ?? 0
+            let meshBind = node.firstChild(named: "Transform").flatMap(firstArrayDoubleOrFloat).flatMap { $0.count >= 16 ? decodeMatrix($0, layout: layout) : nil }
+            let linkBind = node.firstChild(named: "TransformLink").flatMap(firstArrayDoubleOrFloat).flatMap { $0.count >= 16 ? decodeMatrix($0, layout: layout) : nil }
+            let assocBind = node.firstChild(named: "TransformAssociateModel").flatMap(firstArrayDoubleOrFloat).flatMap { $0.count >= 16 ? decodeMatrix($0, layout: layout) : nil }
+            let pose = linkModelId.flatMap { poseMatrixByNodeId[$0] }
+            let rest = jointIndex.flatMap { skeleton.jointGlobalRest.indices.contains($0) ? skeleton.jointGlobalRest[$0] : nil }
+
+            lines.append(
+                "cluster id=\(cid) name=\(dn.name) linkModelId=\(linkModelId.map(String.init) ?? "nil") jointIndex=\(jointIndex.map(String.init) ?? "nil") jointName=\(jointName) mode=\(mode) indexes=\(indexCount) weights=\(weightCount)"
+            )
+            if let meshBind {
+                lines.append("cluster id=\(cid) transform{\(fmtMatBasisAndT(meshBind))}")
+            } else {
+                lines.append("cluster id=\(cid) transform=nil")
+            }
+            if let linkBind {
+                lines.append("cluster id=\(cid) transformLink{\(fmtMatBasisAndT(linkBind))}")
+            } else {
+                lines.append("cluster id=\(cid) transformLink=nil")
+            }
+            if let assocBind {
+                lines.append("cluster id=\(cid) transformAssociateModel{\(fmtMatBasisAndT(assocBind))}")
+            } else {
+                lines.append("cluster id=\(cid) transformAssociateModel=nil")
+            }
+            if let pose {
+                lines.append("cluster id=\(cid) poseJoint{\(fmtMatBasisAndT(pose))}")
+            } else {
+                lines.append("cluster id=\(cid) poseJoint=nil")
+            }
+            if let rest {
+                lines.append("cluster id=\(cid) skeletonRest{\(fmtMatBasisAndT(rest))}")
+            } else {
+                lines.append("cluster id=\(cid) skeletonRest=nil")
+            }
+            if let linkBind, let pose {
+                lines.append("cluster id=\(cid) transformLinkVsPose delta{\(fmtMatDelta(linkBind, pose))}")
+            }
+            if let linkBind, let rest {
+                lines.append("cluster id=\(cid) transformLinkVsRest delta{\(fmtMatDelta(linkBind, rest))}")
+            }
+            if let meshBind, let firstMeshBind {
+                lines.append("cluster id=\(cid) transformVsFirstMeshBind delta{\(fmtMatDelta(meshBind, firstMeshBind))}")
+            }
+        }
+
+        return lines
+    }
+
     // MARK: - DOM helpers (local copies; can be deduplicated later)
 
     private struct Connection {
@@ -434,11 +646,19 @@ enum FBXSkinningExtractor {
         return nil
     }
 
+    private static func firstInt64(_ node: FBXNode) -> Int64? {
+        firstInt64(node.properties)
+    }
+
     private static func firstString(_ props: [FBXProperty]) -> String? {
         for p in props {
             if case .string(let s) = p { return s }
         }
         return nil
+    }
+
+    private static func firstString(_ node: FBXNode) -> String? {
+        firstString(node.properties)
     }
 
     private static func secondString(_ props: [FBXProperty]) -> String? {
@@ -481,6 +701,59 @@ enum FBXSkinningExtractor {
             }
         }
         return nil
+    }
+
+    private static func decodeMatrix(_ a: [Double], layout: MatrixLayout) -> simd_float4x4 {
+        switch layout {
+        case .rowMajor:
+            return mat4FromRowMajor16(a)
+        case .columnMajor:
+            return mat4FromColumnMajor16(a)
+        }
+    }
+
+    private static func fmtDouble(_ v: Double) -> String {
+        guard v.isFinite else { return "nan" }
+        return String(format: "%.3f", v)
+    }
+
+    private static func fmtVec3(_ v: SIMD3<Float>) -> String {
+        String(format: "(%.3f,%.3f,%.3f)", Double(v.x), Double(v.y), Double(v.z))
+    }
+
+    private static func fmtMatBasisAndT(_ m: simd_float4x4) -> String {
+        let x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+        let y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+        let z = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+        let t = SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        return "t=\(fmtVec3(t)) x=\(fmtVec3(x)) y=\(fmtVec3(y)) z=\(fmtVec3(z))"
+    }
+
+    private static func fmtMatDelta(_ a: simd_float4x4, _ b: simd_float4x4) -> String {
+        let ta = SIMD3<Float>(a.columns.3.x, a.columns.3.y, a.columns.3.z)
+        let tb = SIMD3<Float>(b.columns.3.x, b.columns.3.y, b.columns.3.z)
+        let dt = tb - ta
+        let dx = SIMD3<Float>(b.columns.0.x - a.columns.0.x, b.columns.0.y - a.columns.0.y, b.columns.0.z - a.columns.0.z)
+        let dy = SIMD3<Float>(b.columns.1.x - a.columns.1.x, b.columns.1.y - a.columns.1.y, b.columns.1.z - a.columns.1.z)
+        let dz = SIMD3<Float>(b.columns.2.x - a.columns.2.x, b.columns.2.y - a.columns.2.y, b.columns.2.z - a.columns.2.z)
+        return "dt=\(fmtVec3(dt)) dx=\(fmtVec3(dx)) dy=\(fmtVec3(dy)) dz=\(fmtVec3(dz))"
+    }
+
+    private static func linkBindError(_ m: simd_float4x4, _ ref: simd_float4x4) -> Double {
+        let dt = SIMD3<Double>(Double(m.columns.3.x - ref.columns.3.x),
+                               Double(m.columns.3.y - ref.columns.3.y),
+                               Double(m.columns.3.z - ref.columns.3.z))
+        let eT = simd_length_squared(dt)
+        let a0 = SIMD3<Double>(Double(m.columns.0.x - ref.columns.0.x),
+                               Double(m.columns.0.y - ref.columns.0.y),
+                               Double(m.columns.0.z - ref.columns.0.z))
+        let a1 = SIMD3<Double>(Double(m.columns.1.x - ref.columns.1.x),
+                               Double(m.columns.1.y - ref.columns.1.y),
+                               Double(m.columns.1.z - ref.columns.1.z))
+        let a2 = SIMD3<Double>(Double(m.columns.2.x - ref.columns.2.x),
+                               Double(m.columns.2.y - ref.columns.2.y),
+                               Double(m.columns.2.z - ref.columns.2.z))
+        return Double(eT + simd_length_squared(a0) + simd_length_squared(a1) + simd_length_squared(a2))
     }
 
     /// FBX matrices are commonly stored as 16 scalars in row-major order.

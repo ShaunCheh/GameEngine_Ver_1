@@ -55,6 +55,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxSelectedTestPoseTempName: String? = nil
     // Phase 3: FBX skinning (per preview mesh resource name).
     private var fbxPreviewSkinByTempName: [String: FBXSkinningExtractor.SkinningData] = [:]
+    private var fbxPreviewSkinSourceDiagByTempName: [String: [String]] = [:]
     private var fbxPreviewSkeletonDebugByTempName: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
     private var fbxPreviewSkeletonLinesByTempName: [String: GltfSkeletonLoader.SkeletonLines] = [:]
     private var fbxActiveGizmoTempName: String? = nil
@@ -122,6 +123,285 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             inverseBindMatrices: skin.inverseBindMatrices,
             jointMatricesRestPose: skin.jointMatricesRestPose
         )
+    }
+
+    private func fbxBoundsCorners(min mn: SIMD3<Float>, max mx: SIMD3<Float>) -> [SIMD3<Float>] {
+        [
+            SIMD3<Float>(mn.x, mn.y, mn.z),
+            SIMD3<Float>(mx.x, mn.y, mn.z),
+            SIMD3<Float>(mn.x, mx.y, mn.z),
+            SIMD3<Float>(mx.x, mx.y, mn.z),
+            SIMD3<Float>(mn.x, mn.y, mx.z),
+            SIMD3<Float>(mx.x, mn.y, mx.z),
+            SIMD3<Float>(mn.x, mx.y, mx.z),
+            SIMD3<Float>(mx.x, mx.y, mx.z),
+        ]
+    }
+
+    private func fbxAabbOfPoints(_ pts: [SIMD3<Float>]) -> (mn: SIMD3<Float>, mx: SIMD3<Float>)? {
+        guard var mn = pts.first else { return nil }
+        var mx = mn
+        for p in pts.dropFirst() {
+            mn = simd_min(mn, p)
+            mx = simd_max(mx, p)
+        }
+        return (mn, mx)
+    }
+
+    private func fbxAabbCenter(min mn: SIMD3<Float>, max mx: SIMD3<Float>) -> SIMD3<Float> {
+        (mn + mx) * 0.5
+    }
+
+    private func fbxFmtAabb(min mn: SIMD3<Float>, max mx: SIMD3<Float>) -> String {
+        "min=\(fbxFmtVec3(mn)) max=\(fbxFmtVec3(mx)) center=\(fbxFmtVec3(fbxAabbCenter(min: mn, max: mx)))"
+    }
+
+    private func fbxLogMeshSpaceDiag(
+        tools: MotionEditorToolState,
+        entry: FbxPreviewMeshEntry,
+        skin: FBXSkinningExtractor.SkinningData,
+        tag: String
+    ) {
+        let meshLocalCorners = fbxBoundsCorners(min: entry.boundsMin, max: entry.boundsMax)
+        let meshLocalCenter = fbxAabbCenter(min: entry.boundsMin, max: entry.boundsMax)
+        let meshBindGlobal = simd_inverse(skin.meshInvBindGlobal)
+        let modelMatrix = entry.modelGlobal * simd_float4x4.scaleUniform(fbxPreviewMeshScale)
+        let modelWithMeshBind = modelMatrix * meshBindGlobal
+
+        let bindLocalPos: [SIMD3<Float>] = skin.jointBindGlobalsModel.map { m in
+            SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        }
+        let bindLocalAabb = fbxAabbOfPoints(bindLocalPos)
+
+        let meshBindGlobalPts = meshLocalCorners.map { fbxMulPoint(meshBindGlobal, $0) }
+        let meshBindGlobalAabb = fbxAabbOfPoints(meshBindGlobalPts)
+
+        let meshWorldRawPts = meshLocalCorners.map { fbxMulPoint(modelMatrix, $0) }
+        let meshWorldRawAabb = fbxAabbOfPoints(meshWorldRawPts)
+
+        let meshWorldWithBindPts = meshLocalCorners.map { fbxMulPoint(modelWithMeshBind, $0) }
+        let meshWorldWithBindAabb = fbxAabbOfPoints(meshWorldWithBindPts)
+
+        let bindWorldPos = bindLocalPos.map { fbxMulPoint(modelMatrix, $0) }
+        let bindWorldAabb = fbxAabbOfPoints(bindWorldPos)
+
+        let phase2GlobalPos: [SIMD3<Float>] = fbxGlobalSkeletonRestGlobalsModel.map { m in
+            SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        }
+        let phase2GlobalAabb = fbxAabbOfPoints(phase2GlobalPos)
+
+        tools.appendFbxImportLogLine(
+            "[FBXMeshSpaceDiag] tag=\(tag) res=\(entry.name) geoId=\(entry.geometryId) modelGlobal{\(fbxFmtMatBasisAndT(entry.modelGlobal))} meshBindGlobal{\(fbxFmtMatBasisAndT(meshBindGlobal))} scale=\(String(format: "%.3f", Double(fbxPreviewMeshScale)))"
+        )
+        tools.appendFbxImportLogLine(
+            "[FBXMeshSpaceDiag] rawMeshLocalAabb \(fbxFmtAabb(min: entry.boundsMin, max: entry.boundsMax))"
+        )
+        if let bindLocalAabb {
+            let delta = fbxAabbCenter(min: bindLocalAabb.mn, max: bindLocalAabb.mx) - meshLocalCenter
+            tools.appendFbxImportLogLine(
+                "[FBXMeshSpaceDiag] bindLocalAabb \(fbxFmtAabb(min: bindLocalAabb.mn, max: bindLocalAabb.mx)) centerDeltaVsRawMeshLocal=\(fbxFmtVec3(delta))"
+            )
+        }
+        if let meshBindGlobalAabb {
+            tools.appendFbxImportLogLine(
+                "[FBXMeshSpaceDiag] rawMeshViaMeshBindGlobalAabb \(fbxFmtAabb(min: meshBindGlobalAabb.mn, max: meshBindGlobalAabb.mx))"
+            )
+        }
+        if let phase2GlobalAabb {
+            tools.appendFbxImportLogLine(
+                "[FBXMeshSpaceDiag] phase2SkeletonGlobalAabb \(fbxFmtAabb(min: phase2GlobalAabb.mn, max: phase2GlobalAabb.mx))"
+            )
+        }
+        if let meshWorldRawAabb {
+            tools.appendFbxImportLogLine(
+                "[FBXMeshSpaceDiag] rawMeshWorldAabb \(fbxFmtAabb(min: meshWorldRawAabb.mn, max: meshWorldRawAabb.mx))"
+            )
+        }
+        if let meshWorldWithBindAabb {
+            tools.appendFbxImportLogLine(
+                "[FBXMeshSpaceDiag] rawMeshWorldViaMeshBindAabb \(fbxFmtAabb(min: meshWorldWithBindAabb.mn, max: meshWorldWithBindAabb.mx))"
+            )
+        }
+        if let bindWorldAabb {
+            tools.appendFbxImportLogLine(
+                "[FBXMeshSpaceDiag] bindWorldAabb \(fbxFmtAabb(min: bindWorldAabb.mn, max: bindWorldAabb.mx))"
+            )
+        }
+    }
+
+    private func fbxLogImportedPreviewAlignmentDiag(
+        tools: MotionEditorToolState,
+        entry: FbxPreviewMeshEntry,
+        skin: FBXSkinningExtractor.SkinningData,
+        palette: [simd_float4x4]?,
+        tag: String
+    ) {
+        let modelMatrix = entry.modelGlobal * simd_float4x4.scaleUniform(fbxPreviewMeshScale)
+        let meshCornersLocal = fbxBoundsCorners(min: entry.boundsMin, max: entry.boundsMax)
+        let meshCornersWorld = meshCornersLocal.map { fbxMulPoint(modelMatrix, $0) }
+        let meshAabbWorld = fbxAabbOfPoints(meshCornersWorld)
+
+        let bindPosLocal: [SIMD3<Float>] = skin.jointBindGlobalsModel.map { m in
+            SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        }
+        let bindPosWorld = bindPosLocal.map { fbxMulPoint(modelMatrix, $0) }
+        let bindAabbWorld = fbxAabbOfPoints(bindPosWorld)
+
+        let effectivePalette: [simd_float4x4] = {
+            guard let palette,
+                  palette.count == skin.inverseBindMatrices.count,
+                  palette.count == skin.jointBindGlobalsModel.count else {
+                return skin.jointMatricesRestPose
+            }
+            return palette
+        }()
+        let animPosLocal: [SIMD3<Float>] = {
+            guard effectivePalette.count == skin.inverseBindMatrices.count else { return bindPosLocal }
+            var out: [SIMD3<Float>] = []
+            out.reserveCapacity(effectivePalette.count)
+            for j in 0..<effectivePalette.count {
+                let g = effectivePalette[j] * simd_inverse(skin.inverseBindMatrices[j])
+                out.append(SIMD3<Float>(g.columns.3.x, g.columns.3.y, g.columns.3.z))
+            }
+            return out
+        }()
+        let animPosWorld = animPosLocal.map { fbxMulPoint(modelMatrix, $0) }
+        let animAabbWorld = fbxAabbOfPoints(animPosWorld)
+
+        func minMaxIndex(_ pts: [SIMD3<Float>], axis: KeyPath<SIMD3<Float>, Float>) -> (minIdx: Int, maxIdx: Int)? {
+            guard !pts.isEmpty else { return nil }
+            var minIdx = 0
+            var maxIdx = 0
+            for i in 1..<pts.count {
+                if pts[i][keyPath: axis] < pts[minIdx][keyPath: axis] { minIdx = i }
+                if pts[i][keyPath: axis] > pts[maxIdx][keyPath: axis] { maxIdx = i }
+            }
+            return (minIdx, maxIdx)
+        }
+
+        let zExt = minMaxIndex(animPosWorld, axis: \.z)
+        let yExt = minMaxIndex(animPosWorld, axis: \.y)
+        let paletteSource = (palette != nil) ? "explicit" : "restPose"
+
+        tools.appendFbxImportLogLine(
+            "[FBXImportSkelDiag] tag=\(tag) res=\(entry.name) geoId=\(entry.geometryId) modelGlobal{\(fbxFmtMatBasisAndT(entry.modelGlobal))} scale=\(String(format: "%.3f", Double(fbxPreviewMeshScale))) palette=\(paletteSource)"
+        )
+
+        if let meshAabbWorld {
+            tools.appendFbxImportLogLine(
+                "[FBXImportSkelDiag] meshWorldAabb min=\(fbxFmtVec3(meshAabbWorld.mn)) max=\(fbxFmtVec3(meshAabbWorld.mx))"
+            )
+        }
+        if let bindAabbWorld {
+            tools.appendFbxImportLogLine(
+                "[FBXImportSkelDiag] bindWorldAabb min=\(fbxFmtVec3(bindAabbWorld.mn)) max=\(fbxFmtVec3(bindAabbWorld.mx)) joints=\(bindPosWorld.count)"
+            )
+        }
+        if let animAabbWorld {
+            tools.appendFbxImportLogLine(
+                "[FBXImportSkelDiag] animWorldAabb min=\(fbxFmtVec3(animAabbWorld.mn)) max=\(fbxFmtVec3(animAabbWorld.mx)) joints=\(animPosWorld.count)"
+            )
+        }
+        if let zExt {
+            tools.appendFbxImportLogLine(
+                "[FBXImportSkelDiag] worldZ minJoint=\(zExt.minIdx) pos=\(fbxFmtVec3(animPosWorld[zExt.minIdx])) maxJoint=\(zExt.maxIdx) pos=\(fbxFmtVec3(animPosWorld[zExt.maxIdx]))"
+            )
+        }
+        if let yExt {
+            tools.appendFbxImportLogLine(
+                "[FBXImportSkelDiag] worldY minJoint=\(yExt.minIdx) pos=\(fbxFmtVec3(animPosWorld[yExt.minIdx])) maxJoint=\(yExt.maxIdx) pos=\(fbxFmtVec3(animPosWorld[yExt.maxIdx]))"
+            )
+        }
+        if bindPosLocal.indices.contains(0) {
+            tools.appendFbxImportLogLine(
+                "[FBXImportSkelDiag] joint0 bindLocal=\(fbxFmtVec3(bindPosLocal[0])) bindWorld=\(fbxFmtVec3(bindPosWorld[0])) animLocal=\(fbxFmtVec3(animPosLocal[0])) animWorld=\(fbxFmtVec3(animPosWorld[0]))"
+            )
+        }
+    }
+
+    private func fbxLogPhase2VsPhase3BindDiag(
+        tools: MotionEditorToolState,
+        entry: FbxPreviewMeshEntry,
+        skin: FBXSkinningExtractor.SkinningData,
+        tag: String
+    ) {
+        guard !fbxGlobalSkeletonRestGlobalsModel.isEmpty,
+              fbxGlobalSkeletonRestGlobalsModel.count == skin.jointParents.count,
+              skin.jointBindGlobalsModel.count == skin.jointParents.count
+        else {
+            tools.appendFbxImportLogLine("[FBXBindCompare] tag=\(tag) res=\(entry.name) skipped reason=missingGlobalRestOrCountMismatch")
+            return
+        }
+
+        let projectedPhase2Local: [SIMD3<Float>] = fbxGlobalSkeletonRestGlobalsModel.map { g in
+            let m = skin.meshInvBindGlobal * g
+            return SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        }
+        let phase3BindLocal: [SIMD3<Float>] = skin.jointBindGlobalsModel.map { m in
+            SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        }
+
+        let deltaLocal: [SIMD3<Float>] = zip(projectedPhase2Local, phase3BindLocal).map { a, b in
+            b - a
+        }
+        let deltaAabb = fbxAabbOfPoints(deltaLocal)
+
+        var maxDeltaIdx = 0
+        var maxDeltaLen2: Float = -1
+        for i in 0..<deltaLocal.count {
+            let d2 = simd_length_squared(deltaLocal[i])
+            if d2 > maxDeltaLen2 {
+                maxDeltaLen2 = d2
+                maxDeltaIdx = i
+            }
+        }
+        let rootIdx = skin.jointParents.firstIndex(where: { $0 < 0 }) ?? 0
+        let j1 = min(1, max(0, skin.jointParents.count - 1))
+
+        let avgDelta: SIMD3<Float> = {
+            guard !deltaLocal.isEmpty else { return .zero }
+            let sum = deltaLocal.reduce(SIMD3<Float>(repeating: 0), +)
+            return sum / Float(deltaLocal.count)
+        }()
+
+        tools.appendFbxImportLogLine(
+            "[FBXBindCompare] tag=\(tag) res=\(entry.name) meshInvBindGlobal{\(fbxFmtMatBasisAndT(skin.meshInvBindGlobal))}"
+        )
+        if let deltaAabb {
+            tools.appendFbxImportLogLine(
+                "[FBXBindCompare] deltaLocalAabb min=\(fbxFmtVec3(deltaAabb.mn)) max=\(fbxFmtVec3(deltaAabb.mx)) avg=\(fbxFmtVec3(avgDelta))"
+            )
+        }
+        if projectedPhase2Local.indices.contains(rootIdx), phase3BindLocal.indices.contains(rootIdx) {
+            tools.appendFbxImportLogLine(
+                "[FBXBindCompare] root j=\(rootIdx) phase2ProjectedLocal=\(fbxFmtVec3(projectedPhase2Local[rootIdx])) phase3BindLocal=\(fbxFmtVec3(phase3BindLocal[rootIdx])) delta=\(fbxFmtVec3(deltaLocal[rootIdx]))"
+            )
+        }
+        if projectedPhase2Local.indices.contains(j1), phase3BindLocal.indices.contains(j1) {
+            tools.appendFbxImportLogLine(
+                "[FBXBindCompare] j1 phase2ProjectedLocal=\(fbxFmtVec3(projectedPhase2Local[j1])) phase3BindLocal=\(fbxFmtVec3(phase3BindLocal[j1])) delta=\(fbxFmtVec3(deltaLocal[j1]))"
+            )
+        }
+        if projectedPhase2Local.indices.contains(maxDeltaIdx), phase3BindLocal.indices.contains(maxDeltaIdx) {
+            tools.appendFbxImportLogLine(
+                "[FBXBindCompare] maxDeltaJoint=\(maxDeltaIdx) phase2ProjectedLocal=\(fbxFmtVec3(projectedPhase2Local[maxDeltaIdx])) phase3BindLocal=\(fbxFmtVec3(phase3BindLocal[maxDeltaIdx])) delta=\(fbxFmtVec3(deltaLocal[maxDeltaIdx])) len=\(String(format: "%.3f", Double(sqrt(max(0, maxDeltaLen2)))))"
+            )
+        }
+    }
+
+    private func fbxLogCachedSkinSourceDiag(
+        tools: MotionEditorToolState,
+        entry: FbxPreviewMeshEntry,
+        tag: String
+    ) {
+        guard let lines = fbxPreviewSkinSourceDiagByTempName[entry.name], !lines.isEmpty else {
+            tools.appendFbxImportLogLine("[FBXSkinSource] tag=\(tag) res=\(entry.name) geoId=\(entry.geometryId) diag=none")
+            return
+        }
+        tools.appendFbxImportLogLine("[FBXSkinSource] tag=\(tag) res=\(entry.name) geoId=\(entry.geometryId) lines=\(lines.count)")
+        for line in lines {
+            tools.appendFbxImportLogLine("[FBXSkinSource] tag=\(tag) res=\(entry.name) \(line)")
+        }
     }
 
     private func currentSelectedFbxPreviewContext() -> (index: Int, entry: FbxPreviewMeshEntry, resource: RenderMeshResource, modelMatrix: simd_float4x4)? {
@@ -575,6 +855,30 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         let p1W = fbxMulPoint(e.modelGlobal, p1)
                         ctx.tools.appendFbxImportLogLine("[FBXSkinDbg] res=\(e.name) geoId=\(e.geometryId) bindPosModel[j0]=\(fbxFmtVec3(p0)) bindPosWorld(j0)=\(fbxFmtVec3(p0W)) bindPosModel[j1]=\(fbxFmtVec3(p1)) bindPosWorld(j1)=\(fbxFmtVec3(p1W))")
                         ctx.tools.appendFbxImportLogLine("[FBXSkinDbg] res=\(e.name) geoId=\(e.geometryId) zeroW=\(skin.verticesZeroWeight) maxInf=\(skin.maxInfluencesBeforeClamp) dropW=\(String(format: "%.3f", Double(skin.droppedWeightSum))) missingBind=\(skin.jointsMissingClusterBind)")
+                        fbxLogImportedPreviewAlignmentDiag(
+                            tools: ctx.tools,
+                            entry: e,
+                            skin: skin,
+                            palette: nil,
+                            tag: "selectMesh"
+                        )
+                        fbxLogCachedSkinSourceDiag(
+                            tools: ctx.tools,
+                            entry: e,
+                            tag: "selectMesh"
+                        )
+                        fbxLogMeshSpaceDiag(
+                            tools: ctx.tools,
+                            entry: e,
+                            skin: skin,
+                            tag: "selectMesh"
+                        )
+                        fbxLogPhase2VsPhase3BindDiag(
+                            tools: ctx.tools,
+                            entry: e,
+                            skin: skin,
+                            tag: "selectMesh"
+                        )
                     } else {
                         ctx.tools.appendFbxImportLogLine("[FBXSkinDbg] res=\(e.name) geoId=\(e.geometryId) skin=none")
                     }
@@ -1430,6 +1734,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             fbxImportedAssetHandle = nil
         }
         fbxPreviewSkinByTempName.removeAll(keepingCapacity: true)
+        fbxPreviewSkinSourceDiagByTempName.removeAll(keepingCapacity: true)
         fbxPreviewSkeletonDebugByTempName.removeAll(keepingCapacity: true)
         fbxPreviewSkeletonLinesByTempName.removeAll(keepingCapacity: true)
         fbxRotationArmSamplesByTempName.removeAll(keepingCapacity: true)
@@ -1588,6 +1893,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                                     geometryId: sum.geometryId,
                                     skeleton: skel,
                                     rigidMesh: one.mesh
+                                )
+                                fbxPreviewSkinSourceDiagByTempName[tempName] = FBXSkinningExtractor.makeBindingDiagnostics(
+                                    doc: doc,
+                                    geometryId: sum.geometryId,
+                                    skeleton: skel
                                 )
                                 assets.setFbxTempSkinnedMesh(name: tempName, mesh: skinnedMesh)
                                 fbxPreviewSkinByTempName[tempName] = skin
@@ -1792,6 +2102,33 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 if let s = selected, s >= 0, s < fbxPreviewMeshes.count {
                     fbxPreviewMeshName = fbxPreviewMeshes[s].name
                     tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(s) resource=.fbxTemp(name: \"\(fbxPreviewMeshes[s].name)\")")
+                    let selectedEntry = fbxPreviewMeshes[s]
+                    if let selectedSkin = fbxPreviewSkinByTempName[selectedEntry.name] {
+                        fbxLogImportedPreviewAlignmentDiag(
+                            tools: tools,
+                            entry: selectedEntry,
+                            skin: selectedSkin,
+                            palette: nil,
+                            tag: "importAutoSelect"
+                        )
+                        fbxLogCachedSkinSourceDiag(
+                            tools: tools,
+                            entry: selectedEntry,
+                            tag: "importAutoSelect"
+                        )
+                        fbxLogMeshSpaceDiag(
+                            tools: tools,
+                            entry: selectedEntry,
+                            skin: selectedSkin,
+                            tag: "importAutoSelect"
+                        )
+                        fbxLogPhase2VsPhase3BindDiag(
+                            tools: tools,
+                            entry: selectedEntry,
+                            skin: selectedSkin,
+                            tag: "importAutoSelect"
+                        )
+                    }
                 } else {
                     fbxPreviewMeshName = nil
                     tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=none (no visible meshes)")
