@@ -58,6 +58,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewSkeletonDebugByTempName: [String: GltfSkeletonDebugLoader.SkeletonDebugData] = [:]
     private var fbxPreviewSkeletonLinesByTempName: [String: GltfSkeletonLoader.SkeletonLines] = [:]
     private var fbxActiveGizmoTempName: String? = nil
+    private var fbxImportedAssetHandle: ImportedSkeletonAssetHandle? = nil
     // Phase 3 debug: dynamic rotation-arm endpoint sampling (per temp mesh).
     // We sample a small set of vertices and skin them on CPU using the same palette used by GPU,
     // to produce a stable "animated center" for the rotation arm.
@@ -1362,6 +1363,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         tools.setFbxPreviewMeshList([])
         tools.setFbxPreviewSelectedMeshIndex(nil)
         fbxPreviewSelectedMeshIndex = nil
+        if let handle = fbxImportedAssetHandle {
+            assets.removeImportedSkeletonAsset(handle: handle)
+            fbxImportedAssetHandle = nil
+        }
         fbxPreviewSkinByTempName.removeAll(keepingCapacity: true)
         fbxPreviewSkeletonDebugByTempName.removeAll(keepingCapacity: true)
         fbxPreviewSkeletonLinesByTempName.removeAll(keepingCapacity: true)
@@ -1668,6 +1673,48 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                             }
                         }
                     }
+                }
+
+                // Phase 1:
+                // Register a minimal imported skeletal asset so MotionEditor no longer relies
+                // solely on runtime-private `ByTempName` caches as the source of truth.
+                if let skeletonDebug = fbxGlobalSkeletonDebugData, !fbxPreviewMeshes.isEmpty {
+                    let handle = ImportedSkeletonAssetHandle(rawValue: "fbxImport:\(debugName)")
+                    let meshEntries: [ImportedSkeletonAssetMeshEntry] = fbxPreviewMeshes.map { e in
+                        ImportedSkeletonAssetMeshEntry(
+                            meshName: e.name,
+                            meshResource: .fbxTemp(name: e.name),
+                            geometryId: e.geometryId,
+                            modelId: e.modelId,
+                            modelName: e.modelName,
+                            modelGlobal: e.modelGlobal
+                        )
+                    }
+                    var skinningByMeshResource: [RenderMeshResource: ImportedMeshSkinningFacts] = [:]
+                    skinningByMeshResource.reserveCapacity(fbxPreviewSkinByTempName.count)
+                    for e in fbxPreviewMeshes {
+                        let resource: RenderMeshResource = .fbxTemp(name: e.name)
+                        guard let skin = fbxPreviewSkinByTempName[e.name] else { continue }
+                        skinningByMeshResource[resource] = ImportedMeshSkinningFacts(
+                            meshResource: resource,
+                            geometryId: e.geometryId,
+                            skinning: skin
+                        )
+                    }
+                    assets.setImportedSkeletonAsset(
+                        ImportedSkeletonAssetFacts(
+                            handle: handle,
+                            skeletonDebug: skeletonDebug,
+                            meshEntries: meshEntries,
+                            skinningByMeshResource: skinningByMeshResource
+                        )
+                    )
+                    fbxImportedAssetHandle = handle
+                    tools.appendFbxImportLogLine(
+                        "[FBXAsset] registered handle=\(handle.rawValue) meshes=\(meshEntries.count) skinnedMeshes=\(skinningByMeshResource.count)"
+                    )
+                } else {
+                    tools.appendFbxImportLogLine("[FBXAsset] registerSkipped reason=missingSkeletonOrMeshes")
                 }
 
                 // Select mesh: keep prior selection if valid, else pick the largest visible mesh.

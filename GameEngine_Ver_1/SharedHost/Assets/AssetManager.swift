@@ -37,6 +37,11 @@ final class AssetManager {
     private var fbxTempMeshes: [String: FBXMeshExtractor.MeshData] = [:]
     // In-memory skinned meshes for import previews (FBX Phase 3).
     private var fbxTempSkinnedMeshes: [String: FBXSkinningExtractor.SkinnedMeshData] = [:]
+    // Phase 1 (imported skeletal assets):
+    // - Stores the minimal imported mesh+skeleton+skinning facts for MotionEditor.
+    // - Phase 1 keeps GPU mesh identity unchanged (`.fbxTemp(name:)`) and only centralizes facts lookup.
+    private var importedSkeletonAssets: [ImportedSkeletonAssetHandle: ImportedSkeletonAssetFacts] = [:]
+    private var importedSkeletonAssetHandleByMeshResource: [RenderMeshResource: ImportedSkeletonAssetHandle] = [:]
 
     // GLB blob + chunk caches (Scheme C Phase B).
     private var blobCache: [AssetBlobKey: Data] = [:]
@@ -139,6 +144,81 @@ final class AssetManager {
         let key = MeshGPUKey(resource: .fbxTemp(name: name), variant: .skinned)
         meshGpuCache[key] = nil
         meshGpuFailed.remove(key)
+    }
+
+    /// Register (or replace) a minimal imported skeletal asset.
+    ///
+    /// Phase 1 scope:
+    /// - centralize imported skeleton + per-mesh skinning facts for MotionEditor
+    /// - keep existing `.fbxTemp(name:)` GPU mesh identity unchanged
+    func setImportedSkeletonAsset(_ asset: ImportedSkeletonAssetFacts) {
+        if let previous = importedSkeletonAssets[asset.handle] {
+            for entry in previous.meshEntries {
+                if importedSkeletonAssetHandleByMeshResource[entry.meshResource] == asset.handle {
+                    importedSkeletonAssetHandleByMeshResource.removeValue(forKey: entry.meshResource)
+                }
+            }
+            for resource in previous.skinningByMeshResource.keys {
+                if importedSkeletonAssetHandleByMeshResource[resource] == asset.handle {
+                    importedSkeletonAssetHandleByMeshResource.removeValue(forKey: resource)
+                }
+            }
+        }
+
+        importedSkeletonAssets[asset.handle] = asset
+        for entry in asset.meshEntries {
+            importedSkeletonAssetHandleByMeshResource[entry.meshResource] = asset.handle
+        }
+        for resource in asset.skinningByMeshResource.keys {
+            importedSkeletonAssetHandleByMeshResource[resource] = asset.handle
+        }
+    }
+
+    func removeImportedSkeletonAsset(handle: ImportedSkeletonAssetHandle) {
+        guard let previous = importedSkeletonAssets.removeValue(forKey: handle) else { return }
+        for entry in previous.meshEntries {
+            if importedSkeletonAssetHandleByMeshResource[entry.meshResource] == handle {
+                importedSkeletonAssetHandleByMeshResource.removeValue(forKey: entry.meshResource)
+            }
+        }
+        for resource in previous.skinningByMeshResource.keys {
+            if importedSkeletonAssetHandleByMeshResource[resource] == handle {
+                importedSkeletonAssetHandleByMeshResource.removeValue(forKey: resource)
+            }
+        }
+    }
+
+    func getImportedSkeletonAsset(handle: ImportedSkeletonAssetHandle) -> ImportedSkeletonAssetFacts? {
+        importedSkeletonAssets[handle]
+    }
+
+    func getImportedSkeletonAssetHandle(for meshResource: RenderMeshResource) -> ImportedSkeletonAssetHandle? {
+        importedSkeletonAssetHandleByMeshResource[meshResource]
+    }
+
+    func getImportedSkeletonDebugFacts(handle: ImportedSkeletonAssetHandle) -> ImportedSkeletonDebugFacts? {
+        importedSkeletonAssets[handle]?.skeletonDebug
+    }
+
+    func getImportedSkeletonDebugFacts(for meshResource: RenderMeshResource) -> ImportedSkeletonDebugFacts? {
+        guard let handle = importedSkeletonAssetHandleByMeshResource[meshResource] else { return nil }
+        return importedSkeletonAssets[handle]?.skeletonDebug
+    }
+
+    func getImportedMeshEntries(handle: ImportedSkeletonAssetHandle) -> [ImportedSkeletonAssetMeshEntry] {
+        importedSkeletonAssets[handle]?.meshEntries ?? []
+    }
+
+    func getImportedMeshSkinningFacts(
+        handle: ImportedSkeletonAssetHandle,
+        meshResource: RenderMeshResource
+    ) -> ImportedMeshSkinningFacts? {
+        importedSkeletonAssets[handle]?.skinningFacts(for: meshResource)
+    }
+
+    func getImportedMeshSkinningFacts(for meshResource: RenderMeshResource) -> ImportedMeshSkinningFacts? {
+        guard let handle = importedSkeletonAssetHandleByMeshResource[meshResource] else { return nil }
+        return importedSkeletonAssets[handle]?.skinningFacts(for: meshResource)
     }
 
     /// Load a raw asset blob (Data) via locator + IO and cache it.
@@ -302,6 +382,8 @@ final class AssetManager {
     func resetAllCaches() {
         meshGpuCache.removeAll(keepingCapacity: true)
         meshGpuFailed.removeAll(keepingCapacity: true)
+        importedSkeletonAssets.removeAll(keepingCapacity: true)
+        importedSkeletonAssetHandleByMeshResource.removeAll(keepingCapacity: true)
 
         blobCache.removeAll(keepingCapacity: true)
         blobFailed.removeAll(keepingCapacity: true)
