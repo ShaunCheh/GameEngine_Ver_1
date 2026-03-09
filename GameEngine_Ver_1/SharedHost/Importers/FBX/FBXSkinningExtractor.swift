@@ -26,6 +26,19 @@ enum FBXSkinningExtractor {
         case columnMajor
     }
 
+    private struct DeformerNode {
+        var id: Int64
+        var name: String
+        var type: String // "Skin" / "Cluster" / etc
+        var node: FBXNode
+    }
+
+    private struct GeometryBindResolution {
+        var geometryModelId: Int64?
+        var geometryBindGlobal: simd_float4x4
+        var source: String
+    }
+
     struct SkinnedMeshData: Equatable {
         var positions: [SIMD3<Float>]
         var normals: [SIMD3<Float>]
@@ -39,8 +52,9 @@ enum FBXSkinningExtractor {
         var jointParents: [Int]
         /// Inverse of mesh bind global (FBX global -> mesh MODEL space).
         ///
-        /// Derived from the first Cluster `Transform` we observe for this Geometry:
-        /// `meshInvBindGlobal = inverse(Cluster.Transform)`.
+        /// Preferred source is the Geometry's bound `Model` pose/global matrix.
+        /// Legacy fallback uses the first Cluster `Transform` only when no better
+        /// geometry bind/global can be resolved from the FBX.
         ///
         /// Rationale:
         /// - GPU skinning operates in mesh MODEL space.
@@ -115,13 +129,6 @@ enum FBXSkinningExtractor {
         let deformers = objects.children(named: "Deformer")
         guard !deformers.isEmpty else { throw ExtractError.noDeformers }
 
-        struct DeformerNode {
-            var id: Int64
-            var name: String
-            var type: String // "Skin" / "Cluster" / etc
-            var node: FBXNode
-        }
-
         var deformerById: [Int64: DeformerNode] = [:]
         deformerById.reserveCapacity(deformers.count)
         for d in deformers {
@@ -181,8 +188,6 @@ enum FBXSkinningExtractor {
         var jointsFilledFromSkeletonRest = 0
 
         var layout: MatrixLayout? = nil
-        var meshBindBase: simd_float4x4? = nil
-        var meshInvBase: simd_float4x4? = nil
 
         @inline(__always)
         func linkBindError(_ m: simd_float4x4, _ ref: simd_float4x4) -> Double {
@@ -202,6 +207,33 @@ enum FBXSkinningExtractor {
                                    Double(m.columns.2.z - ref.columns.2.z))
             return Double(eT + simd_length_squared(a0) + simd_length_squared(a1) + simd_length_squared(a2))
         }
+
+        for cid in clusterIds {
+            guard let dn = deformerById[cid] else { continue }
+            let linked: [Int64] = ((toListByFrom[cid] ?? []) + (fromListByTo[cid] ?? []))
+            guard let linkModelId = linked.first(where: { jointIndexByModelId[$0] != nil }),
+                  let jointIndex = jointIndexByModelId[linkModelId],
+                  let linkBindArr = dn.node.firstChild(named: "TransformLink").flatMap(firstArrayDoubleOrFloat),
+                  linkBindArr.count >= 16 else { continue }
+            let ref = skeleton.jointGlobalRest[jointIndex]
+            let linkRow = mat4FromRowMajor16(linkBindArr)
+            let linkCol = mat4FromColumnMajor16(linkBindArr)
+            let errRow = linkBindError(linkRow, ref)
+            let errCol = linkBindError(linkCol, ref)
+            layout = (errCol < errRow) ? .columnMajor : .rowMajor
+            break
+        }
+        let resolvedLayout = layout ?? .rowMajor
+        let geometryBind = try resolveGeometryBindGlobal(
+            doc: doc,
+            geometryId: geometryId,
+            layout: resolvedLayout,
+            clusterIds: clusterIds,
+            deformerById: deformerById,
+            toListByFrom: toListByFrom,
+            fromListByTo: fromListByTo
+        )
+        let meshInvBindGlobal = simd_inverse(geometryBind.geometryBindGlobal)
 
         // 3) For each Cluster, read payload and collect influences.
         for cid in clusterIds {
@@ -231,47 +263,18 @@ enum FBXSkinningExtractor {
                 throw ExtractError.malformedCluster(clusterId: cid, reason: "Indexes/Weights count mismatch (\(indexes.count) vs \(weightsRaw.count))")
             }
 
-            // Bind transforms.
-            guard let meshBindArr = node.firstChild(named: "Transform").flatMap(firstArrayDoubleOrFloat), meshBindArr.count >= 16 else {
-                throw ExtractError.malformedCluster(clusterId: cid, reason: "missing Transform (mesh bind)")
-            }
             guard let linkBindArr = node.firstChild(named: "TransformLink").flatMap(firstArrayDoubleOrFloat), linkBindArr.count >= 16 else {
                 throw ExtractError.malformedCluster(clusterId: cid, reason: "missing TransformLink (joint bind)")
             }
-
-            // Matrix layout detection:
-            // FBX exporters are inconsistent about whether these 16 scalars are stored row-major or column-major.
-            // We disambiguate using Phase-2 skeleton rest globals as reference (transpose errors are huge).
-            if layout == nil {
-                let ref = skeleton.jointGlobalRest[jointIndex]
-                let linkRow = mat4FromRowMajor16(linkBindArr)
-                let linkCol = mat4FromColumnMajor16(linkBindArr)
-                let errRow = linkBindError(linkRow, ref)
-                let errCol = linkBindError(linkCol, ref)
-                layout = (errCol < errRow) ? .columnMajor : .rowMajor
-            }
-
-            let meshBind: simd_float4x4 = {
-                switch layout ?? .rowMajor {
-                case .rowMajor: return mat4FromRowMajor16(meshBindArr)
-                case .columnMajor: return mat4FromColumnMajor16(meshBindArr)
-                }
-            }()
             let linkBind: simd_float4x4 = {
-                switch layout ?? .rowMajor {
+                switch resolvedLayout {
                 case .rowMajor: return mat4FromRowMajor16(linkBindArr)
                 case .columnMajor: return mat4FromColumnMajor16(linkBindArr)
                 }
             }()
 
-            if meshInvBase == nil {
-                meshBindBase = meshBind
-                meshInvBase = simd_inverse(meshBind)
-            }
-
-            // Convert joint bind to mesh MODEL space.
-            let meshInv = meshInvBase ?? simd_inverse(meshBind)
-            let jointBindModel = meshInv * linkBind
+            // Convert joint bind to mesh MODEL space using the resolved geometry-wide bind basis.
+            let jointBindModel = meshInvBindGlobal * linkBind
             let invBindModel = simd_inverse(jointBindModel)
 
             bindGlobals[jointIndex] = jointBindModel
@@ -297,12 +300,11 @@ enum FBXSkinningExtractor {
         //
         // How:
         // - `linkBind` and `skeleton.jointGlobalRest` are in the same FBX global space.
-        // - We convert to mesh MODEL space using `meshInvBase` (inverse of the first Cluster.Transform we saw).
+        // - We convert to mesh MODEL space using the resolved geometry-wide bind basis.
         // - This matches the space of Phase-1 vertex positions and the skinning palette.
-        let meshInvFallback = meshInvBase ?? matrix_identity_float4x4
         for j in 0..<jointCount where !didBind[j] {
             let restGlobal = skeleton.jointGlobalRest[j]
-            let jointBindModel = meshInvFallback * restGlobal
+            let jointBindModel = meshInvBindGlobal * restGlobal
             bindGlobals[j] = jointBindModel
             invBind[j] = simd_inverse(jointBindModel)
             didBind[j] = true
@@ -392,7 +394,7 @@ enum FBXSkinningExtractor {
 
         let skin = SkinningData(
             jointParents: skeleton.jointParents,
-            meshInvBindGlobal: meshInvBase ?? matrix_identity_float4x4,
+            meshInvBindGlobal: meshInvBindGlobal,
             jointBindGlobalsModel: bindGlobals,
             inverseBindMatrices: invBind,
             jointMatricesRestPose: restPalette,
@@ -420,15 +422,6 @@ enum FBXSkinningExtractor {
 
         let models = objects.children(named: "Model")
         let deformers = objects.children(named: "Deformer")
-        let poses = objects.children(named: "Pose")
-
-        struct DeformerNode {
-            var id: Int64
-            var name: String
-            var type: String
-            var node: FBXNode
-        }
-
         var modelNameById: [Int64: String] = [:]
         modelNameById.reserveCapacity(models.count)
         for m in models {
@@ -504,22 +497,22 @@ enum FBXSkinningExtractor {
             break
         }
 
-        var poseMatrixByNodeId: [Int64: simd_float4x4] = [:]
-        poseMatrixByNodeId.reserveCapacity(256)
-        for pose in poses {
-            for poseNode in pose.children where poseNode.name == "PoseNode" {
-                guard let nodeId = poseNode.firstChild(named: "Node").flatMap(firstInt64),
-                      let matrixArr = poseNode.firstChild(named: "Matrix").flatMap(firstArrayDoubleOrFloat),
-                      matrixArr.count >= 16 else { continue }
-                poseMatrixByNodeId[nodeId] = decodeMatrix(matrixArr, layout: layout)
-            }
-        }
+        let poseMatrixByNodeId = loadPoseMatrices(doc: doc, layout: layout)
+        let geometryBind = try? resolveGeometryBindGlobal(
+            doc: doc,
+            geometryId: geometryId,
+            layout: layout,
+            clusterIds: clusterIds,
+            deformerById: deformerById,
+            toListByFrom: toListByFrom,
+            fromListByTo: fromListByTo
+        )
 
         var lines: [String] = []
         lines.reserveCapacity(16)
         let geometryModelName = geometryModelId.flatMap { modelNameById[$0] } ?? "nil"
         lines.append(
-            "summary geoId=\(geometryId) geometryModelId=\(geometryModelId.map(String.init) ?? "nil") geometryModel=\(geometryModelName) skinId=\(skinId) clusterCount=\(clusterIds.count) poseNodeCount=\(poseMatrixByNodeId.count) layout=\(layout == .rowMajor ? "rowMajor" : "columnMajor") layoutSourceClusterId=\(layoutSourceClusterId.map(String.init) ?? "nil") errRow=\(fmtDouble(layoutErrRow)) errCol=\(fmtDouble(layoutErrCol))"
+            "summary geoId=\(geometryId) geometryModelId=\(geometryModelId.map(String.init) ?? "nil") geometryModel=\(geometryModelName) skinId=\(skinId) clusterCount=\(clusterIds.count) poseNodeCount=\(poseMatrixByNodeId.count) layout=\(layout == .rowMajor ? "rowMajor" : "columnMajor") layoutSourceClusterId=\(layoutSourceClusterId.map(String.init) ?? "nil") geometryBindSource=\(geometryBind?.source ?? "unresolved") errRow=\(fmtDouble(layoutErrRow)) errCol=\(fmtDouble(layoutErrCol))"
         )
 
         if let geometryModelId, let pose = poseMatrixByNodeId[geometryModelId] {
@@ -528,6 +521,9 @@ enum FBXSkinningExtractor {
             )
         } else if let geometryModelId {
             lines.append("pose geometryModelId=\(geometryModelId) matrix=nil")
+        }
+        if let geometryBind {
+            lines.append("geometryBind selected{\(fmtMatBasisAndT(geometryBind.geometryBindGlobal))}")
         }
 
         var interestingClusterIds: [Int64] = Array(clusterIds.prefix(max(1, maxClusters)))
@@ -551,9 +547,9 @@ enum FBXSkinningExtractor {
         }
         if let firstMeshBind {
             lines.append("clusterMeshBind first{\(fmtMatBasisAndT(firstMeshBind))}")
-            if let geometryModelId, let pose = poseMatrixByNodeId[geometryModelId] {
+            if let geometryBind {
                 lines.append(
-                    "clusterMeshBindVsGeometryPose delta{\(fmtMatDelta(firstMeshBind, pose))}"
+                    "clusterMeshBindVsGeometryBind delta{\(fmtMatDelta(firstMeshBind, geometryBind.geometryBindGlobal))}"
                 )
             }
         }
@@ -701,6 +697,84 @@ enum FBXSkinningExtractor {
             }
         }
         return nil
+    }
+
+    private static func loadPoseMatrices(
+        doc: FBXDocument,
+        layout: MatrixLayout
+    ) -> [Int64: simd_float4x4] {
+        guard let objects = doc.findFirst(path: ["Objects"]) else { return [:] }
+        let poses = objects.children(named: "Pose")
+        var poseMatrixByNodeId: [Int64: simd_float4x4] = [:]
+        poseMatrixByNodeId.reserveCapacity(256)
+        for pose in poses {
+            for poseNode in pose.children where poseNode.name == "PoseNode" {
+                guard let nodeId = poseNode.firstChild(named: "Node").flatMap(firstInt64),
+                      let matrixArr = poseNode.firstChild(named: "Matrix").flatMap(firstArrayDoubleOrFloat),
+                      matrixArr.count >= 16 else { continue }
+                poseMatrixByNodeId[nodeId] = decodeMatrix(matrixArr, layout: layout)
+            }
+        }
+        return poseMatrixByNodeId
+    }
+
+    private static func resolveGeometryModelId(
+        doc: FBXDocument,
+        geometryId: Int64,
+        toListByFrom: [Int64: [Int64]],
+        fromListByTo: [Int64: [Int64]]
+    ) -> Int64? {
+        if let placement = try? FBXModelPlacementExtractor.extractPlacement(doc: doc),
+           let modelId = placement.modelIdByGeometryId[geometryId] {
+            return modelId
+        }
+        guard let objects = doc.findFirst(path: ["Objects"]) else { return nil }
+        let modelIds = Set(objects.children(named: "Model").compactMap { firstInt64($0.properties) })
+        return ((toListByFrom[geometryId] ?? []) + (fromListByTo[geometryId] ?? [])).first { modelIds.contains($0) }
+    }
+
+    private static func resolveGeometryBindGlobal(
+        doc: FBXDocument,
+        geometryId: Int64,
+        layout: MatrixLayout,
+        clusterIds: [Int64],
+        deformerById: [Int64: DeformerNode],
+        toListByFrom: [Int64: [Int64]],
+        fromListByTo: [Int64: [Int64]]
+    ) throws -> GeometryBindResolution {
+        let geometryModelId = resolveGeometryModelId(
+            doc: doc,
+            geometryId: geometryId,
+            toListByFrom: toListByFrom,
+            fromListByTo: fromListByTo
+        )
+        let poseMatrixByNodeId = loadPoseMatrices(doc: doc, layout: layout)
+        if let geometryModelId, let pose = poseMatrixByNodeId[geometryModelId] {
+            return GeometryBindResolution(
+                geometryModelId: geometryModelId,
+                geometryBindGlobal: pose,
+                source: "poseGeometryModel"
+            )
+        }
+        if let geometryModelId,
+           let placement = try? FBXModelPlacementExtractor.extractPlacement(doc: doc),
+           let modelGlobal = placement.modelGlobalById[geometryModelId] {
+            return GeometryBindResolution(
+                geometryModelId: geometryModelId,
+                geometryBindGlobal: modelGlobal,
+                source: "placementModelGlobalFallback"
+            )
+        }
+        for cid in clusterIds {
+            guard let meshBindArr = deformerById[cid]?.node.firstChild(named: "Transform").flatMap(firstArrayDoubleOrFloat),
+                  meshBindArr.count >= 16 else { continue }
+            return GeometryBindResolution(
+                geometryModelId: geometryModelId,
+                geometryBindGlobal: decodeMatrix(meshBindArr, layout: layout),
+                source: "legacyFirstClusterTransformFallback"
+            )
+        }
+        throw ExtractError.malformedCluster(clusterId: clusterIds.first ?? -1, reason: "unable to resolve geometry bind/global for Geometry(\(geometryId))")
     }
 
     private static func decodeMatrix(_ a: [Double], layout: MatrixLayout) -> simd_float4x4 {
