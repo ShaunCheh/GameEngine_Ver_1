@@ -96,80 +96,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return SIMD3<Float>(hp.x, hp.y, hp.z)
     }
 
-    private func fbxMulDirection(_ m: simd_float4x4, _ v: SIMD3<Float>) -> SIMD3<Float> {
-        let hv = simd_mul(m, SIMD4<Float>(v.x, v.y, v.z, 0))
-        return SIMD3<Float>(hv.x, hv.y, hv.z)
-    }
-
-    private struct FbxSelectedSkeletonContext {
-        var entry: FbxPreviewMeshEntry
-        var modelMatrix: simd_float4x4
-        var jointParents: [Int]
-        var globalsModel: [simd_float4x4]
-    }
-
-    private func fbxMakeSkeletonWorldLines(
-        jointParents: [Int],
-        jointPositionsModel: [SIMD3<Float>],
-        modelMatrix: simd_float4x4,
-        color: SIMD3<Float>
-    ) -> [RenderLineVertex] {
-        guard !jointParents.isEmpty, jointParents.count == jointPositionsModel.count else { return [] }
-        var vtx: [RenderLineVertex] = []
-        vtx.reserveCapacity(jointParents.count * 2)
-        for j in 0..<jointParents.count {
-            let p = jointParents[j]
-            if p < 0 || p >= jointPositionsModel.count { continue }
-            let wp = fbxMulPoint(modelMatrix, jointPositionsModel[p])
-            let wj = fbxMulPoint(modelMatrix, jointPositionsModel[j])
-            vtx.append(RenderLineVertex(positionWorld: wp, color: color))
-            vtx.append(RenderLineVertex(positionWorld: wj, color: color))
-        }
-        return vtx
-    }
-
-    private func fbxSelectedSkeletonContext() -> FbxSelectedSkeletonContext? {
-        guard let selectedIdx = fbxPreviewSelectedMeshIndex,
-              selectedIdx >= 0,
-              selectedIdx < fbxPreviewMeshes.count else { return nil }
-        let entry = fbxPreviewMeshes[selectedIdx]
-        let modelMatrix = entry.modelGlobal * simd_float4x4.scaleUniform(fbxPreviewMeshScale)
-
-        if fbxPreviewSkinnedEnabled,
-           fbxPreviewAutoTestPoseEnabled,
-           fbxSelectedTestPoseTempName == entry.name,
-           let skin = fbxPreviewSkinByTempName[entry.name],
-           let palette = fbxSelectedTestPosePaletteModel,
-           palette.count == skin.inverseBindMatrices.count,
-           palette.count == skin.jointParents.count,
-           !palette.isEmpty {
-            var globalsModel: [simd_float4x4] = []
-            globalsModel.reserveCapacity(palette.count)
-            for j in 0..<palette.count {
-                globalsModel.append(palette[j] * simd_inverse(skin.inverseBindMatrices[j]))
-            }
-            return FbxSelectedSkeletonContext(
-                entry: entry,
-                modelMatrix: modelMatrix,
-                jointParents: skin.jointParents,
-                globalsModel: globalsModel
-            )
-        }
-
-        if let dbg = fbxPreviewSkeletonDebugByTempName[entry.name],
-           !dbg.jointParents.isEmpty,
-           dbg.jointParents.count == dbg.jointBindGlobalsModel.count {
-            return FbxSelectedSkeletonContext(
-                entry: entry,
-                modelMatrix: modelMatrix,
-                jointParents: dbg.jointParents,
-                globalsModel: dbg.jointBindGlobalsModel
-            )
-        }
-
-        return nil
-    }
-
     private func fbxInverseBindForGlobals(_ globals: [simd_float4x4]) -> [simd_float4x4] {
         globals.map { simd_inverse($0) }
     }
@@ -1163,34 +1089,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return items
         }()
 
-        let fbxSelectedSkeletonLinesWorld: [RenderLineVertex] = {
-            let col = SIMD3<Float>(0.15, 0.95, 0.35)
-            if let ctx = fbxSelectedSkeletonContext() {
-                let posModel = ctx.globalsModel.map { m in
-                    SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
-                }
-                return fbxMakeSkeletonWorldLines(
-                    jointParents: ctx.jointParents,
-                    jointPositionsModel: posModel,
-                    modelMatrix: ctx.modelMatrix,
-                    color: col
-                )
-            }
-
-            guard let selectedIdx = fbxPreviewSelectedMeshIndex,
-                  selectedIdx >= 0,
-                  selectedIdx < fbxPreviewMeshes.count else { return [] }
-            let entry = fbxPreviewMeshes[selectedIdx]
-            guard let bindLines = fbxPreviewSkeletonLinesByTempName[entry.name] else { return [] }
-            let modelMatrix = entry.modelGlobal * simd_float4x4.scaleUniform(fbxPreviewMeshScale)
-            return fbxMakeSkeletonWorldLines(
-                jointParents: bindLines.jointParents,
-                jointPositionsModel: bindLines.jointPositionsModel,
-                modelMatrix: modelMatrix,
-                color: col
-            )
-        }()
-
         let fbxGlobalSkeletonLinesWorld: [RenderLineVertex] = {
             guard let skel = fbxGlobalSkeletonLinesModel else { return [] }
             guard !skel.jointParents.isEmpty, skel.jointParents.count == skel.jointPositionsModel.count else { return [] }
@@ -1215,82 +1113,43 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let fbxTestPoseAxisHighlightWorld: [RenderLineVertex] = {
             // Highlight the axis used by Test Pose rotation: local Y axis at joint #1.
             guard fbxPreviewSkinnedEnabled, fbxPreviewAutoTestPoseEnabled else { return [] }
+            guard let skel = fbxGlobalSkeletonLinesModel else { return [] }
             let j = 1
-            let axisData: (SIMD3<Float>, SIMD3<Float>, Float)? = {
-                if let ctx = fbxSelectedSkeletonContext(),
-                   j >= 0,
-                   j < ctx.jointParents.count,
-                   j < ctx.globalsModel.count {
-                    let origin = fbxMulPoint(
-                        ctx.modelMatrix,
-                        SIMD3<Float>(ctx.globalsModel[j].columns.3.x, ctx.globalsModel[j].columns.3.y, ctx.globalsModel[j].columns.3.z)
-                    )
-                    var axisWorld = fbxMulDirection(
-                        ctx.modelMatrix,
-                        SIMD3<Float>(ctx.globalsModel[j].columns.1.x, ctx.globalsModel[j].columns.1.y, ctx.globalsModel[j].columns.1.z)
-                    )
-                    let len2 = simd_length_squared(axisWorld)
-                    if len2 > 1e-12 { axisWorld /= sqrt(len2) } else { axisWorld = SIMD3<Float>(0, 1, 0) }
+            guard j >= 0,
+                  j < skel.jointParents.count,
+                  j < skel.jointPositionsModel.count,
+                  j < fbxGlobalSkeletonRestGlobalsModel.count else { return [] }
 
-                    let parent = ctx.jointParents[j]
-                    let baseLen: Float = {
-                        if parent >= 0, parent < ctx.globalsModel.count {
-                            let a = fbxMulPoint(
-                                ctx.modelMatrix,
-                                SIMD3<Float>(ctx.globalsModel[parent].columns.3.x, ctx.globalsModel[parent].columns.3.y, ctx.globalsModel[parent].columns.3.z)
-                            )
-                            let b = origin
-                            let boneLen = simd_length(b - a)
-                            let r = boneLen * 1.10
-                            if r.isFinite { return min(3.00, max(0.80, r)) }
-                        }
-                        return 1.20
-                    }()
-                    let end = origin + axisWorld * baseLen
-                    return (origin, end, baseLen)
+            let s = fbxPreviewMeshScale
+            let origin: SIMD3<Float> = {
+                if let g = fbxGlobalTestPoseGlobals, g.indices.contains(j) {
+                    let p = SIMD3<Float>(g[j].columns.3.x, g[j].columns.3.y, g[j].columns.3.z)
+                    return p * s
                 }
-
-                guard let skel = fbxGlobalSkeletonLinesModel,
-                      j >= 0,
-                      j < skel.jointParents.count,
-                      j < skel.jointPositionsModel.count,
-                      j < fbxGlobalSkeletonRestGlobalsModel.count else { return nil }
-
-                let s = fbxPreviewMeshScale
-                let origin: SIMD3<Float> = {
-                    if let g = fbxGlobalTestPoseGlobals, g.indices.contains(j) {
-                        let p = SIMD3<Float>(g[j].columns.3.x, g[j].columns.3.y, g[j].columns.3.z)
-                        return p * s
-                    }
-                    return skel.jointPositionsModel[j] * s
-                }()
-
-                let gm: simd_float4x4 = {
-                    if let g = fbxGlobalTestPoseGlobals, g.indices.contains(j) { return g[j] }
-                    return fbxGlobalSkeletonRestGlobalsModel[j]
-                }()
-                var axis = SIMD3<Float>(gm.columns.1.x, gm.columns.1.y, gm.columns.1.z)
-                let len2 = simd_length_squared(axis)
-                if len2 > 1e-12 { axis /= sqrt(len2) } else { axis = SIMD3<Float>(0, 1, 0) }
-
-                let parent = skel.jointParents[j]
-                let baseLen: Float = {
-                    if parent >= 0, parent < skel.jointPositionsModel.count {
-                        let a = skel.jointPositionsModel[parent]
-                        let b = skel.jointPositionsModel[j]
-                        let boneLen = simd_length(b - a)
-                        let r = boneLen * 1.10
-                        if r.isFinite { return min(3.00, max(0.80, r)) }
-                    }
-                    return 1.20
-                }()
-                let end = origin + axis * (baseLen * s)
-                return (origin, end, baseLen * s)
+                return skel.jointPositionsModel[j] * s
             }()
-            guard let axisData else { return [] }
-            let origin = axisData.0
-            let end = axisData.1
-            let baseLen = axisData.2
+
+            let gm: simd_float4x4 = {
+                if let g = fbxGlobalTestPoseGlobals, g.indices.contains(j) { return g[j] }
+                return fbxGlobalSkeletonRestGlobalsModel[j]
+            }()
+            var axis = SIMD3<Float>(gm.columns.1.x, gm.columns.1.y, gm.columns.1.z)
+            let len2 = simd_length_squared(axis)
+            if len2 > 1e-12 { axis /= sqrt(len2) } else { axis = SIMD3<Float>(0, 1, 0) }
+
+            let parent = skel.jointParents[j]
+            let baseLen: Float = {
+                if parent >= 0, parent < skel.jointPositionsModel.count {
+                    let a = skel.jointPositionsModel[parent]
+                    let b = skel.jointPositionsModel[j]
+                    let boneLen = simd_length(b - a)
+                    let r = boneLen * 1.10
+                    if r.isFinite { return min(3.00, max(0.80, r)) }
+                }
+                return 1.20
+            }()
+            let end = origin + axis * (baseLen * s)
+            let baseLenWorld = baseLen * s
 
             // Thicker blue axis marker + a small label next to it.
             //
@@ -1309,7 +1168,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             if u2 > 1e-12 { camU /= sqrt(u2) } else { camU = SIMD3<Float>(0, 1, 0) }
 
             // Simulate bold lines by drawing multiple parallels.
-            let eps = baseLen * 0.06
+            let eps = baseLenWorld * 0.06
             let offsets: [SIMD3<Float>] = [
                 .zero,
                 camR * eps, camR * -eps,
@@ -1352,7 +1211,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             // Label: "J1 Y" (meaning: joint #1 local Y axis)
             // Draw as line strokes in camera plane near the axis origin.
             let labelAnchor = origin + camR * (eps * 8.0) + camU * (eps * 6.0)
-            let size = baseLen * 0.42
+            let size = baseLenWorld * 0.42
             @inline(__always)
             func p(_ ux: Float, _ uy: Float) -> SIMD3<Float> {
                 labelAnchor + camR * (ux * size) + camU * (uy * size)
@@ -1389,12 +1248,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             let modelMatrix = e.modelGlobal * simd_float4x4.scaleUniform(s)
 
             let jointWorld: SIMD3<Float> = {
-                if let ctx = fbxSelectedSkeletonContext(),
-                   j >= 0,
-                   j < ctx.globalsModel.count {
-                    let p = SIMD3<Float>(ctx.globalsModel[j].columns.3.x, ctx.globalsModel[j].columns.3.y, ctx.globalsModel[j].columns.3.z)
-                    return fbxMulPoint(ctx.modelMatrix, p)
-                }
                 if let g = fbxGlobalTestPoseGlobals, g.indices.contains(j) {
                     let p = SIMD3<Float>(g[j].columns.3.x, g[j].columns.3.y, g[j].columns.3.z)
                     return p * s
@@ -1485,7 +1338,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return out
         }()
 
-            let skeletonPrimaryWorld = fbxSelectedSkeletonLinesWorld.isEmpty ? fbxGlobalSkeletonLinesWorld : fbxSelectedSkeletonLinesWorld
+        let skeletonPrimaryWorld = fbxGlobalSkeletonLinesWorld
         return RenderFrame(
             camera: cam,
             lighting: lighting,
