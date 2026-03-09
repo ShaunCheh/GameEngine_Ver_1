@@ -828,6 +828,17 @@ final class MotionEditorSkeletonGizmoController {
         let rd = d / sqrt(d2)
         let ro = n
 
+        @inline(__always)
+        func approxUniformScale(_ m: simd_float4x4) -> Float {
+            let x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+            let y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+            let z = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+            let sx = simd_length(x)
+            let sy = simd_length(y)
+            let sz = simd_length(z)
+            return max(1e-4, (sx + sy + sz) / 3)
+        }
+
         let baseRadius: Float = {
             switch skeletonStyle {
             case .lines:
@@ -836,6 +847,10 @@ final class MotionEditorSkeletonGizmoController {
                 return max(0, radiusModel)
             case .rods3DJointSpheres(let rodRadiusModel, _, _, _, _):
                 return max(0, rodRadiusModel)
+            case .rods3DJointSpheresFixedWorld(let rodRadiusWorld, _, _, _, _):
+                // Picking runs in MODEL space; convert fixed world-space radius back to
+                // an equivalent model-space thickness so hit testing matches renderer output.
+                return max(0, rodRadiusWorld / approxUniformScale(modelMatrix))
             case .octahedral3D(let radiusModel):
                 return max(0, radiusModel)
             }
@@ -969,10 +984,14 @@ final class MotionEditorSkeletonGizmoController {
             if radius <= 0 { continue }
 
             let sphereRadiusScale: Float? = {
-                if case .rods3DJointSpheres(_, _, let sphereRadiusScale, _, _) = skeletonStyle {
+                switch skeletonStyle {
+                case .rods3DJointSpheres(_, _, let sphereRadiusScale, _, _):
                     return sphereRadiusScale
+                case .rods3DJointSpheresFixedWorld(_, _, let sphereRadiusScale, _, _):
+                    return sphereRadiusScale
+                default:
+                    return nil
                 }
-                return nil
             }()
 
             let c = closestRaySegment(ro: ro, rd: rd, a: a, b: b)

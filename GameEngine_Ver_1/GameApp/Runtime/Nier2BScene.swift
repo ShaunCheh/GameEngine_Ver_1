@@ -1396,6 +1396,9 @@ final class Nier2BScene: GameScene {
                     case .rods3DJointSpheres:
                         // Game-side debug menu doesn't expose joint spheres yet; treat as Rods3D.
                         return "rods3d"
+                    case .rods3DJointSpheresFixedWorld:
+                        // Game-side debug menu doesn't expose fixed-world joint spheres yet; treat as Rods3D.
+                        return "rods3d"
                     case .octahedral3D:
                         return "octahedral"
                     }

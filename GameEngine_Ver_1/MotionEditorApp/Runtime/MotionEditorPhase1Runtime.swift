@@ -93,6 +93,16 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return "t=\(fbxFmtVec3(t)) x=\(fbxFmtVec3(x)) y=\(fbxFmtVec3(y)) z=\(fbxFmtVec3(z))"
     }
 
+    private func importedPreviewSkeletonStyle() -> RenderDebugSkeletonStyle {
+        .rods3DJointSpheresFixedWorld(
+            rodRadiusWorld: 0.012,
+            rodSides: 10,
+            sphereRadiusScale: 1.2,
+            sphereSlices: 10,
+            sphereStacks: 8
+        )
+    }
+
     private func fbxMulPoint(_ m: simd_float4x4, _ p: SIMD3<Float>) -> SIMD3<Float> {
         let hp = simd_mul(m, SIMD4<Float>(p.x, p.y, p.z, 1))
         return SIMD3<Float>(hp.x, hp.y, hp.z)
@@ -1302,12 +1312,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let lighting = fbxPreviewLightingRig()
 
         let selectedPreviewContext = currentSelectedFbxPreviewContext()
-        let importedPreviewRenderActive: Bool = {
-            guard fbxPreviewSkinnedEnabled,
-                  let selected = selectedPreviewContext,
+        let importedPreviewSkeletonRenderActive: Bool = {
+            guard let selected = selectedPreviewContext,
                   fbxPreviewSkinByTempName[selected.entry.name] != nil else { return false }
             return true
         }()
+        let importedPreviewRenderActive = importedPreviewSkeletonRenderActive
         let selectedChild = selectedChildJointIndex
         let hoveredChild = hoveredChildJointIndex
         let gizmoOwnerController = importedPreviewRenderActive ? fbxGizmoController : gizmoController
@@ -1353,6 +1363,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 )
             }
         }()
+        let importedPreviewBaseColor = SIMD3<Float>(0.95, 0.95, 0.95)
+        let importedPreviewHoverColor = SIMD3<Float>(0.10, 0.80, 1.0)
+        let importedPreviewSelectedColor = SIMD3<Float>(1.0, 0.92, 0.10)
 
         let item = RenderItem(
             mesh: .glb(name: "fbx-nier"),
@@ -1393,6 +1406,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 // Keep the UI scale slider as an additional uniform scale (default 1.0).
                 let s = simd_float4x4.scaleUniform(fbxPreviewMeshScale)
                 let m = e.modelGlobal * s
+                let importedPreviewSkelStyle = importedPreviewSkeletonStyle()
                 if let sel = fbxPreviewSelectedMeshIndex, sel == i {
                     outline = RenderOutlineRequest(
                         mesh: .fbxTemp(name: e.name),
@@ -1433,22 +1447,22 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         skinningMode: (fbxPreviewSkinnedEnabled && fbxPreviewSkinByTempName[e.name] != nil) ? .restPose : .none,
                         jointMatricesModel: palette,
                         debugDrawAxes: (i == 0),
-                        debugDrawSkeleton: importedPreviewRenderActive && selectedPreviewContext?.index == i,
-                        debugSkeletonStyle: skelStyle,
+                        debugDrawSkeleton: importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i,
+                        debugSkeletonStyle: importedPreviewSkelStyle,
                         debugSkeletonDepthMode: .overlay,
                         debugSkeletonPickable: false,
-                        debugSelectedSkeletonBone: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? selectedChild : nil,
-                        debugSkeletonGizmoJointIndex: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? gizmoJoint : nil,
-                        debugSkeletonGizmoFacingMode: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.facingMode : .screen,
-                        debugSkeletonGizmoFixedSizeEnabled: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedSizeEnabled : false,
-                        debugSkeletonGizmoFixedDiameterPx: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedDiameterPx : 160,
-                        debugHoveredSkeletonBone: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? hoveredChild : nil,
-                        debugSkeletonBaseColor: importedPreviewRenderActive ? baseColor : SIMD3<Float>(1, 1, 1),
-                        debugSkeletonHoverColor: importedPreviewRenderActive ? hoverColor : SIMD3<Float>(1, 1, 1),
-                        debugSkeletonSelectedColor: importedPreviewRenderActive ? selectedColor : SIMD3<Float>(1, 1, 1),
-                        debugShowSkeletonRotationGizmo: importedPreviewRenderActive && selectedPreviewContext?.index == i && (selectedChild != nil),
-                        debugGizmoHotAxis: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? hotAxis : nil,
-                        debugGizmoActiveAxis: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? activeAxis : nil
+                        debugSelectedSkeletonBone: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? selectedChild : nil,
+                        debugSkeletonGizmoJointIndex: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? gizmoJoint : nil,
+                        debugSkeletonGizmoFacingMode: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.facingMode : .screen,
+                        debugSkeletonGizmoFixedSizeEnabled: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedSizeEnabled : false,
+                        debugSkeletonGizmoFixedDiameterPx: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedDiameterPx : 160,
+                        debugHoveredSkeletonBone: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? hoveredChild : nil,
+                        debugSkeletonBaseColor: importedPreviewBaseColor,
+                        debugSkeletonHoverColor: importedPreviewHoverColor,
+                        debugSkeletonSelectedColor: importedPreviewSelectedColor,
+                        debugShowSkeletonRotationGizmo: importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i && (selectedChild != nil),
+                        debugGizmoHotAxis: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? hotAxis : nil,
+                        debugGizmoActiveAxis: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? activeAxis : nil
                     )
                 )
             }
@@ -1705,7 +1719,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return out
         }()
 
-        let skeletonPrimaryWorld = importedPreviewRenderActive ? [] : fbxGlobalSkeletonLinesWorld
+        let skeletonPrimaryWorld = importedPreviewSkeletonRenderActive ? [] : fbxGlobalSkeletonLinesWorld
         return RenderFrame(
             camera: cam,
             lighting: lighting,

@@ -635,6 +635,9 @@ final class Nier2BSkeletonViewerScene: GameScene {
                                 case .rods3DJointSpheres:
                                     // Viewer menu doesn't expose spheres; treat as Rods3D.
                                     return "rods3d"
+                                case .rods3DJointSpheresFixedWorld:
+                                    // Viewer menu doesn't expose fixed-world spheres; treat as Rods3D.
+                                    return "rods3d"
                                 case .octahedral3D:
                                     return "octahedral"
                                 }
@@ -1181,6 +1184,17 @@ extension Nier2BSkeletonViewerScene {
         let rd = d / sqrt(d2)
         let ro = n
 
+        @inline(__always)
+        func approxUniformScale(_ m: simd_float4x4) -> Float {
+            let x = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+            let y = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+            let z = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+            let sx = simd_length(x)
+            let sy = simd_length(y)
+            let sz = simd_length(z)
+            return max(1e-4, (sx + sy + sz) / 3)
+        }
+
         // Pick radius in MODEL space (match GPU picking path).
         let baseRadius: Float = {
             let minR: Float = 0.02
@@ -1191,6 +1205,8 @@ extension Nier2BSkeletonViewerScene {
                 return max(minR, radiusModel)
             case .rods3DJointSpheres(let rodRadiusModel, _, _, _, _):
                 return max(minR, rodRadiusModel)
+            case .rods3DJointSpheresFixedWorld(let rodRadiusWorld, _, _, _, _):
+                return max(minR, rodRadiusWorld / approxUniformScale(modelMatrix))
             case .octahedral3D(let radiusModel):
                 return max(minR, radiusModel)
             }
