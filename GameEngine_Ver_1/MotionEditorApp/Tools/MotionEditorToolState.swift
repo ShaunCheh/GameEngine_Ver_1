@@ -7,8 +7,8 @@ final class MotionEditorToolState {
     }
 
     enum FbxPreviewShadingMode: String, Equatable, CaseIterable {
-        case unlitVertexColor
-        case litLambert
+        case solidSmooth
+        case unlit
         case normalDebug
     }
 
@@ -38,8 +38,9 @@ final class MotionEditorToolState {
     private var fbxPreviewScale: Float = 1.0
     private var fbxPreviewSkinnedEnabled: Bool = false
     private var fbxPreviewAutoTestPoseEnabled: Bool = false
-    private var fbxPreviewShadingMode: FbxPreviewShadingMode = .litLambert
+    private var fbxPreviewShadingMode: FbxPreviewShadingMode = .solidSmooth
     private var fbxPreviewLightingPreset: FbxPreviewLightingPreset = .boostedHeadlight
+    private var fbxPreviewBackfaceCullingEnabled: Bool = true
 
     struct FbxPreviewMeshListItem: Equatable {
         var index: Int
@@ -69,6 +70,7 @@ final class MotionEditorToolState {
     var onFbxPreviewAutoTestPoseEnabledChanged: ((Bool) -> Void)?
     var onFbxPreviewShadingModeChanged: ((FbxPreviewShadingMode) -> Void)?
     var onFbxPreviewLightingPresetChanged: ((FbxPreviewLightingPreset) -> Void)?
+    var onFbxPreviewBackfaceCullingEnabledChanged: ((Bool) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -223,6 +225,23 @@ final class MotionEditorToolState {
             return true
         }()
         if changed { onFbxPreviewLightingPresetChanged?(preset) }
+    }
+
+    // MARK: - FBX preview backface culling
+
+    func getFbxPreviewBackfaceCullingEnabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return fbxPreviewBackfaceCullingEnabled
+    }
+
+    func setFbxPreviewBackfaceCullingEnabled(_ on: Bool) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if fbxPreviewBackfaceCullingEnabled == on { return false }
+            fbxPreviewBackfaceCullingEnabled = on
+            return true
+        }()
+        if changed { onFbxPreviewBackfaceCullingEnabledChanged?(on) }
     }
 
     // MARK: - FBX preview mesh list + selection

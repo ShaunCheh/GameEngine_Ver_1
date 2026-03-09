@@ -29,8 +29,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewMeshScale: Float = 1.0
     private var fbxPreviewSkinnedEnabled: Bool = false
     private var fbxPreviewAutoTestPoseEnabled: Bool = false
-    private var fbxPreviewShadingMode: MotionEditorToolState.FbxPreviewShadingMode = .litLambert
+    private var fbxPreviewShadingMode: MotionEditorToolState.FbxPreviewShadingMode = .solidSmooth
     private var fbxPreviewLightingPreset: MotionEditorToolState.FbxPreviewLightingPreset = .boostedHeadlight
+    private var fbxPreviewBackfaceCullingEnabled: Bool = true
     private var fbxPreviewSelectedMeshIndex: Int? = nil
     private struct FbxPreviewMeshEntry {
         var name: String
@@ -181,10 +182,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
     private func fbxPreviewMeshShadingMode() -> MeshShadingMode {
         switch fbxPreviewShadingMode {
-        case .unlitVertexColor:
-            return .unlitVertexColor
-        case .litLambert:
+        case .solidSmooth:
             return .litLambert
+        case .unlit:
+            return .unlitVertexColor
         case .normalDebug:
             return .normalDebug
         }
@@ -476,6 +477,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 fbxPreviewLightingPreset = ctx.tools.getFbxPreviewLightingPreset()
                 ctx.tools.appendFbxImportLogLine("[FBXPreview] lighting=\(fbxPreviewLightingPreset.rawValue)")
 
+            case .fbxPreviewBackfaceCullingCommit:
+                fbxPreviewBackfaceCullingEnabled = ctx.tools.getFbxPreviewBackfaceCullingEnabled()
+                ctx.tools.appendFbxImportLogLine("[FBXPreview] backfaceCulling=\(fbxPreviewBackfaceCullingEnabled)")
+
             case .fbxPreviewSelectMesh(let idx):
                 let clamped: Int? = {
                     if idx < 0 { return nil }
@@ -570,7 +575,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                      .fbxPreviewSkinnedEnabledCommit,
                      .fbxPreviewAutoTestPoseEnabledCommit,
                      .fbxPreviewShadingModeCommit,
-                     .fbxPreviewLightingPresetCommit:
+                     .fbxPreviewLightingPresetCommit,
+                     .fbxPreviewBackfaceCullingCommit:
                     break
 
                 case .fbxPreviewSelectMesh:
@@ -984,6 +990,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             mesh: .glb(name: "fbx-nier"),
             shading: .litLambert,
             modelMatrix: matrix_identity_float4x4,
+            backfaceCullingEnabled: true,
             skinningMode: .restPose,
             jointMatricesModel: gizmoController.paletteJointMatricesModel,
             debugDrawAxes: false,
@@ -1051,6 +1058,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         // lit form, and normal orientation without touching importer state.
                         shading: fbxPreviewMeshShadingMode(),
                         modelMatrix: m,
+                        backfaceCullingEnabled: fbxPreviewBackfaceCullingEnabled,
                         skinningMode: .none,
                         jointMatricesModel: palette,
                         debugDrawAxes: (i == 0),
@@ -1369,7 +1377,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
         tools.appendFbxImportLogLine("[FBXImport] runId=\(runId)")
         tools.appendFbxImportLogLine("[FBXImport] features: zlibArrays=enabled")
-        tools.appendFbxImportLogLine("[FBXPreview] shading=\(fbxPreviewShadingMode.rawValue) lighting=\(fbxPreviewLightingPreset.rawValue) skinned=\(fbxPreviewSkinnedEnabled) testPose=\(fbxPreviewAutoTestPoseEnabled)")
+        tools.appendFbxImportLogLine("[FBXPreview] shading=\(fbxPreviewShadingMode.rawValue) lighting=\(fbxPreviewLightingPreset.rawValue) backfaceCulling=\(fbxPreviewBackfaceCullingEnabled) skinned=\(fbxPreviewSkinnedEnabled) testPose=\(fbxPreviewAutoTestPoseEnabled)")
 
         let candidates: [String?] = [
             nil,

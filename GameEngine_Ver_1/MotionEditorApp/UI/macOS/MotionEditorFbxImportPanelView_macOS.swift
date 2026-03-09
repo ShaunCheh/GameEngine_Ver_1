@@ -19,6 +19,7 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
 
     private let skinnedCheck = NSButton(checkboxWithTitle: "Skinned Preview", target: nil, action: nil)
     private let testPoseCheck = NSButton(checkboxWithTitle: "Test Pose (auto rotate)", target: nil, action: nil)
+    private let cullingCheck = NSButton(checkboxWithTitle: "Backface Culling", target: nil, action: nil)
     private let shadingLabel = NSTextField(labelWithString: "Shading")
     private let shadingPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let lightingLabel = NSTextField(labelWithString: "Lighting")
@@ -82,12 +83,18 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
                 self?.setLightingUI(preset: preset)
             }
         }
+        tools.onFbxPreviewBackfaceCullingEnabledChanged = { [weak self] on in
+            DispatchQueue.main.async {
+                self?.setBackfaceCullingUI(on: on)
+            }
+        }
         setLogText(tools.getFbxImportLogText())
         setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
         setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
         setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
         setShadingUI(mode: tools.getFbxPreviewShadingMode())
         setLightingUI(preset: tools.getFbxPreviewLightingPreset())
+        setBackfaceCullingUI(on: tools.getFbxPreviewBackfaceCullingEnabled())
         meshList = tools.getFbxPreviewMeshList()
         selectedMeshIndex = tools.getFbxPreviewSelectedMeshIndex()
         meshTableView.reloadData()
@@ -122,6 +129,9 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         }
         if tools.onFbxPreviewLightingPresetChanged != nil {
             tools.onFbxPreviewLightingPresetChanged = nil
+        }
+        if tools.onFbxPreviewBackfaceCullingEnabledChanged != nil {
+            tools.onFbxPreviewBackfaceCullingEnabledChanged = nil
         }
     }
 
@@ -175,8 +185,10 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         skinnedCheck.action = #selector(onSkinnedToggled)
         testPoseCheck.target = self
         testPoseCheck.action = #selector(onTestPoseToggled)
+        cullingCheck.target = self
+        cullingCheck.action = #selector(onBackfaceCullingToggled)
 
-        let togglesRow = NSStackView(views: [skinnedCheck, testPoseCheck])
+        let togglesRow = NSStackView(views: [skinnedCheck, testPoseCheck, cullingCheck])
         togglesRow.orientation = .horizontal
         togglesRow.spacing = 12
         togglesRow.distribution = .fill
@@ -185,7 +197,7 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         shadingLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         shadingPopup.target = self
         shadingPopup.action = #selector(onShadingChanged)
-        shadingPopup.addItems(withTitles: ["Unlit", "Lit", "Normal Debug"])
+        shadingPopup.addItems(withTitles: ["Solid Smooth", "Unlit", "Normals"])
 
         let shadingRow = NSStackView(views: [shadingLabel, shadingPopup])
         shadingRow.orientation = .horizontal
@@ -334,14 +346,14 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
     @objc private func onShadingChanged() {
         let mode: MotionEditorToolState.FbxPreviewShadingMode = {
             switch shadingPopup.indexOfSelectedItem {
-            case 1: return .litLambert
+            case 1: return .unlit
             case 2: return .normalDebug
-            default: return .unlitVertexColor
+            default: return .solidSmooth
             }
         }()
         tools.setFbxPreviewShadingMode(mode)
         tools.enqueue(.fbxPreviewShadingModeCommit)
-        statusLabel.stringValue = "Shading: \(shadingPopup.titleOfSelectedItem ?? "Unlit")"
+        statusLabel.stringValue = "Shading: \(shadingPopup.titleOfSelectedItem ?? "Solid Smooth")"
     }
 
     @objc private func onLightingChanged() {
@@ -355,6 +367,13 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         tools.setFbxPreviewLightingPreset(preset)
         tools.enqueue(.fbxPreviewLightingPresetCommit)
         statusLabel.stringValue = "Lighting: \(lightingPopup.titleOfSelectedItem ?? "Headlight")"
+    }
+
+    @objc private func onBackfaceCullingToggled() {
+        let on = (cullingCheck.state == .on)
+        tools.setFbxPreviewBackfaceCullingEnabled(on)
+        tools.enqueue(.fbxPreviewBackfaceCullingCommit)
+        statusLabel.stringValue = on ? "Backface culling enabled." : "Backface culling disabled."
     }
 
     @objc private func onClearClicked() {
@@ -456,8 +475,8 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
     private func setShadingUI(mode: MotionEditorToolState.FbxPreviewShadingMode) {
         let idx: Int = {
             switch mode {
-            case .unlitVertexColor: return 0
-            case .litLambert: return 1
+            case .solidSmooth: return 0
+            case .unlit: return 1
             case .normalDebug: return 2
             }
         }()
@@ -477,6 +496,10 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         if lightingPopup.indexOfSelectedItem != idx {
             lightingPopup.selectItem(at: idx)
         }
+    }
+
+    private func setBackfaceCullingUI(on: Bool) {
+        cullingCheck.state = on ? .on : .off
     }
 
     private func sliderTToScale(_ t: Float) -> Float {

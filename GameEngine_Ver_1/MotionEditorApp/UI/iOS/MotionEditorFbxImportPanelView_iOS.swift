@@ -14,8 +14,10 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
     private let skinnedSwitch = UISwitch()
     private let testPoseLabel = UILabel()
     private let testPoseSwitch = UISwitch()
+    private let cullingLabel = UILabel()
+    private let cullingSwitch = UISwitch()
     private let shadingLabel = UILabel()
-    private let shadingControl = UISegmentedControl(items: ["Unlit", "Lit", "Normals"])
+    private let shadingControl = UISegmentedControl(items: ["Solid", "Unlit", "Normals"])
     private let lightingLabel = UILabel()
     private let lightingControl = UISegmentedControl(items: ["Head", "Boost", "3Pt"])
     private let meshTable = UITableView(frame: .zero, style: .plain)
@@ -70,12 +72,18 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
                 self?.setLightingUI(preset: preset)
             }
         }
+        tools.onFbxPreviewBackfaceCullingEnabledChanged = { [weak self] on in
+            DispatchQueue.main.async {
+                self?.setBackfaceCullingUI(on: on)
+            }
+        }
         setLogText(tools.getFbxImportLogText())
         setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
         setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
         setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
         setShadingUI(mode: tools.getFbxPreviewShadingMode())
         setLightingUI(preset: tools.getFbxPreviewLightingPreset())
+        setBackfaceCullingUI(on: tools.getFbxPreviewBackfaceCullingEnabled())
         meshList = tools.getFbxPreviewMeshList()
         selectedMeshIndex = tools.getFbxPreviewSelectedMeshIndex()
         meshTable.reloadData()
@@ -110,6 +118,9 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         }
         if tools.onFbxPreviewLightingPresetChanged != nil {
             tools.onFbxPreviewLightingPresetChanged = nil
+        }
+        if tools.onFbxPreviewBackfaceCullingEnabledChanged != nil {
+            tools.onFbxPreviewBackfaceCullingEnabledChanged = nil
         }
     }
 
@@ -198,6 +209,10 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         testPoseLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         testPoseSwitch.addTarget(self, action: #selector(onTestPoseToggled), for: .valueChanged)
 
+        cullingLabel.text = "Backface Culling"
+        cullingLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        cullingSwitch.addTarget(self, action: #selector(onBackfaceCullingToggled), for: .valueChanged)
+
         shadingLabel.text = "Shading"
         shadingLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         shadingControl.selectedSegmentIndex = 0
@@ -220,6 +235,12 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         testPoseRow.alignment = .center
         testPoseLabel.setContentHuggingPriority(.required, for: .horizontal)
 
+        let cullingRow = UIStackView(arrangedSubviews: [cullingLabel, cullingSwitch])
+        cullingRow.axis = .horizontal
+        cullingRow.spacing = 10
+        cullingRow.alignment = .center
+        cullingLabel.setContentHuggingPriority(.required, for: .horizontal)
+
         let shadingRow = UIStackView(arrangedSubviews: [shadingLabel, shadingControl])
         shadingRow.axis = .horizontal
         shadingRow.spacing = 10
@@ -241,8 +262,9 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         // Insert toggles between scale and status.
         stack.insertArrangedSubview(skinnedRow, at: 3)
         stack.insertArrangedSubview(testPoseRow, at: 4)
-        stack.insertArrangedSubview(shadingRow, at: 5)
-        stack.insertArrangedSubview(lightingRow, at: 6)
+        stack.insertArrangedSubview(cullingRow, at: 5)
+        stack.insertArrangedSubview(shadingRow, at: 6)
+        stack.insertArrangedSubview(lightingRow, at: 7)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 12),
@@ -311,9 +333,9 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
     @objc private func onShadingChanged() {
         let mode: MotionEditorToolState.FbxPreviewShadingMode = {
             switch shadingControl.selectedSegmentIndex {
-            case 1: return .litLambert
+            case 1: return .unlit
             case 2: return .normalDebug
-            default: return .unlitVertexColor
+            default: return .solidSmooth
             }
         }()
         tools.setFbxPreviewShadingMode(mode)
@@ -332,6 +354,13 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         tools.setFbxPreviewLightingPreset(preset)
         tools.enqueue(.fbxPreviewLightingPresetCommit)
         statusLabel.text = "Lighting updated."
+    }
+
+    @objc private func onBackfaceCullingToggled() {
+        let on = cullingSwitch.isOn
+        tools.setFbxPreviewBackfaceCullingEnabled(on)
+        tools.enqueue(.fbxPreviewBackfaceCullingCommit)
+        statusLabel.text = on ? "Backface culling enabled." : "Backface culling disabled."
     }
 
     // MARK: - Mesh list (UITableView)
@@ -412,8 +441,8 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
     private func setShadingUI(mode: MotionEditorToolState.FbxPreviewShadingMode) {
         let idx: Int = {
             switch mode {
-            case .unlitVertexColor: return 0
-            case .litLambert: return 1
+            case .solidSmooth: return 0
+            case .unlit: return 1
             case .normalDebug: return 2
             }
         }()
@@ -433,6 +462,10 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         if lightingControl.selectedSegmentIndex != idx {
             lightingControl.selectedSegmentIndex = idx
         }
+    }
+
+    private func setBackfaceCullingUI(on: Bool) {
+        cullingSwitch.isOn = on
     }
 
     // t in [0,1] -> scale in [0.01, 10] using log mapping.

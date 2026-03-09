@@ -82,6 +82,8 @@ struct RenderItem {
     var mesh: RenderMeshResource
     var shading: MeshShadingMode
     var modelMatrix: simd_float4x4
+    /// When true, discard back-facing triangles for the main mesh draw.
+    var backfaceCullingEnabled: Bool
     var skinningMode: RenderSkinningMode
     /// Optional explicit skinning palette (MODEL space): `jointMatrix[j] = jointGlobalModel[j] * inverseBind[j]`.
     ///
@@ -126,6 +128,7 @@ struct RenderItem {
         mesh: RenderMeshResource,
         shading: MeshShadingMode,
         modelMatrix: simd_float4x4,
+        backfaceCullingEnabled: Bool = true,
         skinningMode: RenderSkinningMode = .none,
         jointMatricesModel: [simd_float4x4]? = nil,
         debugDrawAxes: Bool = false,
@@ -149,6 +152,7 @@ struct RenderItem {
         self.mesh = mesh
         self.shading = shading
         self.modelMatrix = modelMatrix
+        self.backfaceCullingEnabled = backfaceCullingEnabled
         self.skinningMode = skinningMode
         self.jointMatricesModel = jointMatricesModel
         self.debugDrawAxes = debugDrawAxes
@@ -1501,6 +1505,7 @@ final class Renderer {
 #endif
                 let viewModel = passCamera.viewMatrix * item.modelMatrix
                 let mvp = proj * viewModel
+                enc.setCullMode(item.backfaceCullingEnabled ? .back : .none)
 
                 let skinMats: [simd_float4x4]? = {
                     if let explicit = item.jointMatricesModel { return explicit }

@@ -36,6 +36,8 @@ enum MotionEditorToolEvent: Equatable {
     case fbxPreviewShadingModeCommit
     /// Commit the current FBX preview lighting preset from `MotionEditorToolState` to Runtime cache.
     case fbxPreviewLightingPresetCommit
+    /// Commit the current FBX preview backface-culling toggle from `MotionEditorToolState` to Runtime cache.
+    case fbxPreviewBackfaceCullingCommit
 
     /// Select a mesh entry in the FBX preview list by index.
     case fbxPreviewSelectMesh(index: Int)
