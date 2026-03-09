@@ -101,6 +101,37 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         globals.map { simd_inverse($0) }
     }
 
+    private func importedSkeletonDebugData(
+        from skin: FBXSkinningExtractor.SkinningData
+    ) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
+        let jointCount = skin.jointParents.count
+        guard jointCount > 0,
+              skin.jointBindGlobalsModel.count == jointCount,
+              skin.inverseBindMatrices.count == jointCount,
+              skin.jointMatricesRestPose.count == jointCount else {
+            return nil
+        }
+        let bindPos: [SIMD3<Float>] = skin.jointBindGlobalsModel.map { m in
+            SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        }
+        return GltfSkeletonDebugLoader.SkeletonDebugData(
+            jointNodes: Array(0..<jointCount),
+            jointParents: skin.jointParents,
+            jointBindPositionsModel: bindPos,
+            jointBindGlobalsModel: skin.jointBindGlobalsModel,
+            inverseBindMatrices: skin.inverseBindMatrices,
+            jointMatricesRestPose: skin.jointMatricesRestPose
+        )
+    }
+
+    private func currentSelectedFbxPreviewContext() -> (index: Int, entry: FbxPreviewMeshEntry, resource: RenderMeshResource, modelMatrix: simd_float4x4)? {
+        guard let idx = fbxPreviewSelectedMeshIndex, idx >= 0, idx < fbxPreviewMeshes.count else { return nil }
+        let entry = fbxPreviewMeshes[idx]
+        let resource: RenderMeshResource = .fbxTemp(name: entry.name)
+        let modelMatrix = entry.modelGlobal * simd_float4x4.scaleUniform(fbxPreviewMeshScale)
+        return (idx, entry, resource, modelMatrix)
+    }
+
     private func fbxModelXformExtrasSummary(doc: FBXDocument, modelId: Int64) -> String? {
         guard let objects = doc.findFirst(path: ["Objects"]) else { return nil }
         let models = objects.children(named: "Model")
@@ -289,6 +320,25 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             guard let idx = fbxPreviewSelectedMeshIndex, idx >= 0, idx < fbxPreviewMeshes.count else { return nil }
             return fbxPreviewMeshes[idx].name
         }()
+        let selectedFbxPreviewContext = currentSelectedFbxPreviewContext()
+        let importedPreviewEditActive: Bool = {
+            guard fbxPreviewSkinnedEnabled,
+                  let selected = selectedFbxPreviewContext,
+                  let imported = ctx.assets.getImportedMeshSkinningFacts(for: selected.resource),
+                  let skel = importedSkeletonDebugData(from: imported.skinning)
+            else {
+                fbxGizmoController.setInjectedSkeletonDebugData(nil, lines: nil)
+                return false
+            }
+            fbxGizmoController.setInjectedSkeletonDebugData(skel, lines: nil)
+            fbxGizmoController.ensureEditPoseCaches()
+            if fbxGizmoController.paletteJointMatricesModel == nil {
+                _ = fbxGizmoController.rebuildPalette()
+            }
+            return true
+        }()
+        let activeGizmoController = importedPreviewEditActive ? fbxGizmoController : gizmoController
+        let activeGizmoModelMatrix = selectedFbxPreviewContext?.modelMatrix ?? matrix_identity_float4x4
         fbxGlobalTestPoseGlobals = nil
         fbxSelectedTestPosePaletteModel = nil
         fbxSelectedTestPoseTempName = nil
@@ -440,19 +490,19 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         // Defaults (align with Nier2B viewer), but freeze the interaction config while dragging.
         if let st = ringDragState {
-            gizmoController.dragMode = st.latchedDragMode
-            gizmoController.targetJoint = st.latchedTargetJoint
-            gizmoController.facingMode = st.latchedFacingMode
-            gizmoController.snapStepDeg = st.latchedSnapStepDeg
-            gizmoController.fixedSizeEnabled = st.latchedFixedSizeEnabled
-            gizmoController.fixedDiameterPx = st.latchedFixedDiameterPx
+            activeGizmoController.dragMode = st.latchedDragMode
+            activeGizmoController.targetJoint = st.latchedTargetJoint
+            activeGizmoController.facingMode = st.latchedFacingMode
+            activeGizmoController.snapStepDeg = st.latchedSnapStepDeg
+            activeGizmoController.fixedSizeEnabled = st.latchedFixedSizeEnabled
+            activeGizmoController.fixedDiameterPx = st.latchedFixedDiameterPx
         } else {
-            gizmoController.dragMode = .delta
-            gizmoController.targetJoint = .parent
-            gizmoController.facingMode = ctx.tools.getGizmoFacingMode()
-            gizmoController.snapStepDeg = 15.0
-            gizmoController.fixedSizeEnabled = ctx.tools.getGizmoFixedSizeEnabled()
-            gizmoController.fixedDiameterPx = ctx.tools.getGizmoFixedDiameterPx()
+            activeGizmoController.dragMode = .delta
+            activeGizmoController.targetJoint = .parent
+            activeGizmoController.facingMode = ctx.tools.getGizmoFacingMode()
+            activeGizmoController.snapStepDeg = 15.0
+            activeGizmoController.fixedSizeEnabled = ctx.tools.getGizmoFixedSizeEnabled()
+            activeGizmoController.fixedDiameterPx = ctx.tools.getGizmoFixedDiameterPx()
         }
 
         // Consume native panel events (slider-driven rotation edits).
@@ -540,12 +590,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 switch e {
                 case .gizmoSliderBegan(let axis):
                     guard let selectedChildJointIndex else { break }
-                    let gizmoJoint = gizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
-                    let axisLocal = gizmoController.axisLocalForStart(
+                    let gizmoJoint = activeGizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
+                    let axisLocal = activeGizmoController.axisLocalForStart(
                         axis: axis,
                         jointIndex: gizmoJoint,
                         viewMatrix: orbitRig.viewMatrix,
-                        modelMatrix: matrix_identity_float4x4
+                        modelMatrix: activeGizmoModelMatrix
                     )
                     panelDragState = PanelDragState(
                         jointIndex: gizmoJoint,
@@ -559,7 +609,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     let targetRad = valueDeg * (Float.pi / 180)
                     let deltaApply = targetRad - st.appliedAngleRad
                     if abs(deltaApply) > 1e-7 {
-                        gizmoController.applyRotationDelta(
+                        activeGizmoController.applyRotationDelta(
                             jointIndex: st.jointIndex,
                             axisLocal: st.axisLocal,
                             deltaAngleRad: deltaApply
@@ -622,7 +672,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             if leftReleasedEdge {
                 ringDragState = nil
 #if DEBUG
-                gizmoController.debugRingDragActive = false
+                activeGizmoController.debugRingDragActive = false
 #endif
 #if DEBUG
                 if gizmoDbgRemaining > 0 {
@@ -631,12 +681,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 }
 #endif
             } else if leftIsDown, hasPointer {
-                if let angle = gizmoController.gizmoAngleAtPointerPxUsingLatchedFrame(
+                if let angle = activeGizmoController.gizmoAngleAtPointerPxUsingLatchedFrame(
                     positionPxTopLeft: pointerPx,
                     viewportRectPxTopLeft: vpRect,
                     lens: lens,
                     viewMatrix: orbitRig.viewMatrix,
-                    modelMatrix: matrix_identity_float4x4,
+                    modelMatrix: activeGizmoModelMatrix,
                     frame: st.frame,
                     axis: st.axis
                 ) {
@@ -683,7 +733,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     }
 #endif
 
-                    let snapStep = max(1e-6, gizmoController.snapStepDeg * (Float.pi / 180))
+                    let snapStep = max(1e-6, activeGizmoController.snapStepDeg * (Float.pi / 180))
                     let targetAngle: Float = {
                         if shiftDown {
                             return round(st.accumAngleRad / snapStep) * snapStep
@@ -693,15 +743,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
                     let deltaApply = targetAngle - st.appliedSnapAngleRad
                     if abs(deltaApply) > 1e-7 {
-                        switch gizmoController.dragMode {
+                        switch activeGizmoController.dragMode {
                         case .delta:
-                            gizmoController.applyRotationDelta(
+                            activeGizmoController.applyRotationDelta(
                                 jointIndex: st.jointIndex,
                                 axisLocal: st.axisLocal,
                                 deltaAngleRad: deltaApply
                             )
                         case .absolute:
-                            gizmoController.applyRotationAbsolute(
+                            activeGizmoController.applyRotationAbsolute(
                                 jointIndex: st.jointIndex,
                                 axisLocal: st.axisLocal,
                                 angleRad: targetAngle,
@@ -717,13 +767,13 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             // Hover axis (only when a joint is selected and not editing via panel).
             ringHotAxis = nil
             if panelDragState == nil, let selectedChildJointIndex, hasPointer {
-                let gizmoJoint = gizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
-                ringHotAxis = gizmoController.gizmoHitTestAxis(
+                let gizmoJoint = activeGizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
+                ringHotAxis = activeGizmoController.gizmoHitTestAxis(
                     positionPxTopLeft: pointerPx,
                     viewportRectPxTopLeft: vpRect,
                     lens: lens,
                     viewMatrix: orbitRig.viewMatrix,
-                    modelMatrix: matrix_identity_float4x4,
+                    modelMatrix: activeGizmoModelMatrix,
                     jointIndex: gizmoJoint
                 )
             }
@@ -745,12 +795,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     }
                 }()
                 let pickStrategy = ctx.tools.getBonePickingStrategy()
-                let pick = gizmoController.cpuPickJointIndexDetailed(
+                let pick = activeGizmoController.cpuPickJointIndexDetailed(
                     positionPxTopLeft: pointerPx,
                     viewportRectPxTopLeft: vpRect,
                     lens: lens,
                     viewMatrix: orbitRig.viewMatrix,
-                    modelMatrix: matrix_identity_float4x4,
+                    modelMatrix: activeGizmoModelMatrix,
                     skeletonStyle: pickStyle,
                     pickingStrategy: pickStrategy
                 )
@@ -773,13 +823,13 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
             // Press edge: try to start ring drag first.
             if leftPressedEdge, panelDragState == nil, let selectedChildJointIndex, let axis = ringHotAxis, hasPointer {
-                let gizmoJoint = gizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
-                if let frame = gizmoController.gizmoFrameForJoint(
+                let gizmoJoint = activeGizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
+                if let frame = activeGizmoController.gizmoFrameForJoint(
                     gizmoJoint,
                     viewMatrix: orbitRig.viewMatrix,
-                    modelMatrix: matrix_identity_float4x4
+                    modelMatrix: activeGizmoModelMatrix
                 ) {
-                    let axisLocal = gizmoController.axisLocalForStart(
+                    let axisLocal = activeGizmoController.axisLocalForStart(
                         axis: {
                             switch axis {
                             case .x: return .x
@@ -789,14 +839,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         }(),
                         jointIndex: gizmoJoint,
                         viewMatrix: orbitRig.viewMatrix,
-                        modelMatrix: matrix_identity_float4x4
+                        modelMatrix: activeGizmoModelMatrix
                     )
-                    if let startAngle = gizmoController.gizmoAngleAtPointerPxUsingLatchedFrame(
+                    if let startAngle = activeGizmoController.gizmoAngleAtPointerPxUsingLatchedFrame(
                         positionPxTopLeft: pointerPx,
                         viewportRectPxTopLeft: vpRect,
                         lens: lens,
                         viewMatrix: orbitRig.viewMatrix,
-                        modelMatrix: matrix_identity_float4x4,
+                        modelMatrix: activeGizmoModelMatrix,
                         frame: frame,
                         axis: axis
                     ) {
@@ -809,17 +859,17 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                             prevAngleRad: startAngle,
                             accumAngleRad: 0,
                             appliedSnapAngleRad: 0,
-                            startExtraRot: gizmoController.getExtraLocalRotation(jointIndex: gizmoJoint),
-                            latchedFacingMode: gizmoController.facingMode,
-                            latchedTargetJoint: gizmoController.targetJoint,
-                            latchedDragMode: gizmoController.dragMode,
-                            latchedSnapStepDeg: gizmoController.snapStepDeg,
-                            latchedFixedSizeEnabled: gizmoController.fixedSizeEnabled,
-                            latchedFixedDiameterPx: gizmoController.fixedDiameterPx
+                            startExtraRot: activeGizmoController.getExtraLocalRotation(jointIndex: gizmoJoint),
+                            latchedFacingMode: activeGizmoController.facingMode,
+                            latchedTargetJoint: activeGizmoController.targetJoint,
+                            latchedDragMode: activeGizmoController.dragMode,
+                            latchedSnapStepDeg: activeGizmoController.snapStepDeg,
+                            latchedFixedSizeEnabled: activeGizmoController.fixedSizeEnabled,
+                            latchedFixedDiameterPx: activeGizmoController.fixedDiameterPx
                         )
                         ringHotAxis = nil
 #if DEBUG
-                        gizmoController.debugRingDragActive = true
+                        activeGizmoController.debugRingDragActive = true
 #endif
 #if DEBUG
                         if gizmoDbgRemaining > 0 {
@@ -852,12 +902,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     }
                 }()
                 let pickStrategy = ctx.tools.getBonePickingStrategy()
-                let pick = gizmoController.cpuPickJointIndexDetailed(
+                let pick = activeGizmoController.cpuPickJointIndexDetailed(
                     positionPxTopLeft: pointerPx,
                     viewportRectPxTopLeft: vpRect,
                     lens: lens,
                     viewMatrix: orbitRig.viewMatrix,
-                    modelMatrix: matrix_identity_float4x4,
+                    modelMatrix: activeGizmoModelMatrix,
                     skeletonStyle: pickStyle,
                     pickingStrategy: pickStrategy
                 )
@@ -934,6 +984,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         suppressPickOneFrame = false
 #if DEBUG
         gizmoController.debugRingDragActive = false
+        fbxGizmoController.debugRingDragActive = false
 #endif
     }
 
@@ -946,9 +997,17 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let cam = RenderCamera(viewMatrix: orbitRig.viewMatrix, lens: lens)
         let lighting = fbxPreviewLightingRig()
 
+        let selectedPreviewContext = currentSelectedFbxPreviewContext()
+        let importedPreviewRenderActive: Bool = {
+            guard fbxPreviewSkinnedEnabled,
+                  let selected = selectedPreviewContext,
+                  fbxPreviewSkinByTempName[selected.entry.name] != nil else { return false }
+            return true
+        }()
         let selectedChild = selectedChildJointIndex
         let hoveredChild = hoveredChildJointIndex
-        let gizmoJoint = selectedChild.map { gizmoController.resolveGizmoJointIndex(selectedChild: $0) }
+        let gizmoOwnerController = importedPreviewRenderActive ? fbxGizmoController : gizmoController
+        let gizmoJoint = selectedChild.map { gizmoOwnerController.resolveGizmoJointIndex(selectedChild: $0) }
 
         let activeAxis: RenderGizmoAxis? = {
             if let st = panelDragState {
@@ -1003,16 +1062,16 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             debugSkeletonStyle: skelStyle,
             debugSkeletonDepthMode: .overlay,
             debugSkeletonPickable: false,
-            debugSelectedSkeletonBone: selectedChild,
-            debugSkeletonGizmoJointIndex: gizmoJoint,
+            debugSelectedSkeletonBone: importedPreviewRenderActive ? nil : selectedChild,
+            debugSkeletonGizmoJointIndex: importedPreviewRenderActive ? nil : gizmoJoint,
             debugSkeletonGizmoFacingMode: gizmoController.facingMode,
             debugSkeletonGizmoFixedSizeEnabled: gizmoController.fixedSizeEnabled,
             debugSkeletonGizmoFixedDiameterPx: gizmoController.fixedDiameterPx,
-            debugHoveredSkeletonBone: hoveredChild,
+            debugHoveredSkeletonBone: importedPreviewRenderActive ? nil : hoveredChild,
             debugSkeletonBaseColor: baseColor,
             debugSkeletonHoverColor: hoverColor,
             debugSkeletonSelectedColor: selectedColor,
-            debugShowSkeletonRotationGizmo: (selectedChild != nil),
+            debugShowSkeletonRotationGizmo: (!importedPreviewRenderActive && selectedChild != nil),
             debugGizmoHotAxis: hotAxis,
             debugGizmoActiveAxis: activeAxis
         )
@@ -1039,7 +1098,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     )
                 }
 
-                // Phase 3: If this mesh has skinning data and is selected, pass an explicit palette to enable skinned rendering.
+                // Phase 2:
+                // - When skinning preview is enabled, all meshes that have extracted skinning facts should render
+                //   via the skinned pipeline in rest pose.
+                // - The selected mesh may still override the palette explicitly for Test Pose / gizmo-driven editing.
                 let palette: [simd_float4x4]? = {
                     guard fbxPreviewSkinnedEnabled else { return nil }
                     guard let sel = fbxPreviewSelectedMeshIndex, sel == i else { return nil }
@@ -1064,25 +1126,25 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         shading: fbxPreviewMeshShadingMode(),
                         modelMatrix: m,
                         backfaceCullingEnabled: fbxPreviewBackfaceCullingEnabled,
-                        skinningMode: .none,
+                        skinningMode: (fbxPreviewSkinnedEnabled && fbxPreviewSkinByTempName[e.name] != nil) ? .restPose : .none,
                         jointMatricesModel: palette,
                         debugDrawAxes: (i == 0),
-                        debugDrawSkeleton: false,
-                        debugSkeletonStyle: .lines,
+                        debugDrawSkeleton: importedPreviewRenderActive && selectedPreviewContext?.index == i,
+                        debugSkeletonStyle: skelStyle,
                         debugSkeletonDepthMode: .overlay,
                         debugSkeletonPickable: false,
-                        debugSelectedSkeletonBone: nil,
-                        debugSkeletonGizmoJointIndex: nil,
-                        debugSkeletonGizmoFacingMode: .screen,
-                        debugSkeletonGizmoFixedSizeEnabled: false,
-                        debugSkeletonGizmoFixedDiameterPx: 160,
-                        debugHoveredSkeletonBone: nil,
-                        debugSkeletonBaseColor: SIMD3<Float>(1, 1, 1),
-                        debugSkeletonHoverColor: SIMD3<Float>(1, 1, 1),
-                        debugSkeletonSelectedColor: SIMD3<Float>(1, 1, 1),
-                        debugShowSkeletonRotationGizmo: false,
-                        debugGizmoHotAxis: nil,
-                        debugGizmoActiveAxis: nil
+                        debugSelectedSkeletonBone: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? selectedChild : nil,
+                        debugSkeletonGizmoJointIndex: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? gizmoJoint : nil,
+                        debugSkeletonGizmoFacingMode: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.facingMode : .screen,
+                        debugSkeletonGizmoFixedSizeEnabled: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedSizeEnabled : false,
+                        debugSkeletonGizmoFixedDiameterPx: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedDiameterPx : 160,
+                        debugHoveredSkeletonBone: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? hoveredChild : nil,
+                        debugSkeletonBaseColor: importedPreviewRenderActive ? baseColor : SIMD3<Float>(1, 1, 1),
+                        debugSkeletonHoverColor: importedPreviewRenderActive ? hoverColor : SIMD3<Float>(1, 1, 1),
+                        debugSkeletonSelectedColor: importedPreviewRenderActive ? selectedColor : SIMD3<Float>(1, 1, 1),
+                        debugShowSkeletonRotationGizmo: importedPreviewRenderActive && selectedPreviewContext?.index == i && (selectedChild != nil),
+                        debugGizmoHotAxis: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? hotAxis : nil,
+                        debugGizmoActiveAxis: (importedPreviewRenderActive && selectedPreviewContext?.index == i) ? activeAxis : nil
                     )
                 )
             }
@@ -1339,7 +1401,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return out
         }()
 
-        let skeletonPrimaryWorld = fbxGlobalSkeletonLinesWorld
+        let skeletonPrimaryWorld = importedPreviewRenderActive ? [] : fbxGlobalSkeletonLinesWorld
         return RenderFrame(
             camera: cam,
             lighting: lighting,
