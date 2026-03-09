@@ -1013,8 +1013,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 items.append(
                     RenderItem(
                         mesh: .fbxTemp(name: e.name),
-                        // Use unlit first to validate geometry independent of normal mapping.
-                        shading: .unlitVertexColor,
+                        // Use Lambert lighting so the preview keeps its neutral gray debug albedo
+                        // while showing normal-driven surface shading.
+                        shading: .litLambert,
                         modelMatrix: m,
                         skinningMode: .none,
                         jointMatricesModel: palette,
