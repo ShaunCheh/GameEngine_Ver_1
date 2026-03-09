@@ -2,6 +2,12 @@ import CoreGraphics
 import simd
 
 final class MotionEditorSkeletonGizmoController {
+    private enum SkeletonSourceKey: Equatable {
+        case injected
+        case glb(String)
+        case imported(ImportedSkeletonAssetHandle)
+    }
+
     enum GizmoDragMode: String, Equatable {
         case delta
         case absolute
@@ -31,6 +37,7 @@ final class MotionEditorSkeletonGizmoController {
 
     private var cachedSkeleton: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
     private var cachedSkeletonLines: GltfSkeletonLoader.SkeletonLines? = nil
+    private var cachedSkeletonSourceKey: SkeletonSourceKey? = nil
 
     private var cachedExtraLocalRot: [simd_quatf]? = nil
     private var cachedBindLocalTRS: [(t: SIMD3<Float>, r: simd_quatf, s: SIMD3<Float>)]? = nil
@@ -46,10 +53,20 @@ final class MotionEditorSkeletonGizmoController {
         _ skeleton: GltfSkeletonDebugLoader.SkeletonDebugData?,
         lines: GltfSkeletonLoader.SkeletonLines?
     ) {
+        cachedSkeletonSourceKey = (skeleton != nil || lines != nil) ? .injected : nil
         cachedSkeleton = skeleton
         cachedSkeletonLines = lines
 
         // Reset edit pose caches to match the injected skeleton.
+        cachedExtraLocalRot = nil
+        cachedBindLocalTRS = nil
+        paletteJointMatricesModel = nil
+    }
+
+    func clearLoadedSkeletonCache() {
+        cachedSkeletonSourceKey = nil
+        cachedSkeleton = nil
+        cachedSkeletonLines = nil
         cachedExtraLocalRot = nil
         cachedBindLocalTRS = nil
         paletteJointMatricesModel = nil
@@ -63,7 +80,21 @@ final class MotionEditorSkeletonGizmoController {
         var radius: Float
     }
 
+    private func updateSkeletonSourceIfNeeded(_ key: SkeletonSourceKey) {
+        guard cachedSkeletonSourceKey != key else { return }
+        clearLoadedSkeletonCache()
+        cachedSkeletonSourceKey = key
+    }
+
+    private func skeletonLines(from skeleton: GltfSkeletonDebugLoader.SkeletonDebugData) -> GltfSkeletonLoader.SkeletonLines {
+        GltfSkeletonLoader.SkeletonLines(
+            jointParents: skeleton.jointParents,
+            jointPositionsModel: skeleton.jointBindPositionsModel
+        )
+    }
+
     func ensureSkeletonLoadedIfNeeded(assets: AssetManager, resourceName: String) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
+        updateSkeletonSourceIfNeeded(.glb(resourceName))
         if cachedSkeleton == nil {
             cachedSkeleton = assets.getOrLoadSkeletonDebugData(resourceName: resourceName)
         }
@@ -71,10 +102,59 @@ final class MotionEditorSkeletonGizmoController {
     }
 
     func ensureSkeletonLinesLoadedIfNeeded(assets: AssetManager, resourceName: String) -> GltfSkeletonLoader.SkeletonLines? {
+        updateSkeletonSourceIfNeeded(.glb(resourceName))
         if cachedSkeletonLines == nil {
             cachedSkeletonLines = assets.getOrLoadSkeletonLines(resourceName: resourceName)
         }
         return cachedSkeletonLines
+    }
+
+    func ensureSkeletonLoadedIfNeeded(
+        assets: AssetManager,
+        resource: RenderMeshResource,
+        fallbackResourceName: String? = nil
+    ) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
+        if let handle = assets.getImportedSkeletonAssetHandle(for: resource),
+           let imported = assets.getImportedSkeletonDebugFacts(handle: handle) {
+            updateSkeletonSourceIfNeeded(.imported(handle))
+            if cachedSkeleton == nil {
+                cachedSkeleton = imported
+            }
+            if cachedSkeletonLines == nil {
+                cachedSkeletonLines = skeletonLines(from: imported)
+            }
+            return cachedSkeleton
+        }
+
+        guard let fallbackResourceName else {
+            clearLoadedSkeletonCache()
+            return nil
+        }
+        return ensureSkeletonLoadedIfNeeded(assets: assets, resourceName: fallbackResourceName)
+    }
+
+    func ensureSkeletonLinesLoadedIfNeeded(
+        assets: AssetManager,
+        resource: RenderMeshResource,
+        fallbackResourceName: String? = nil
+    ) -> GltfSkeletonLoader.SkeletonLines? {
+        if let handle = assets.getImportedSkeletonAssetHandle(for: resource),
+           let imported = assets.getImportedSkeletonDebugFacts(handle: handle) {
+            updateSkeletonSourceIfNeeded(.imported(handle))
+            if cachedSkeleton == nil {
+                cachedSkeleton = imported
+            }
+            if cachedSkeletonLines == nil {
+                cachedSkeletonLines = skeletonLines(from: imported)
+            }
+            return cachedSkeletonLines
+        }
+
+        guard let fallbackResourceName else {
+            clearLoadedSkeletonCache()
+            return nil
+        }
+        return ensureSkeletonLinesLoadedIfNeeded(assets: assets, resourceName: fallbackResourceName)
     }
 
     func resolveGizmoJointIndex(selectedChild: Int) -> Int {

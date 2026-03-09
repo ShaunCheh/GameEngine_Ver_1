@@ -113,29 +113,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         globals.map { simd_inverse($0) }
     }
 
-    private func importedSkeletonDebugData(
-        from skin: FBXSkinningExtractor.SkinningData
-    ) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
-        let jointCount = skin.jointParents.count
-        guard jointCount > 0,
-              skin.jointBindGlobalsModel.count == jointCount,
-              skin.inverseBindMatrices.count == jointCount,
-              skin.jointMatricesRestPose.count == jointCount else {
-            return nil
-        }
-        let bindPos: [SIMD3<Float>] = skin.jointBindGlobalsModel.map { m in
-            SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
-        }
-        return GltfSkeletonDebugLoader.SkeletonDebugData(
-            jointNodes: Array(0..<jointCount),
-            jointParents: skin.jointParents,
-            jointBindPositionsModel: bindPos,
-            jointBindGlobalsModel: skin.jointBindGlobalsModel,
-            inverseBindMatrices: skin.inverseBindMatrices,
-            jointMatricesRestPose: skin.jointMatricesRestPose
-        )
-    }
-
     private func fbxBoundsCorners(min mn: SIMD3<Float>, max mx: SIMD3<Float>) -> [SIMD3<Float>] {
         [
             SIMD3<Float>(mn.x, mn.y, mn.z),
@@ -766,8 +743,16 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return CGRect(x: 0, y: 0, width: sz.width, height: sz.height)
         }()
 
-        _ = gizmoController.ensureSkeletonLoadedIfNeeded(assets: ctx.assets, resourceName: "fbx-nier")
-        _ = gizmoController.ensureSkeletonLinesLoadedIfNeeded(assets: ctx.assets, resourceName: "fbx-nier")
+        _ = gizmoController.ensureSkeletonLoadedIfNeeded(
+            assets: ctx.assets,
+            resource: .glb(name: "fbx-nier"),
+            fallbackResourceName: "fbx-nier"
+        )
+        _ = gizmoController.ensureSkeletonLinesLoadedIfNeeded(
+            assets: ctx.assets,
+            resource: .glb(name: "fbx-nier"),
+            fallbackResourceName: "fbx-nier"
+        )
         gizmoController.ensureEditPoseCaches()
         if gizmoController.paletteJointMatricesModel == nil {
             _ = gizmoController.rebuildPalette()
@@ -783,13 +768,20 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }()
         let importedPreviewEditActive: Bool = {
             guard fbxPreviewSkinnedEnabled,
-                  let selectedSkin = selectedImportedSkin,
-                  let skel = importedSkeletonDebugData(from: selectedSkin)
+                  selectedImportedSkin != nil,
+                  let selected = selectedFbxPreviewContext,
+                  fbxGizmoController.ensureSkeletonLoadedIfNeeded(
+                    assets: ctx.assets,
+                    resource: selected.resource
+                  ) != nil
             else {
-                fbxGizmoController.setInjectedSkeletonDebugData(nil, lines: nil)
+                fbxGizmoController.clearLoadedSkeletonCache()
                 return false
             }
-            fbxGizmoController.setInjectedSkeletonDebugData(skel, lines: nil)
+            _ = fbxGizmoController.ensureSkeletonLinesLoadedIfNeeded(
+                assets: ctx.assets,
+                resource: selected.resource
+            )
             fbxGizmoController.ensureEditPoseCaches()
             if fbxGizmoController.paletteJointMatricesModel == nil {
                 _ = fbxGizmoController.rebuildPalette()
@@ -801,16 +793,20 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         fbxGlobalTestPoseGlobals = nil
         fbxSelectedTestPosePaletteModel = nil
         fbxSelectedTestPoseTempName = nil
-        let importedAssetSkeletonDebug = importedSkeletonDebug(assets: ctx.assets)
         var importedAnimatedGlobals: [simd_float4x4]? = nil
 
         if fbxPreviewSkinnedEnabled,
            fbxPreviewAutoTestPoseEnabled,
            let selected = selectedFbxPreviewContext,
            let skin = selectedImportedSkin,
-           let globalDbg = importedAssetSkeletonDebug {
-            // Ensure global controller is injected once.
-            fbxGlobalPoseController.setInjectedSkeletonDebugData(globalDbg, lines: nil)
+           let globalDbg = fbxGlobalPoseController.ensureSkeletonLoadedIfNeeded(
+                assets: ctx.assets,
+                resource: selected.resource
+           ) {
+            _ = fbxGlobalPoseController.ensureSkeletonLinesLoadedIfNeeded(
+                assets: ctx.assets,
+                resource: selected.resource
+            )
             fbxGlobalPoseController.ensureEditPoseCaches()
             if fbxGlobalPoseController.paletteJointMatricesModel == nil {
                 _ = fbxGlobalPoseController.rebuildPalette()
@@ -1915,7 +1911,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         fbxGlobalSkeletonLinesModel = nil
         fbxGlobalSkeletonRestGlobalsModel.removeAll(keepingCapacity: true)
         fbxActiveGizmoTempName = nil
-        fbxGizmoController.setInjectedSkeletonDebugData(nil, lines: nil)
+        fbxGizmoController.clearLoadedSkeletonCache()
+        fbxGlobalPoseController.clearLoadedSkeletonCache()
 
         tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
         tools.appendFbxImportLogLine("[FBXImport] runId=\(runId)")
