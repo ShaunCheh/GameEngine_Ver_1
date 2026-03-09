@@ -943,30 +943,7 @@ final class Renderer {
     }
 
     private func makeImportedSkeletonDebugData(_ resource: RenderMeshResource) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
-        guard let imported = assets.getImportedMeshSkinningFacts(for: resource) else { return nil }
-        let skin = imported.skinning
-        let jointCount = skin.jointParents.count
-        guard jointCount > 0,
-              skin.jointBindGlobalsModel.count == jointCount,
-              skin.inverseBindMatrices.count == jointCount,
-              skin.jointMatricesRestPose.count == jointCount
-        else {
-            return nil
-        }
-
-        let bindPos: [SIMD3<Float>] = skin.jointBindGlobalsModel.map { m in
-            SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
-        }
-
-        return GltfSkeletonDebugLoader.SkeletonDebugData(
-            // Imported FBX skinning already uses joint-array ordering, so a synthetic 0..<N mapping is sufficient here.
-            jointNodes: Array(0..<jointCount),
-            jointParents: skin.jointParents,
-            jointBindPositionsModel: bindPos,
-            jointBindGlobalsModel: skin.jointBindGlobalsModel,
-            inverseBindMatrices: skin.inverseBindMatrices,
-            jointMatricesRestPose: skin.jointMatricesRestPose
-        )
+        assets.getImportedSkeletonDebugFactsAdaptedToMesh(for: resource)
     }
 
     private func getOrLoadSkeletonDebugData(_ resource: RenderMeshResource) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
@@ -976,9 +953,6 @@ final class Renderer {
     }
 
     private func getOrLoadRestPoseJointMatrices(_ resource: RenderMeshResource) -> [simd_float4x4] {
-        if let imported = assets.getImportedMeshSkinningFacts(for: resource) {
-            return imported.skinning.jointMatricesRestPose
-        }
         if let dbg = getOrLoadSkeletonDebugData(resource) { return dbg.jointMatricesRestPose }
         guard case .glb(let name) = resource else { return [matrix_identity_float4x4] }
         if let skin = assets.getOrLoadSkinningData(resourceName: name) { return skin.jointMatricesRestPose }

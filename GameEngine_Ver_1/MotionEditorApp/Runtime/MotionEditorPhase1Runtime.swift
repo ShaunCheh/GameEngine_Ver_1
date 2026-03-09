@@ -104,6 +104,27 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         )
     }
 
+    private func skeletonPickStyle(
+        skeletonStyleMode: MotionEditorToolState.SkeletonStyleMode,
+        importedPreviewActive: Bool
+    ) -> RenderDebugSkeletonStyle {
+        if importedPreviewActive {
+            return importedPreviewSkeletonStyle()
+        }
+        switch skeletonStyleMode {
+        case .legacyGreenRods:
+            return .rods3D(radiusModel: 0.03, sides: 10, capped: true)
+        case .whiteRodsWithSpheres:
+            return .rods3DJointSpheres(
+                rodRadiusModel: 0.012,
+                rodSides: 10,
+                sphereRadiusScale: 1.2,
+                sphereSlices: 10,
+                sphereStacks: 8
+            )
+        }
+    }
+
     private func fbxMulPoint(_ m: simd_float4x4, _ p: SIMD3<Float>) -> SIMD3<Float> {
         let hp = simd_mul(m, SIMD4<Float>(p.x, p.y, p.z, 1))
         return SIMD3<Float>(hp.x, hp.y, hp.z)
@@ -1251,20 +1272,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
             // Hover bone (only when not interacting with panel/rings).
             if panelDragState == nil, !suppressPickOneFrame, hasPointer, ringHotAxis == nil {
-                let pickStyle: RenderDebugSkeletonStyle = {
-                    switch ctx.tools.getSkeletonStyleMode() {
-                    case .legacyGreenRods:
-                        return .rods3D(radiusModel: 0.03, sides: 10, capped: true)
-                    case .whiteRodsWithSpheres:
-                        return .rods3DJointSpheres(
-                            rodRadiusModel: 0.012,
-                            rodSides: 10,
-                            sphereRadiusScale: 1.2,
-                            sphereSlices: 10,
-                            sphereStacks: 8
-                        )
-                    }
-                }()
+                let pickStyle = skeletonPickStyle(
+                    skeletonStyleMode: ctx.tools.getSkeletonStyleMode(),
+                    importedPreviewActive: importedPreviewEditActive
+                )
                 let pickStrategy = ctx.tools.getBonePickingStrategy()
                 let pick = activeGizmoController.cpuPickJointIndexDetailed(
                     positionPxTopLeft: pointerPx,
@@ -1358,20 +1369,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 }
             } else if leftPressedEdge, panelDragState == nil, !suppressPickOneFrame, hasPointer {
                 // Bone pick on press edge when not starting a gizmo drag.
-                let pickStyle: RenderDebugSkeletonStyle = {
-                    switch ctx.tools.getSkeletonStyleMode() {
-                    case .legacyGreenRods:
-                        return .rods3D(radiusModel: 0.03, sides: 10, capped: true)
-                    case .whiteRodsWithSpheres:
-                        return .rods3DJointSpheres(
-                            rodRadiusModel: 0.012,
-                            rodSides: 10,
-                            sphereRadiusScale: 1.2,
-                            sphereSlices: 10,
-                            sphereStacks: 8
-                        )
-                    }
-                }()
+                let pickStyle = skeletonPickStyle(
+                    skeletonStyleMode: ctx.tools.getSkeletonStyleMode(),
+                    importedPreviewActive: importedPreviewEditActive
+                )
                 let pickStrategy = ctx.tools.getBonePickingStrategy()
                 let pick = activeGizmoController.cpuPickJointIndexDetailed(
                     positionPxTopLeft: pointerPx,

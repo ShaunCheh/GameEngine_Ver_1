@@ -4,13 +4,13 @@ overview: 将 imported FBX 在 Renderer 中的 skeleton 取数收口到统一的
 todos:
   - id: renderer-imported-skeleton-adapter
     content: 在 Renderer 中新增 imported skeleton adapter，统一从 ImportedSkeletonAssetFacts + per-mesh skinning 生成当前 mesh 可消费的 skeleton debug
-    status: pending
+    status: completed
   - id: renderer-unify-imported-entrypoints
     content: 将 getOrLoadSkeletonDebugData/getOrLoadRestPoseJointMatrices 收口到统一 imported adapter，消除 renderer 内第二份 imported 真源
-    status: pending
+    status: completed
   - id: motioneditor-regression-check
     content: 核对 MotionEditor 的 skinned preview picking/gizmo 与 renderer 显示空间一致，并补最小诊断验证 hover/click 恢复
-    status: pending
+    status: completed
 isProject: false
 ---
 

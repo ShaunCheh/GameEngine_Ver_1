@@ -5,7 +5,7 @@ final class MotionEditorSkeletonGizmoController {
     private enum SkeletonSourceKey: Equatable {
         case injected
         case glb(String)
-        case imported(ImportedSkeletonAssetHandle)
+        case imported(RenderMeshResource)
     }
 
     enum GizmoDragMode: String, Equatable {
@@ -126,9 +126,9 @@ final class MotionEditorSkeletonGizmoController {
         resource: RenderMeshResource,
         fallbackResourceName: String? = nil
     ) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
-        if let handle = assets.getImportedSkeletonAssetHandle(for: resource),
-           let imported = assets.getImportedSkeletonDebugFacts(handle: handle) {
-            updateSkeletonSourceIfNeeded(.imported(handle))
+        if assets.getImportedSkeletonAssetHandle(for: resource) != nil,
+           let imported = assets.getImportedSkeletonDebugFactsAdaptedToMesh(for: resource) {
+            updateSkeletonSourceIfNeeded(.imported(resource))
             if cachedSkeleton == nil {
                 cachedSkeleton = imported
             }
@@ -150,9 +150,9 @@ final class MotionEditorSkeletonGizmoController {
         resource: RenderMeshResource,
         fallbackResourceName: String? = nil
     ) -> GltfSkeletonLoader.SkeletonLines? {
-        if let handle = assets.getImportedSkeletonAssetHandle(for: resource),
-           let imported = assets.getImportedSkeletonDebugFacts(handle: handle) {
-            updateSkeletonSourceIfNeeded(.imported(handle))
+        if assets.getImportedSkeletonAssetHandle(for: resource) != nil,
+           let imported = assets.getImportedSkeletonDebugFactsAdaptedToMesh(for: resource) {
+            updateSkeletonSourceIfNeeded(.imported(resource))
             if cachedSkeleton == nil {
                 cachedSkeleton = imported
             }

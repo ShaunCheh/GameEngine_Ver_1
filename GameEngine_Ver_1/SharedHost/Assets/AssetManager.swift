@@ -205,6 +205,42 @@ final class AssetManager {
         return importedSkeletonAssets[handle]?.skeletonDebug
     }
 
+    func getImportedSkeletonDebugFactsAdaptedToMesh(for meshResource: RenderMeshResource) -> ImportedSkeletonDebugFacts? {
+        guard let handle = importedSkeletonAssetHandleByMeshResource[meshResource],
+              let asset = importedSkeletonAssets[handle],
+              let skinFacts = asset.skinningFacts(for: meshResource) else { return nil }
+
+        let skeleton = asset.skeletonDebug
+        let skin = skinFacts.skinning
+        let jointCount = skeleton.jointParents.count
+        guard jointCount > 0,
+              skeleton.jointBindGlobalsModel.count == jointCount,
+              skin.jointParents.count == jointCount,
+              skin.inverseBindMatrices.count == jointCount,
+              skin.jointMatricesRestPose.count == jointCount else {
+            return nil
+        }
+
+        let jointBindGlobalsModel: [simd_float4x4] = skeleton.jointBindGlobalsModel.map { bindGlobal in
+            skin.meshInvBindGlobal * bindGlobal
+        }
+        let jointBindPositionsModel: [SIMD3<Float>] = jointBindGlobalsModel.map { m in
+            SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        }
+        let jointNodes: [Int] = (skeleton.jointNodes.count == jointCount)
+            ? skeleton.jointNodes
+            : Array(0..<jointCount)
+
+        return GltfSkeletonDebugLoader.SkeletonDebugData(
+            jointNodes: jointNodes,
+            jointParents: skeleton.jointParents,
+            jointBindPositionsModel: jointBindPositionsModel,
+            jointBindGlobalsModel: jointBindGlobalsModel,
+            inverseBindMatrices: skin.inverseBindMatrices,
+            jointMatricesRestPose: skin.jointMatricesRestPose
+        )
+    }
+
     func getImportedMeshEntries(handle: ImportedSkeletonAssetHandle) -> [ImportedSkeletonAssetMeshEntry] {
         importedSkeletonAssets[handle]?.meshEntries ?? []
     }
