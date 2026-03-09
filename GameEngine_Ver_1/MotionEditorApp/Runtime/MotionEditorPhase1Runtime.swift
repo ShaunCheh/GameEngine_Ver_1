@@ -184,6 +184,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         switch fbxPreviewShadingMode {
         case .solidSmooth:
             return .litLambert
+        case .solidFlat:
+            return .flatLambert
         case .unlit:
             return .unlitVertexColor
         case .normalDebug:

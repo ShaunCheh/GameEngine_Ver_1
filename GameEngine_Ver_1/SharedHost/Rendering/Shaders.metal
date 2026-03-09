@@ -143,10 +143,11 @@ vertex VertexOutLit vertex_lit_skinned(VertexInLitSkinned in [[stage_in]],
     return out;
 }
 
-fragment float4 fragment_lit(VertexOutLit in [[stage_in]],
-                             constant LightingUniforms& lighting [[buffer(2)]])
+static float3 shade_lit_with_normal(VertexOutLit in,
+                                    constant LightingUniforms& lighting,
+                                    float3 N)
 {
-    const float3 N = normalize(in.normalVS);
+    const float3 n = normalize(N);
     float3 rgb = in.albedo * lighting.ambient;
 
     const uint count = min(lighting.lightCount, kMaxLights);
@@ -176,14 +177,39 @@ fragment float4 fragment_lit(VertexOutLit in [[stage_in]],
             }
         }
 
-        const float ndotl = max(dot(N, L), 0.0);
+        const float ndotl = max(dot(n, L), 0.0);
         const float3 lightColor = l.color_intensity.rgb;
         const float intensity = l.color_intensity.w;
 
         rgb += in.albedo * lightColor * (intensity * ndotl * atten);
     }
 
-    return float4(rgb, 1.0);
+    return rgb;
+}
+
+fragment float4 fragment_lit(VertexOutLit in [[stage_in]],
+                             constant LightingUniforms& lighting [[buffer(2)]])
+{
+    return float4(shade_lit_with_normal(in, lighting, in.normalVS), 1.0);
+}
+
+fragment float4 fragment_flat_lit(VertexOutLit in [[stage_in]],
+                                  constant LightingUniforms& lighting [[buffer(2)]],
+                                  bool isFrontFacing [[front_facing]])
+{
+    const float3 dpdx = dfdx(in.posVS);
+    const float3 dpdy = dfdy(in.posVS);
+    float3 faceN = cross(dpdx, dpdy);
+    const float len2 = dot(faceN, faceN);
+    if (len2 > 1e-12) {
+        faceN *= rsqrt(len2);
+    } else {
+        faceN = normalize(in.normalVS);
+    }
+    if (!isFrontFacing) {
+        faceN = -faceN;
+    }
+    return float4(shade_lit_with_normal(in, lighting, faceN), 1.0);
 }
 
 fragment float4 fragment_normal_debug(VertexOutLit in [[stage_in]])

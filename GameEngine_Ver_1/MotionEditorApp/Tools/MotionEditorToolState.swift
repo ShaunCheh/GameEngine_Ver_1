@@ -8,6 +8,7 @@ final class MotionEditorToolState {
 
     enum FbxPreviewShadingMode: String, Equatable, CaseIterable {
         case solidSmooth
+        case solidFlat
         case unlit
         case normalDebug
     }

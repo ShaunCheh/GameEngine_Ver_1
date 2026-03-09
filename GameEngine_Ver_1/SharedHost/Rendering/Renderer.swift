@@ -19,6 +19,8 @@ enum MeshShadingMode: Equatable {
     case unlitVertexColor
     /// Lambert diffuse + ambient, using vertex normals.
     case litLambert
+    /// Lambert diffuse + ambient, using per-fragment face normals.
+    case flatLambert
     /// Visualize view-space normals directly as RGB.
     case normalDebug
 }
@@ -261,9 +263,11 @@ final class Renderer {
 
     private let pipelineUnlit: MTLRenderPipelineState
     private let pipelineLit: MTLRenderPipelineState
+    private let pipelineFlatLit: MTLRenderPipelineState
     private let pipelineNormalDebug: MTLRenderPipelineState
     private let pipelineUnlitSkinned: MTLRenderPipelineState
     private let pipelineLitSkinned: MTLRenderPipelineState
+    private let pipelineFlatLitSkinned: MTLRenderPipelineState
     private let pipelineNormalDebugSkinned: MTLRenderPipelineState
     private let pipelineUI: MTLRenderPipelineState
     /// Single-sample overlay pipelines (draw directly into `drawable.texture`).
@@ -410,6 +414,14 @@ final class Renderer {
             vertexDescriptor: vdPCN,
             label: "Pipeline.LitLambert"
         )
+        self.pipelineFlatLit = Self.makePipeline(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_lit",
+            fragmentFnName: "fragment_flat_lit",
+            vertexDescriptor: vdPCN,
+            label: "Pipeline.FlatLambert"
+        )
         self.pipelineNormalDebug = Self.makePipeline(
             device: device,
             view: mtkView,
@@ -433,6 +445,14 @@ final class Renderer {
             fragmentFnName: "fragment_lit",
             vertexDescriptor: vdSkinned,
             label: "Pipeline.LitLambert.Skinned"
+        )
+        self.pipelineFlatLitSkinned = Self.makePipeline(
+            device: device,
+            view: mtkView,
+            vertexFnName: "vertex_lit_skinned",
+            fragmentFnName: "fragment_flat_lit",
+            vertexDescriptor: vdSkinned,
+            label: "Pipeline.FlatLambert.Skinned"
         )
         self.pipelineNormalDebugSkinned = Self.makePipeline(
             device: device,
@@ -1543,6 +1563,29 @@ final class Renderer {
                     enc.setDepthStencilState(depthStateMesh)
                     // Some Swift/SDK versions don't provide simd_float3x3(simd_float4x4) initializer.
                     // Extract the upper-left 3x3 (MODEL->VIEW rotation/scale) explicitly.
+                    let mv3 = simd_float3x3(columns: (
+                        SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
+                        SIMD3<Float>(viewModel.columns.1.x, viewModel.columns.1.y, viewModel.columns.1.z),
+                        SIMD3<Float>(viewModel.columns.2.x, viewModel.columns.2.y, viewModel.columns.2.z)
+                    ))
+                    let normalMatrix = simd_transpose(simd_inverse(mv3))
+                    var meshU = MeshUniformsLit(mvp: mvp, modelView: viewModel, normalMatrix: normalMatrix)
+                    enc.setVertexBytes(&meshU, length: MemoryLayout<MeshUniformsLit>.stride, index: 1)
+                    if isSkinned {
+                        bindDynamicJointMatrices(skinMats ?? [matrix_identity_float4x4], encoder: enc, at: 3)
+                    }
+                    enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
+                    enc.drawIndexedPrimitives(
+                        type: .triangle,
+                        indexCount: mesh.indexCount,
+                        indexType: .uint32,
+                        indexBuffer: mesh.indexBuffer,
+                        indexBufferOffset: 0
+                    )
+
+                case .flatLambert:
+                    enc.setRenderPipelineState(isSkinned ? pipelineFlatLitSkinned : pipelineFlatLit)
+                    enc.setDepthStencilState(depthStateMesh)
                     let mv3 = simd_float3x3(columns: (
                         SIMD3<Float>(viewModel.columns.0.x, viewModel.columns.0.y, viewModel.columns.0.z),
                         SIMD3<Float>(viewModel.columns.1.x, viewModel.columns.1.y, viewModel.columns.1.z),
