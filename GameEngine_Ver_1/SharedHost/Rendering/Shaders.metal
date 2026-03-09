@@ -186,6 +186,12 @@ fragment float4 fragment_lit(VertexOutLit in [[stage_in]],
     return float4(rgb, 1.0);
 }
 
+fragment float4 fragment_normal_debug(VertexOutLit in [[stage_in]])
+{
+    const float3 n = normalize(in.normalVS);
+    return float4(n * 0.5 + 0.5, 1.0);
+}
+
 // MARK: - UI overlay (Immediate-mode)
 
 struct VertexInUI {

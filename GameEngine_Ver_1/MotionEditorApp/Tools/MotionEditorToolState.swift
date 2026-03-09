@@ -6,6 +6,18 @@ final class MotionEditorToolState {
         case whiteRodsWithSpheres
     }
 
+    enum FbxPreviewShadingMode: String, Equatable, CaseIterable {
+        case unlitVertexColor
+        case litLambert
+        case normalDebug
+    }
+
+    enum FbxPreviewLightingPreset: String, Equatable, CaseIterable {
+        case headlight
+        case boostedHeadlight
+        case threePointPreview
+    }
+
     private let lock = NSLock()
     private var queue: [MotionEditorToolEvent] = []
     private var selectedJointIndex: Int? = nil
@@ -26,6 +38,8 @@ final class MotionEditorToolState {
     private var fbxPreviewScale: Float = 1.0
     private var fbxPreviewSkinnedEnabled: Bool = false
     private var fbxPreviewAutoTestPoseEnabled: Bool = false
+    private var fbxPreviewShadingMode: FbxPreviewShadingMode = .litLambert
+    private var fbxPreviewLightingPreset: FbxPreviewLightingPreset = .boostedHeadlight
 
     struct FbxPreviewMeshListItem: Equatable {
         var index: Int
@@ -53,6 +67,8 @@ final class MotionEditorToolState {
     var onFbxPreviewSelectedMeshIndexChanged: ((Int?) -> Void)?
     var onFbxPreviewSkinnedEnabledChanged: ((Bool) -> Void)?
     var onFbxPreviewAutoTestPoseEnabledChanged: ((Bool) -> Void)?
+    var onFbxPreviewShadingModeChanged: ((FbxPreviewShadingMode) -> Void)?
+    var onFbxPreviewLightingPresetChanged: ((FbxPreviewLightingPreset) -> Void)?
 
     func enqueue(_ e: MotionEditorToolEvent) {
         lock.lock(); defer { lock.unlock() }
@@ -173,6 +189,40 @@ final class MotionEditorToolState {
             return true
         }()
         if changed { onFbxPreviewAutoTestPoseEnabledChanged?(on) }
+    }
+
+    // MARK: - FBX preview shading mode
+
+    func getFbxPreviewShadingMode() -> FbxPreviewShadingMode {
+        lock.lock(); defer { lock.unlock() }
+        return fbxPreviewShadingMode
+    }
+
+    func setFbxPreviewShadingMode(_ mode: FbxPreviewShadingMode) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if fbxPreviewShadingMode == mode { return false }
+            fbxPreviewShadingMode = mode
+            return true
+        }()
+        if changed { onFbxPreviewShadingModeChanged?(mode) }
+    }
+
+    // MARK: - FBX preview lighting preset
+
+    func getFbxPreviewLightingPreset() -> FbxPreviewLightingPreset {
+        lock.lock(); defer { lock.unlock() }
+        return fbxPreviewLightingPreset
+    }
+
+    func setFbxPreviewLightingPreset(_ preset: FbxPreviewLightingPreset) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if fbxPreviewLightingPreset == preset { return false }
+            fbxPreviewLightingPreset = preset
+            return true
+        }()
+        if changed { onFbxPreviewLightingPresetChanged?(preset) }
     }
 
     // MARK: - FBX preview mesh list + selection

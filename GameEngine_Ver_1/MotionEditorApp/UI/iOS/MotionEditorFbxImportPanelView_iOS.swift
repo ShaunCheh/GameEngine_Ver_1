@@ -14,6 +14,10 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
     private let skinnedSwitch = UISwitch()
     private let testPoseLabel = UILabel()
     private let testPoseSwitch = UISwitch()
+    private let shadingLabel = UILabel()
+    private let shadingControl = UISegmentedControl(items: ["Unlit", "Lit", "Normals"])
+    private let lightingLabel = UILabel()
+    private let lightingControl = UISegmentedControl(items: ["Head", "Boost", "3Pt"])
     private let meshTable = UITableView(frame: .zero, style: .plain)
     private var meshList: [MotionEditorToolState.FbxPreviewMeshListItem] = []
     private var selectedMeshIndex: Int? = nil
@@ -56,10 +60,22 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
                 self?.setTestPoseUI(on: on)
             }
         }
+        tools.onFbxPreviewShadingModeChanged = { [weak self] mode in
+            DispatchQueue.main.async {
+                self?.setShadingUI(mode: mode)
+            }
+        }
+        tools.onFbxPreviewLightingPresetChanged = { [weak self] preset in
+            DispatchQueue.main.async {
+                self?.setLightingUI(preset: preset)
+            }
+        }
         setLogText(tools.getFbxImportLogText())
         setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
         setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
         setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
+        setShadingUI(mode: tools.getFbxPreviewShadingMode())
+        setLightingUI(preset: tools.getFbxPreviewLightingPreset())
         meshList = tools.getFbxPreviewMeshList()
         selectedMeshIndex = tools.getFbxPreviewSelectedMeshIndex()
         meshTable.reloadData()
@@ -88,6 +104,12 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         }
         if tools.onFbxPreviewAutoTestPoseEnabledChanged != nil {
             tools.onFbxPreviewAutoTestPoseEnabledChanged = nil
+        }
+        if tools.onFbxPreviewShadingModeChanged != nil {
+            tools.onFbxPreviewShadingModeChanged = nil
+        }
+        if tools.onFbxPreviewLightingPresetChanged != nil {
+            tools.onFbxPreviewLightingPresetChanged = nil
         }
     }
 
@@ -176,6 +198,16 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         testPoseLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         testPoseSwitch.addTarget(self, action: #selector(onTestPoseToggled), for: .valueChanged)
 
+        shadingLabel.text = "Shading"
+        shadingLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        shadingControl.selectedSegmentIndex = 0
+        shadingControl.addTarget(self, action: #selector(onShadingChanged), for: .valueChanged)
+
+        lightingLabel.text = "Lighting"
+        lightingLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        lightingControl.selectedSegmentIndex = 0
+        lightingControl.addTarget(self, action: #selector(onLightingChanged), for: .valueChanged)
+
         let skinnedRow = UIStackView(arrangedSubviews: [skinnedLabel, skinnedSwitch])
         skinnedRow.axis = .horizontal
         skinnedRow.spacing = 10
@@ -188,6 +220,18 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         testPoseRow.alignment = .center
         testPoseLabel.setContentHuggingPriority(.required, for: .horizontal)
 
+        let shadingRow = UIStackView(arrangedSubviews: [shadingLabel, shadingControl])
+        shadingRow.axis = .horizontal
+        shadingRow.spacing = 10
+        shadingRow.alignment = .center
+        shadingLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let lightingRow = UIStackView(arrangedSubviews: [lightingLabel, lightingControl])
+        lightingRow.axis = .horizontal
+        lightingRow.spacing = 10
+        lightingRow.alignment = .center
+        lightingLabel.setContentHuggingPriority(.required, for: .horizontal)
+
         let stack = UIStackView(arrangedSubviews: [title, row, scaleRow, statusLabel, split])
         stack.axis = .vertical
         stack.spacing = 10
@@ -197,6 +241,8 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         // Insert toggles between scale and status.
         stack.insertArrangedSubview(skinnedRow, at: 3)
         stack.insertArrangedSubview(testPoseRow, at: 4)
+        stack.insertArrangedSubview(shadingRow, at: 5)
+        stack.insertArrangedSubview(lightingRow, at: 6)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 12),
@@ -260,6 +306,32 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         tools.setFbxPreviewAutoTestPoseEnabled(on)
         tools.enqueue(.fbxPreviewAutoTestPoseEnabledCommit)
         statusLabel.text = on ? "Test pose enabled." : "Test pose disabled."
+    }
+
+    @objc private func onShadingChanged() {
+        let mode: MotionEditorToolState.FbxPreviewShadingMode = {
+            switch shadingControl.selectedSegmentIndex {
+            case 1: return .litLambert
+            case 2: return .normalDebug
+            default: return .unlitVertexColor
+            }
+        }()
+        tools.setFbxPreviewShadingMode(mode)
+        tools.enqueue(.fbxPreviewShadingModeCommit)
+        statusLabel.text = "Shading updated."
+    }
+
+    @objc private func onLightingChanged() {
+        let preset: MotionEditorToolState.FbxPreviewLightingPreset = {
+            switch lightingControl.selectedSegmentIndex {
+            case 1: return .boostedHeadlight
+            case 2: return .threePointPreview
+            default: return .headlight
+            }
+        }()
+        tools.setFbxPreviewLightingPreset(preset)
+        tools.enqueue(.fbxPreviewLightingPresetCommit)
+        statusLabel.text = "Lighting updated."
     }
 
     // MARK: - Mesh list (UITableView)
@@ -335,6 +407,32 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
 
     private func setTestPoseUI(on: Bool) {
         testPoseSwitch.isOn = on
+    }
+
+    private func setShadingUI(mode: MotionEditorToolState.FbxPreviewShadingMode) {
+        let idx: Int = {
+            switch mode {
+            case .unlitVertexColor: return 0
+            case .litLambert: return 1
+            case .normalDebug: return 2
+            }
+        }()
+        if shadingControl.selectedSegmentIndex != idx {
+            shadingControl.selectedSegmentIndex = idx
+        }
+    }
+
+    private func setLightingUI(preset: MotionEditorToolState.FbxPreviewLightingPreset) {
+        let idx: Int = {
+            switch preset {
+            case .headlight: return 0
+            case .boostedHeadlight: return 1
+            case .threePointPreview: return 2
+            }
+        }()
+        if lightingControl.selectedSegmentIndex != idx {
+            lightingControl.selectedSegmentIndex = idx
+        }
     }
 
     // t in [0,1] -> scale in [0.01, 10] using log mapping.

@@ -210,13 +210,13 @@ enum FBXMeshExtractor {
             }
         }
 
-        // If normals were missing, compute flat normals per triangle.
+        // If normals were missing, fall back to smooth geometric normals.
         var hasNormals = false
         if let layer = normalsLayer {
             hasNormals = !layer.direct.isEmpty
         }
         if !hasNormals {
-            computeFlatNormals(positions: outPos, normalsOut: &outNrm, indices: outIdx)
+            outNrm = computeSmoothNormals(positions: outPos, indices: outIdx)
         } else {
             // Normalize any provided normals (some exporters store unnormalized values).
             for i in 0..<outNrm.count {
@@ -228,6 +228,7 @@ enum FBXMeshExtractor {
                     outNrm[i] = SIMD3<Float>(0, 1, 0)
                 }
             }
+            outNrm = repairImportedNormalsIfNeeded(positions: outPos, normals: outNrm, indices: outIdx)
         }
 
         let mesh = MeshData(
@@ -275,6 +276,89 @@ enum FBXMeshExtractor {
             normalsOut[i1] = nn
             normalsOut[i2] = nn
         }
+    }
+
+    private static func computeSmoothNormals(positions: [SIMD3<Float>], indices: [UInt32]) -> [SIMD3<Float>] {
+        var sums = Array(repeating: SIMD3<Float>(0, 0, 0), count: positions.count)
+        let triCount = indices.count / 3
+        if triCount == 0 {
+            return Array(repeating: SIMD3<Float>(0, 0, 1), count: positions.count)
+        }
+
+        for t in 0..<triCount {
+            let i0 = Int(indices[t * 3 + 0])
+            let i1 = Int(indices[t * 3 + 1])
+            let i2 = Int(indices[t * 3 + 2])
+            if i0 < 0 || i0 >= positions.count || i1 < 0 || i1 >= positions.count || i2 < 0 || i2 >= positions.count {
+                continue
+            }
+            let p0 = positions[i0]
+            let p1 = positions[i1]
+            let p2 = positions[i2]
+            let fn = simd_cross(p1 - p0, p2 - p0)
+            if simd_length_squared(fn) < 1e-16 { continue }
+            sums[i0] += fn
+            sums[i1] += fn
+            sums[i2] += fn
+        }
+
+        for i in sums.indices {
+            let n = sums[i]
+            let len2 = simd_length_squared(n)
+            sums[i] = (len2 > 1e-12) ? (n / sqrt(len2)) : SIMD3<Float>(0, 0, 1)
+        }
+        return sums
+    }
+
+    private static func repairImportedNormalsIfNeeded(
+        positions: [SIMD3<Float>],
+        normals: [SIMD3<Float>],
+        indices: [UInt32]
+    ) -> [SIMD3<Float>] {
+        guard normals.count == positions.count, !normals.isEmpty else { return normals }
+
+        var signedDotSum: Float = 0
+        var absDotSum: Float = 0
+        var samples: Int = 0
+
+        for t in stride(from: 0, to: indices.count - 2, by: 3) {
+            let i0 = Int(indices[t + 0])
+            let i1 = Int(indices[t + 1])
+            let i2 = Int(indices[t + 2])
+            if i0 < 0 || i0 >= positions.count || i1 < 0 || i1 >= positions.count || i2 < 0 || i2 >= positions.count {
+                continue
+            }
+
+            var fn = simd_cross(positions[i1] - positions[i0], positions[i2] - positions[i0])
+            let fnLen2 = simd_length_squared(fn)
+            if fnLen2 < 1e-16 { continue }
+            fn /= sqrt(fnLen2)
+
+            for i in [i0, i1, i2] {
+                let vn = normals[i]
+                let d = simd_dot(fn, vn)
+                if d.isFinite {
+                    signedDotSum += d
+                    absDotSum += abs(d)
+                    samples += 1
+                }
+            }
+        }
+
+        guard samples > 0 else { return normals }
+        let avgSigned = signedDotSum / Float(samples)
+        let avgAbs = absDotSum / Float(samples)
+
+        // Heuristic:
+        // - strongly negative: imported normals are likely flipped globally
+        // - very weak alignment: imported normals are unreliable, fall back to geometric smooth normals
+        if avgSigned < -0.20 {
+            return normals.map { -$0 }
+        }
+        if avgAbs < 0.20 {
+            return computeSmoothNormals(positions: positions, indices: indices)
+        }
+        return normals
     }
 
     // MARK: - Layer parsing

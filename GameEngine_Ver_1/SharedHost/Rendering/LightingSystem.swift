@@ -29,6 +29,32 @@ struct RenderLightingRig: Equatable {
             headlight: .point(color: color, intensity: intensity, range: range)
         )
     }
+
+    static func boostedPreviewHeadlight() -> RenderLightingRig {
+        RenderLightingRig(
+            ambientIntensity: 0.48,
+            worldLights: [],
+            headlight: .point(color: SIMD3<Float>(1, 1, 1), intensity: 2.8, range: 24.0)
+        )
+    }
+
+    static func threePointPreview() -> RenderLightingRig {
+        RenderLightingRig(
+            ambientIntensity: 0.28,
+            worldLights: [
+                .directional(directionWorld: simd_normalize(SIMD3<Float>(0.45, -0.25, 0.86)),
+                             color: SIMD3<Float>(1.00, 0.98, 0.94),
+                             intensity: 1.60),
+                .directional(directionWorld: simd_normalize(SIMD3<Float>(-0.35, 0.40, 0.85)),
+                             color: SIMD3<Float>(0.86, 0.92, 1.00),
+                             intensity: 0.70),
+                .directional(directionWorld: simd_normalize(SIMD3<Float>(-0.15, -0.95, 0.25)),
+                             color: SIMD3<Float>(1.00, 1.00, 1.00),
+                             intensity: 0.45),
+            ],
+            headlight: nil
+        )
+    }
 }
 
 enum RenderLight: Equatable {

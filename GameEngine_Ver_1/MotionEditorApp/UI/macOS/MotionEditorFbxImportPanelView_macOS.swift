@@ -19,6 +19,10 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
 
     private let skinnedCheck = NSButton(checkboxWithTitle: "Skinned Preview", target: nil, action: nil)
     private let testPoseCheck = NSButton(checkboxWithTitle: "Test Pose (auto rotate)", target: nil, action: nil)
+    private let shadingLabel = NSTextField(labelWithString: "Shading")
+    private let shadingPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let lightingLabel = NSTextField(labelWithString: "Lighting")
+    private let lightingPopup = NSPopUpButton(frame: .zero, pullsDown: false)
 
     private final class FbxScaleSlider: NSSlider {
         var onMouseUp: (() -> Void)?
@@ -68,10 +72,22 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
                 self?.setTestPoseUI(on: on)
             }
         }
+        tools.onFbxPreviewShadingModeChanged = { [weak self] mode in
+            DispatchQueue.main.async {
+                self?.setShadingUI(mode: mode)
+            }
+        }
+        tools.onFbxPreviewLightingPresetChanged = { [weak self] preset in
+            DispatchQueue.main.async {
+                self?.setLightingUI(preset: preset)
+            }
+        }
         setLogText(tools.getFbxImportLogText())
         setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
         setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
         setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
+        setShadingUI(mode: tools.getFbxPreviewShadingMode())
+        setLightingUI(preset: tools.getFbxPreviewLightingPreset())
         meshList = tools.getFbxPreviewMeshList()
         selectedMeshIndex = tools.getFbxPreviewSelectedMeshIndex()
         meshTableView.reloadData()
@@ -100,6 +116,12 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         }
         if tools.onFbxPreviewAutoTestPoseEnabledChanged != nil {
             tools.onFbxPreviewAutoTestPoseEnabledChanged = nil
+        }
+        if tools.onFbxPreviewShadingModeChanged != nil {
+            tools.onFbxPreviewShadingModeChanged = nil
+        }
+        if tools.onFbxPreviewLightingPresetChanged != nil {
+            tools.onFbxPreviewLightingPresetChanged = nil
         }
     }
 
@@ -159,6 +181,28 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         togglesRow.spacing = 12
         togglesRow.distribution = .fill
         togglesRow.alignment = .centerY
+
+        shadingLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        shadingPopup.target = self
+        shadingPopup.action = #selector(onShadingChanged)
+        shadingPopup.addItems(withTitles: ["Unlit", "Lit", "Normal Debug"])
+
+        let shadingRow = NSStackView(views: [shadingLabel, shadingPopup])
+        shadingRow.orientation = .horizontal
+        shadingRow.spacing = 10
+        shadingRow.alignment = .centerY
+        shadingLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        lightingLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        lightingPopup.target = self
+        lightingPopup.action = #selector(onLightingChanged)
+        lightingPopup.addItems(withTitles: ["Headlight", "Boosted", "Three Point"])
+
+        let lightingRow = NSStackView(views: [lightingLabel, lightingPopup])
+        lightingRow.orientation = .horizontal
+        lightingRow.spacing = 10
+        lightingRow.alignment = .centerY
+        lightingLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         row.orientation = .horizontal
         row.spacing = 8
@@ -221,6 +265,8 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         stack.addArrangedSubview(row)
         stack.addArrangedSubview(scaleRow)
         stack.addArrangedSubview(togglesRow)
+        stack.addArrangedSubview(shadingRow)
+        stack.addArrangedSubview(lightingRow)
         stack.addArrangedSubview(statusLabel)
         stack.addArrangedSubview(split)
 
@@ -283,6 +329,32 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         tools.setFbxPreviewAutoTestPoseEnabled(on)
         tools.enqueue(.fbxPreviewAutoTestPoseEnabledCommit)
         statusLabel.stringValue = on ? "Test pose enabled." : "Test pose disabled."
+    }
+
+    @objc private func onShadingChanged() {
+        let mode: MotionEditorToolState.FbxPreviewShadingMode = {
+            switch shadingPopup.indexOfSelectedItem {
+            case 1: return .litLambert
+            case 2: return .normalDebug
+            default: return .unlitVertexColor
+            }
+        }()
+        tools.setFbxPreviewShadingMode(mode)
+        tools.enqueue(.fbxPreviewShadingModeCommit)
+        statusLabel.stringValue = "Shading: \(shadingPopup.titleOfSelectedItem ?? "Unlit")"
+    }
+
+    @objc private func onLightingChanged() {
+        let preset: MotionEditorToolState.FbxPreviewLightingPreset = {
+            switch lightingPopup.indexOfSelectedItem {
+            case 1: return .boostedHeadlight
+            case 2: return .threePointPreview
+            default: return .headlight
+            }
+        }()
+        tools.setFbxPreviewLightingPreset(preset)
+        tools.enqueue(.fbxPreviewLightingPresetCommit)
+        statusLabel.stringValue = "Lighting: \(lightingPopup.titleOfSelectedItem ?? "Headlight")"
     }
 
     @objc private func onClearClicked() {
@@ -379,6 +451,32 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
 
     private func setTestPoseUI(on: Bool) {
         testPoseCheck.state = on ? .on : .off
+    }
+
+    private func setShadingUI(mode: MotionEditorToolState.FbxPreviewShadingMode) {
+        let idx: Int = {
+            switch mode {
+            case .unlitVertexColor: return 0
+            case .litLambert: return 1
+            case .normalDebug: return 2
+            }
+        }()
+        if shadingPopup.indexOfSelectedItem != idx {
+            shadingPopup.selectItem(at: idx)
+        }
+    }
+
+    private func setLightingUI(preset: MotionEditorToolState.FbxPreviewLightingPreset) {
+        let idx: Int = {
+            switch preset {
+            case .headlight: return 0
+            case .boostedHeadlight: return 1
+            case .threePointPreview: return 2
+            }
+        }()
+        if lightingPopup.indexOfSelectedItem != idx {
+            lightingPopup.selectItem(at: idx)
+        }
     }
 
     private func sliderTToScale(_ t: Float) -> Float {

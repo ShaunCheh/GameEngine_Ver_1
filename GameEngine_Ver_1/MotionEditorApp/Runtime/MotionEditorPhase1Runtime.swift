@@ -29,6 +29,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewMeshScale: Float = 1.0
     private var fbxPreviewSkinnedEnabled: Bool = false
     private var fbxPreviewAutoTestPoseEnabled: Bool = false
+    private var fbxPreviewShadingMode: MotionEditorToolState.FbxPreviewShadingMode = .litLambert
+    private var fbxPreviewLightingPreset: MotionEditorToolState.FbxPreviewLightingPreset = .boostedHeadlight
     private var fbxPreviewSelectedMeshIndex: Int? = nil
     private struct FbxPreviewMeshEntry {
         var name: String
@@ -175,6 +177,28 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             if case .string(let s) = p { return s }
         }
         return nil
+    }
+
+    private func fbxPreviewMeshShadingMode() -> MeshShadingMode {
+        switch fbxPreviewShadingMode {
+        case .unlitVertexColor:
+            return .unlitVertexColor
+        case .litLambert:
+            return .litLambert
+        case .normalDebug:
+            return .normalDebug
+        }
+    }
+
+    private func fbxPreviewLightingRig() -> RenderLightingRig {
+        switch fbxPreviewLightingPreset {
+        case .headlight:
+            return RenderLightingRig.headlightPoint()
+        case .boostedHeadlight:
+            return RenderLightingRig.boostedPreviewHeadlight()
+        case .threePointPreview:
+            return RenderLightingRig.threePointPreview()
+        }
     }
 
     private struct PanelDragState {
@@ -444,6 +468,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             case .fbxPreviewAutoTestPoseEnabledCommit:
                 fbxPreviewAutoTestPoseEnabled = ctx.tools.getFbxPreviewAutoTestPoseEnabled()
 
+            case .fbxPreviewShadingModeCommit:
+                fbxPreviewShadingMode = ctx.tools.getFbxPreviewShadingMode()
+                ctx.tools.appendFbxImportLogLine("[FBXPreview] shading=\(fbxPreviewShadingMode.rawValue)")
+
+            case .fbxPreviewLightingPresetCommit:
+                fbxPreviewLightingPreset = ctx.tools.getFbxPreviewLightingPreset()
+                ctx.tools.appendFbxImportLogLine("[FBXPreview] lighting=\(fbxPreviewLightingPreset.rawValue)")
+
             case .fbxPreviewSelectMesh(let idx):
                 let clamped: Int? = {
                     if idx < 0 { return nil }
@@ -536,7 +568,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                      .fbxImportClearLog,
                      .fbxPreviewScaleCommit,
                      .fbxPreviewSkinnedEnabledCommit,
-                     .fbxPreviewAutoTestPoseEnabledCommit:
+                     .fbxPreviewAutoTestPoseEnabledCommit,
+                     .fbxPreviewShadingModeCommit,
+                     .fbxPreviewLightingPresetCommit:
                     break
 
                 case .fbxPreviewSelectMesh:
@@ -899,7 +933,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         _ = viewportLayout
 
         let cam = RenderCamera(viewMatrix: orbitRig.viewMatrix, lens: lens)
-        let lighting = RenderLightingRig.headlightPoint()
+        let lighting = fbxPreviewLightingRig()
 
         let selectedChild = selectedChildJointIndex
         let hoveredChild = hoveredChildJointIndex
@@ -1013,9 +1047,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 items.append(
                     RenderItem(
                         mesh: .fbxTemp(name: e.name),
-                        // Use Lambert lighting so the preview keeps its neutral gray debug albedo
-                        // while showing normal-driven surface shading.
-                        shading: .litLambert,
+                        // Preview shading is user-selectable so we can compare pure geometry,
+                        // lit form, and normal orientation without touching importer state.
+                        shading: fbxPreviewMeshShadingMode(),
                         modelMatrix: m,
                         skinningMode: .none,
                         jointMatricesModel: palette,
@@ -1335,6 +1369,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
         tools.appendFbxImportLogLine("[FBXImport] runId=\(runId)")
         tools.appendFbxImportLogLine("[FBXImport] features: zlibArrays=enabled")
+        tools.appendFbxImportLogLine("[FBXPreview] shading=\(fbxPreviewShadingMode.rawValue) lighting=\(fbxPreviewLightingPreset.rawValue) skinned=\(fbxPreviewSkinnedEnabled) testPose=\(fbxPreviewAutoTestPoseEnabled)")
 
         let candidates: [String?] = [
             nil,
@@ -1451,7 +1486,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
                     if fbxImportDiagEnabled, let diag {
                         tools.appendFbxImportLogLine(
-                            "[FBXMeshGate] runId=\(runId) #\(i) include=\(boundsFinite) tempName=\(tempName) geoId=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) boundsMin=\(sum.boundsMin) boundsMax=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)"
+                            "[FBXMeshGate] runId=\(runId) #\(i) include=\(boundsFinite) tempName=\(tempName) geoId=\(sum.geometryId) name=\(sum.geometryName) tris=\(sum.triangleCount) verts=\(sum.vertexCount) pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) boundsMin=\(sum.boundsMin) boundsMax=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) zeroNrm=\(diag.zeroNrm) avgNrmLen=\(String(format: "%.3f", Double(diag.avgNrmLen))) degenerateTris=\(diag.degenerateTris)"
                         )
                         if sum.geometryId == watchGeoId {
                             tools.appendFbxImportLogLine("[FBXWatch] runId=\(runId) hit geometryId=\(watchGeoId) gateInclude=\(boundsFinite) tempName=\(tempName)")
@@ -1459,7 +1494,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     }
                     if !boundsFinite {
                         if let diag {
-                            tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)")
+                            tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) zeroNrm=\(diag.zeroNrm) avgNrmLen=\(String(format: "%.3f", Double(diag.avgNrmLen))) degenerateTris=\(diag.degenerateTris)")
                         } else {
                             tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter)")
                         }
@@ -1468,7 +1503,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         if fbxImportDiagEnabled, let diag {
                             let gpuOk = assets.getOrLoadMeshGPU(resource: .fbxTemp(name: tempName), variant: .rigid) != nil
                             if !gpuOk {
-                                tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) WARN gpuLoadFailed resource=.fbxTemp(name: \"\(tempName)\") pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm)")
+                                tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) WARN gpuLoadFailed resource=.fbxTemp(name: \"\(tempName)\") pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) zeroNrm=\(diag.zeroNrm) avgNrmLen=\(String(format: "%.3f", Double(diag.avgNrmLen)))")
                             }
                         }
 
@@ -1708,7 +1743,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 if fbxImportDiagEnabled, let idx = maxTrisIndex, idx < extractedAll.count {
                     let diag = makeMeshDiag(mesh: extractedAll[idx].mesh)
                     let triCount = max(1, extractedAll[idx].summary.triangleCount)
-                    tools.appendFbxImportLogLine("[FBXMeshDiag] selected nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) degenerateTris=\(diag.degenerateTris)/\(triCount)")
+                    tools.appendFbxImportLogLine("[FBXMeshDiag] selected nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) zeroNrm=\(diag.zeroNrm) avgNrmLen=\(String(format: "%.3f", Double(diag.avgNrmLen))) degenerateTris=\(diag.degenerateTris)/\(triCount)")
                 }
             } catch {
                 tools.appendFbxImportLogLine("[FBXMesh] extract FAILED error=\(error)")
@@ -1900,6 +1935,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private struct MeshDiag {
         var nanPos: Int
         var nanNrm: Int
+        var zeroNrm: Int
+        var avgNrmLen: Float
         var degenerateTris: Int
     }
 
@@ -1910,6 +1947,24 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         let nanPos = mesh.positions.reduce(0) { $0 + (isBad($1) ? 1 : 0) }
         let nanNrm = mesh.normals.reduce(0) { $0 + (isBad($1) ? 1 : 0) }
+        let zeroNrm = mesh.normals.reduce(0) { acc, n in
+            let len2 = simd_length_squared(n)
+            return acc + ((len2.isFinite && len2 < 1e-10) ? 1 : 0)
+        }
+        let avgNrmLen: Float = {
+            guard !mesh.normals.isEmpty else { return 0 }
+            var sum: Float = 0
+            var count: Float = 0
+            for n in mesh.normals {
+                let len = simd_length(n)
+                if len.isFinite {
+                    sum += len
+                    count += 1
+                }
+            }
+            if count <= 0 { return 0 }
+            return sum / count
+        }()
 
         var degenerate = 0
         if mesh.indices.count >= 3 {
@@ -1933,7 +1988,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             }
         }
 
-        return MeshDiag(nanPos: nanPos, nanNrm: nanNrm, degenerateTris: degenerate)
+        return MeshDiag(nanPos: nanPos, nanNrm: nanNrm, zeroNrm: zeroNrm, avgNrmLen: avgNrmLen, degenerateTris: degenerate)
     }
 }
 
