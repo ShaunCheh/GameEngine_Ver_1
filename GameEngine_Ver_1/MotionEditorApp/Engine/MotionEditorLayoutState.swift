@@ -1,6 +1,7 @@
 import CoreGraphics
 
 enum MotionEditorSidebarTool: String, Equatable {
+    case gizmo
     case fbx
 }
 

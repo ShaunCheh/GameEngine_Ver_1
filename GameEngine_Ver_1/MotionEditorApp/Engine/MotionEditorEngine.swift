@@ -47,7 +47,6 @@ final class MotionEditorEngine: ShellEngine {
 #elseif os(macOS)
     private let feedBackend: MacPresentationFeedBackend
     private let controlBackend: MacPresentationControlBackend
-    private var gizmoPanel: MotionEditorGizmoPanelView_macOS?
 #endif
 
     init(
@@ -248,26 +247,11 @@ final class MotionEditorEngine: ShellEngine {
     func bind(view: NSView, window: NSWindow) {
         feedBackend.bind(view: view, window: window)
         controlBackend.bind(window: window, view: view)
-
-        if gizmoPanel == nil {
-            let panel = MotionEditorGizmoPanelView_macOS(tools: tools)
-            panel.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(panel)
-            NSLayoutConstraint.activate([
-                panel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-                panel.topAnchor.constraint(equalTo: view.topAnchor, constant: 56),
-                panel.widthAnchor.constraint(equalToConstant: 280),
-            ])
-            gizmoPanel = panel
-        }
     }
 
     func unbind() {
         feedBackend.unbind()
         controlBackend.bind(window: nil, view: nil)
-
-        gizmoPanel?.removeFromSuperview()
-        gizmoPanel = nil
     }
 #else
     func unbind() {}

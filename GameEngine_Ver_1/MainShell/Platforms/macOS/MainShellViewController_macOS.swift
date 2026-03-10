@@ -27,6 +27,7 @@ final class MainShellViewController_macOS: NSViewController {
     private var gameEngine: EngineRuntimeShellEngine?
     private var editorEngine: MotionEditorEngine?
     private var toolbarView: MotionEditorToolbarView_macOS?
+    private var gizmoPanelContainer: NSView?
     private var fbxPanelContainer: NSView?
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
@@ -277,6 +278,7 @@ final class MainShellViewController_macOS: NSViewController {
             viewportPolicy: .singleFullScreen(.fitNoCrop),
             runtime: MotionEditorPhase1Runtime()
         )
+        eng.layoutState.activateSidebarTool(.gizmo)
         editorEngine = eng
         return eng
     }
@@ -295,6 +297,7 @@ final class MainShellViewController_macOS: NSViewController {
         splitView.setToolbarContentView(nil)
         splitView.setToolbarVisible(false)
         toolbarView = nil
+        gizmoPanelContainer = nil
         fbxPanelContainer = nil
     }
 
@@ -338,10 +341,7 @@ final class MainShellViewController_macOS: NSViewController {
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         toolbar.onSelectTool = { [weak self, weak engine] tool in
             guard let self, let engine else { return }
-            switch tool {
-            case .fbx:
-                self.onToolbarSelectFbx(engine: engine)
-            }
+            self.onToolbarSelectTool(engine: engine, tool: tool)
         }
         toolbar.setActiveTool(engine.layoutState.activeSidebarTool)
         toolbarView = toolbar
@@ -350,11 +350,45 @@ final class MainShellViewController_macOS: NSViewController {
 
     private func currentSidebarPanelContainer(for engine: MotionEditorEngine) -> NSView? {
         switch engine.layoutState.activeSidebarTool {
+        case .gizmo:
+            return ensureGizmoPanelContainer(for: engine)
         case .fbx:
             return ensureFbxPanelContainer(for: engine)
         case nil:
             return nil
         }
+    }
+
+    private func ensureGizmoPanelContainer(for engine: MotionEditorEngine) -> NSView {
+        if let existing = gizmoPanelContainer {
+            return existing
+        }
+
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let panel = MotionEditorGizmoPanelView_macOS(tools: engine.tools)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.onRequestClose = { [weak self, weak engine] in
+            guard let self, let engine else { return }
+            engine.layoutState.closeSidebarPanel()
+            self.configureEditorShell(for: engine, animated: false)
+        }
+        container.addSubview(panel)
+
+        let minH = panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 320)
+        minH.priority = NSLayoutConstraint.Priority.defaultLow
+
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            panel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            panel.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            panel.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
+            minH,
+        ])
+
+        gizmoPanelContainer = container
+        return container
     }
 
     private func ensureFbxPanelContainer(for engine: MotionEditorEngine) -> NSView {
@@ -389,11 +423,23 @@ final class MainShellViewController_macOS: NSViewController {
         return container
     }
 
-    private func onToolbarSelectFbx(engine: MotionEditorEngine) {
-        engine.layoutState.activateSidebarTool(.fbx)
+    private func onToolbarSelectTool(engine: MotionEditorEngine, tool: MotionEditorSidebarTool) {
+        if engine.layoutState.activeSidebarTool == tool, engine.layoutState.isSidebarPanelVisible {
+            engine.layoutState.closeSidebarPanel()
+            configureEditorShell(for: engine, animated: false)
+            return
+        }
+
+        engine.layoutState.activateSidebarTool(tool)
         configureEditorShell(for: engine, animated: false)
-        engine.tools.appendFbxImportLogLine("[UI] tap FBX button")
-        engine.tools.enqueue(.fbxImportRunA2_2A)
+
+        switch tool {
+        case .gizmo:
+            break
+        case .fbx:
+            engine.tools.appendFbxImportLogLine("[UI] tap FBX button")
+            engine.tools.enqueue(.fbxImportRunA2_2A)
+        }
     }
 }
 #endif

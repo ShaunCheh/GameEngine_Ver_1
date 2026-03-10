@@ -4,13 +4,13 @@ import AppKit
 final class MotionEditorToolbarView_macOS: NSView {
     var onSelectTool: ((MotionEditorSidebarTool) -> Void)?
 
+    private let gizmoButton = MotionEditorToolbarView_macOS.makeToolButton(
+        title: "G",
+        toolTip: "Gizmo"
+    )
+
     private let fbxButton: NSButton = {
-        let b = NSButton(title: "FBX", target: nil, action: nil)
-        b.setButtonType(.toggle)
-        b.bezelStyle = .texturedRounded
-        b.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        b.translatesAutoresizingMaskIntoConstraints = false
-        return b
+        MotionEditorToolbarView_macOS.makeToolButton(title: "FBX", toolTip: "FBX")
     }()
 
     override init(frame frameRect: NSRect) {
@@ -24,6 +24,7 @@ final class MotionEditorToolbarView_macOS: NSView {
     }
 
     func setActiveTool(_ tool: MotionEditorSidebarTool?) {
+        gizmoButton.state = (tool == .gizmo) ? .on : .off
         fbxButton.state = (tool == .fbx) ? .on : .off
     }
 
@@ -60,6 +61,10 @@ final class MotionEditorToolbarView_macOS: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(stack)
 
+        gizmoButton.target = self
+        gizmoButton.action = #selector(onGizmoClicked(_:))
+        stack.addArrangedSubview(gizmoButton)
+
         fbxButton.target = self
         fbxButton.action = #selector(onFbxClicked(_:))
         stack.addArrangedSubview(fbxButton)
@@ -70,6 +75,21 @@ final class MotionEditorToolbarView_macOS: NSView {
             stack.topAnchor.constraint(equalTo: effect.topAnchor, constant: 12),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: effect.bottomAnchor, constant: -12),
         ])
+    }
+
+    private static func makeToolButton(title: String, toolTip: String) -> NSButton {
+        let b = NSButton(title: title, target: nil, action: nil)
+        b.setButtonType(.toggle)
+        b.bezelStyle = .texturedRounded
+        b.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        b.toolTip = toolTip
+        b.translatesAutoresizingMaskIntoConstraints = false
+        return b
+    }
+
+    @objc private func onGizmoClicked(_ sender: NSButton) {
+        _ = sender
+        onSelectTool?(.gizmo)
     }
 
     @objc private func onFbxClicked(_ sender: NSButton) {

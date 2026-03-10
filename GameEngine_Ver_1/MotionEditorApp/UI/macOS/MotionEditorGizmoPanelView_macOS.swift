@@ -4,6 +4,8 @@ import AppKit
 final class MotionEditorGizmoPanelView_macOS: NSView {
     private let tools: MotionEditorToolState
 
+    var onRequestClose: (() -> Void)?
+
     private let selectedLabel = NSTextField(labelWithString: "")
     private let pickingControl = NSSegmentedControl(labels: ["A1", "B", "C"], trackingMode: .selectOne, target: nil, action: nil)
     private let facingControl = NSSegmentedControl(labels: ["Local", "Screen"], trackingMode: .selectOne, target: nil, action: nil)
@@ -98,6 +100,18 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         let title = NSTextField(labelWithString: "Gizmo")
         title.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
+        let closeButton = makeButton(title: "Close", action: #selector(onCloseClicked(_:)))
+        let headerSpacer = NSView()
+        headerSpacer.translatesAutoresizingMaskIntoConstraints = false
+        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headerSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let header = NSStackView(views: [title, headerSpacer, closeButton])
+        header.orientation = .horizontal
+        header.spacing = 8
+        header.alignment = .centerY
+        header.distribution = .fill
+
         selectedLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
 
         pickingControl.target = self
@@ -138,7 +152,7 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(stack)
 
-        stack.addArrangedSubview(title)
+        stack.addArrangedSubview(header)
         stack.addArrangedSubview(selectedLabel)
         stack.addArrangedSubview(pickingControl)
         stack.addArrangedSubview(facingControl)
@@ -206,6 +220,18 @@ final class MotionEditorGizmoPanelView_macOS: NSView {
             slider.trailingAnchor.constraint(equalTo: row.trailingAnchor),
         ])
         return row
+    }
+
+    private func makeButton(title: String, action: Selector) -> NSButton {
+        let button = NSButton(title: title, target: self, action: action)
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        return button
+    }
+
+    @objc private func onCloseClicked(_ sender: NSButton) {
+        _ = sender
+        onRequestClose?()
     }
 
     @objc private func onSliderChanged(_ sender: TrackingSlider) {
