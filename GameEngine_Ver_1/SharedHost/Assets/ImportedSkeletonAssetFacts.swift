@@ -13,6 +13,86 @@ struct ImportedSkeletonAssetHandle: Hashable, Equatable, CustomStringConvertible
     var description: String { rawValue }
 }
 
+/// Phase 0: target runtime identity for a skeletal asset.
+///
+/// For now this is only a naming freeze for MotionEditor-side unification work.
+/// The current imported path continues to use `ImportedSkeletonAssetHandle` directly.
+typealias RuntimeSkeletalAssetHandle = ImportedSkeletonAssetHandle
+
+/// Asset-level skeleton facts shared by all meshes of one skeletal asset.
+///
+/// Space contract:
+/// - `jointBindPositionsModel` / `jointBindGlobalsModel` live in the ASSET bind/model space.
+/// - This is the common skeleton truth before any per-mesh bind-space adaptation is applied.
+/// - Per-mesh GPU skinning must not consume these facts directly when the mesh lives in a
+///   different bind/model space; it must first go through `RuntimeMeshSkinningFacts`.
+struct RuntimeSkeletonFacts: Equatable {
+    var jointNodes: [Int]
+    var jointParents: [Int]
+    var jointBindPositionsModel: [SIMD3<Float>]
+    var jointBindGlobalsModel: [simd_float4x4]
+}
+
+/// Per-mesh skinning facts that adapt one asset-level skeleton into the mesh MODEL space.
+///
+/// Space contract:
+/// - `assetToMeshBindTransform` converts an asset-level bind/global joint transform into the
+///   current mesh MODEL bind space.
+/// - For current FBX extraction this is exactly `meshInvBindGlobal`.
+/// - For current GLB assets the expected value is identity because skeleton and mesh already
+///   share the same MODEL space.
+/// - `jointBindGlobalsModel`, `inverseBindMatrices`, and `jointMatricesRestPose` are all in
+///   the mesh MODEL space that the GPU skinning path consumes.
+struct RuntimeMeshSkinningFacts: Equatable {
+    var jointParents: [Int]
+    var assetToMeshBindTransform: simd_float4x4
+    var jointBindGlobalsModel: [simd_float4x4]
+    var inverseBindMatrices: [simd_float4x4]
+    var jointMatricesRestPose: [simd_float4x4]
+}
+
+/// Runtime mesh entry inside a skeletal asset.
+///
+/// Main runtime contract:
+/// - `meshName`
+/// - `meshResource`
+/// - `modelGlobal`
+///
+/// Source-specific ids/names should stay outside this struct or be attached as optional
+/// diagnostics only; they are not part of the runtime consumption contract.
+struct RuntimeSkeletalAssetMeshEntry: Equatable {
+    var meshName: String
+    var meshResource: RenderMeshResource
+    var modelGlobal: simd_float4x4
+}
+
+/// Target runtime skeletal asset contract for MotionEditor-side unification.
+///
+/// Phase 0 intentionally keeps this model small:
+/// - one asset-level skeleton
+/// - many mesh entries
+/// - one per-mesh skinning payload
+///
+/// Explicitly excluded from this contract for now:
+/// - animation clips
+/// - node graphs
+/// - collision proxies / trigger volumes
+/// - ragdoll / gameplay-facing data
+struct RuntimeSkeletalAssetFacts: Equatable {
+    var handle: RuntimeSkeletalAssetHandle
+    var skeleton: RuntimeSkeletonFacts
+    var meshEntries: [RuntimeSkeletalAssetMeshEntry]
+    var skinningByMeshResource: [RenderMeshResource: RuntimeMeshSkinningFacts]
+
+    func meshEntry(for resource: RenderMeshResource) -> RuntimeSkeletalAssetMeshEntry? {
+        meshEntries.first { $0.meshResource == resource }
+    }
+
+    func skinningFacts(for resource: RenderMeshResource) -> RuntimeMeshSkinningFacts? {
+        skinningByMeshResource[resource]
+    }
+}
+
 /// Neutral skeleton facts name for imported assets.
 ///
 /// Phase 0 deliberately reuses the existing, validated glTF debug shape instead of
@@ -67,5 +147,51 @@ struct ImportedSkeletonAssetFacts {
 
     func skinningFacts(for resource: RenderMeshResource) -> ImportedMeshSkinningFacts? {
         skinningByMeshResource[resource]
+    }
+}
+
+extension RuntimeSkeletonFacts {
+    init(debugFacts: ImportedSkeletonDebugFacts) {
+        self.init(
+            jointNodes: debugFacts.jointNodes,
+            jointParents: debugFacts.jointParents,
+            jointBindPositionsModel: debugFacts.jointBindPositionsModel,
+            jointBindGlobalsModel: debugFacts.jointBindGlobalsModel
+        )
+    }
+}
+
+extension RuntimeMeshSkinningFacts {
+    init(importedSkinning: ImportedMeshSkinningCore) {
+        self.init(
+            jointParents: importedSkinning.jointParents,
+            assetToMeshBindTransform: importedSkinning.meshInvBindGlobal,
+            jointBindGlobalsModel: importedSkinning.jointBindGlobalsModel,
+            inverseBindMatrices: importedSkinning.inverseBindMatrices,
+            jointMatricesRestPose: importedSkinning.jointMatricesRestPose
+        )
+    }
+}
+
+extension RuntimeSkeletalAssetMeshEntry {
+    init(importedEntry: ImportedSkeletonAssetMeshEntry) {
+        self.init(
+            meshName: importedEntry.meshName,
+            meshResource: importedEntry.meshResource,
+            modelGlobal: importedEntry.modelGlobal
+        )
+    }
+}
+
+extension RuntimeSkeletalAssetFacts {
+    init(imported: ImportedSkeletonAssetFacts) {
+        self.init(
+            handle: imported.handle,
+            skeleton: RuntimeSkeletonFacts(debugFacts: imported.skeletonDebug),
+            meshEntries: imported.meshEntries.map(RuntimeSkeletalAssetMeshEntry.init(importedEntry:)),
+            skinningByMeshResource: imported.skinningByMeshResource.mapValues {
+                RuntimeMeshSkinningFacts(importedSkinning: $0.skinning)
+            }
+        )
     }
 }
