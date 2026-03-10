@@ -34,6 +34,8 @@ final class MotionEditorEngine: ShellEngine {
 
     private let toolState = MotionEditorToolState()
     var tools: MotionEditorToolState { toolState }
+    private let shellLayoutState = MotionEditorLayoutState()
+    var layoutState: MotionEditorLayoutState { shellLayoutState }
 
     private let runtime: MotionEditorRuntime
 
@@ -46,8 +48,6 @@ final class MotionEditorEngine: ShellEngine {
     private let feedBackend: MacPresentationFeedBackend
     private let controlBackend: MacPresentationControlBackend
     private var gizmoPanel: MotionEditorGizmoPanelView_macOS?
-    private var fbxButton: NSButton?
-    private var fbxPanel: MotionEditorFbxImportPanelView_macOS?
 #endif
 
     init(
@@ -260,44 +260,6 @@ final class MotionEditorEngine: ShellEngine {
             ])
             gizmoPanel = panel
         }
-
-        if fbxButton == nil {
-            let b = NSButton(title: "FBX", target: self, action: #selector(onFbxButtonTapped_macOS(_:)))
-            b.bezelStyle = .texturedRounded
-            b.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-            b.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(b)
-            NSLayoutConstraint.activate([
-                b.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-                b.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
-            ])
-            fbxButton = b
-        }
-
-        if fbxPanel == nil {
-            let p = MotionEditorFbxImportPanelView_macOS(tools: tools)
-            p.translatesAutoresizingMaskIntoConstraints = false
-            p.isHidden = true
-            p.onRequestClose = { [weak self] in
-                self?.fbxPanel?.isHidden = true
-            }
-            view.addSubview(p)
-            let minH = p.heightAnchor.constraint(greaterThanOrEqualToConstant: 320)
-            // Allow the panel to shrink below its preferred minimum if the window is small,
-            // while still preferring a usable height when possible.
-            minH.priority = NSLayoutConstraint.Priority.defaultLow
-
-            NSLayoutConstraint.activate([
-                p.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-                p.topAnchor.constraint(equalTo: view.topAnchor, constant: 56),
-                p.widthAnchor.constraint(equalToConstant: 360),
-
-                // Keep the panel bottom pinned so it tracks window height changes immediately.
-                p.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
-                minH,
-            ])
-            fbxPanel = p
-        }
     }
 
     func unbind() {
@@ -306,18 +268,6 @@ final class MotionEditorEngine: ShellEngine {
 
         gizmoPanel?.removeFromSuperview()
         gizmoPanel = nil
-
-        fbxPanel?.removeFromSuperview()
-        fbxPanel = nil
-        fbxButton?.removeFromSuperview()
-        fbxButton = nil
-    }
-
-    @objc private func onFbxButtonTapped_macOS(_ sender: NSButton) {
-        _ = sender
-        fbxPanel?.isHidden = false
-        tools.appendFbxImportLogLine("[UI] tap FBX button")
-        tools.enqueue(.fbxImportRunA2_2A)
     }
 #else
     func unbind() {}

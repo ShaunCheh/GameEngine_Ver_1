@@ -22,8 +22,11 @@ final class MainShellViewController_macOS: NSViewController {
         return v
     }()
 
+    private let splitView = EditorSplitContainerView_macOS()
+
     private var gameEngine: EngineRuntimeShellEngine?
     private var editorEngine: MotionEditorEngine?
+    private var fbxPanelContainer: NSView?
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
 
@@ -41,24 +44,45 @@ final class MainShellViewController_macOS: NSViewController {
         return b
     }()
 
+    private let fbxButton: NSButton = {
+        let b = NSButton(title: "FBX", target: nil, action: nil)
+        b.bezelStyle = .texturedRounded
+        b.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        b.isHidden = true
+        return b
+    }()
+
     private var focusObservers: [NSObjectProtocol] = []
 
     override func loadView() {
         let root = NSView(frame: mtkView.frame)
         root.wantsLayer = true
-        root.addSubview(mtkView)
+        root.addSubview(splitView)
         root.addSubview(modeButton)
+        root.addSubview(fbxButton)
 
+        splitView.translatesAutoresizingMaskIntoConstraints = false
         mtkView.translatesAutoresizingMaskIntoConstraints = false
         modeButton.translatesAutoresizingMaskIntoConstraints = false
+        fbxButton.translatesAutoresizingMaskIntoConstraints = false
+
+        splitView.metalHostView.addSubview(mtkView)
         NSLayoutConstraint.activate([
-            mtkView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            mtkView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            mtkView.topAnchor.constraint(equalTo: root.topAnchor),
-            mtkView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            mtkView.leadingAnchor.constraint(equalTo: splitView.metalHostView.leadingAnchor),
+            mtkView.trailingAnchor.constraint(equalTo: splitView.metalHostView.trailingAnchor),
+            mtkView.topAnchor.constraint(equalTo: splitView.metalHostView.topAnchor),
+            mtkView.bottomAnchor.constraint(equalTo: splitView.metalHostView.bottomAnchor),
+
+            splitView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            splitView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            splitView.topAnchor.constraint(equalTo: root.topAnchor),
+            splitView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
             modeButton.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
             modeButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+
+            fbxButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            fbxButton.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
         ])
 
         view = root
@@ -72,6 +96,8 @@ final class MainShellViewController_macOS: NSViewController {
 
         modeButton.target = self
         modeButton.action = #selector(onToggleMode)
+        fbxButton.target = self
+        fbxButton.action = #selector(onFbxButtonTapped(_:))
 
         // Long-press menu (macOS): press-and-hold on the floating button.
         let press = NSPressGestureRecognizer(target: self, action: #selector(onModeButtonPressOrRightClick(_:)))
@@ -237,11 +263,13 @@ final class MainShellViewController_macOS: NSViewController {
         case .game:
             guard let eng = ensureGameEngine() else { return }
             mtkView.ingress = eng.inputIngress
-            eng.bind(view: view, window: window)
+            hideEditorShell(animated: true)
+            eng.bind(view: mtkView, window: window)
         case .editor:
             guard let eng = ensureEditorEngine() else { return }
             mtkView.ingress = eng.inputIngress
-            eng.bind(view: view, window: window)
+            configureEditorShell(for: eng, animated: true)
+            eng.bind(view: mtkView, window: window)
         }
     }
 
@@ -275,6 +303,74 @@ final class MainShellViewController_macOS: NSViewController {
     private func terminateEditorEngine() {
         editorEngine?.unbind()
         editorEngine = nil
+        splitView.onPanelWidthChanged = nil
+        splitView.setPanelContentView(nil)
+        splitView.setPanelVisible(false)
+        fbxPanelContainer = nil
+        fbxButton.isHidden = true
+    }
+
+    private func configureEditorShell(for engine: MotionEditorEngine, animated: Bool) {
+        splitView.minPanelWidth = engine.layoutState.fbxPanelMinWidth
+        splitView.maxPanelWidthRatio = engine.layoutState.fbxPanelMaxWidthRatio
+        splitView.onPanelWidthChanged = { [weak engine] width in
+            engine?.layoutState.setFbxPanelWidth(width)
+        }
+        splitView.setPanelWidth(engine.layoutState.fbxPanelWidth)
+        let panelContainer = ensureFbxPanelContainer(for: engine)
+        if panelContainer.superview !== splitView.panelHostView {
+            splitView.setPanelContentView(panelContainer)
+        }
+        splitView.setPanelVisible(engine.layoutState.isFbxPanelVisible, animated: animated)
+        fbxButton.isHidden = false
+    }
+
+    private func hideEditorShell(animated: Bool) {
+        fbxButton.isHidden = true
+        splitView.setPanelVisible(false, animated: animated)
+    }
+
+    private func ensureFbxPanelContainer(for engine: MotionEditorEngine) -> NSView {
+        if let existing = fbxPanelContainer {
+            return existing
+        }
+
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let panel = MotionEditorFbxImportPanelView_macOS(tools: engine.tools)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.onRequestClose = { [weak self, weak engine] in
+            guard let self, let engine else { return }
+            engine.layoutState.setFbxPanelVisible(false)
+            self.configureEditorShell(for: engine, animated: false)
+        }
+        container.addSubview(panel)
+
+        let minH = panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 320)
+        minH.priority = NSLayoutConstraint.Priority.defaultLow
+
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            panel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            panel.topAnchor.constraint(equalTo: container.topAnchor, constant: 56),
+            panel.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
+            minH,
+        ])
+
+        fbxPanelContainer = container
+        return container
+    }
+
+    @objc private func onFbxButtonTapped(_ sender: NSButton) {
+        _ = sender
+        guard coordinator.activeMode == .editor else { return }
+        let engine = editorEngine ?? ensureEditorEngine()
+        guard let engine else { return }
+        engine.layoutState.setFbxPanelVisible(true)
+        configureEditorShell(for: engine, animated: false)
+        engine.tools.appendFbxImportLogLine("[UI] tap FBX button")
+        engine.tools.enqueue(.fbxImportRunA2_2A)
     }
 }
 #endif
