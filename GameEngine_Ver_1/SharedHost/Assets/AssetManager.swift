@@ -34,12 +34,12 @@ final class AssetManager {
     private var meshGpuFailed: Set<MeshGPUKey> = []
 
     // In-memory meshes for import previews (e.g. FBX Phase 1).
-    private var fbxTempMeshes: [String: FBXMeshExtractor.MeshData] = [:]
+    private var fbxMeshes: [String: FBXMeshExtractor.MeshData] = [:]
     // In-memory skinned meshes for import previews (FBX Phase 3).
-    private var fbxTempSkinnedMeshes: [String: FBXSkinningExtractor.SkinnedMeshData] = [:]
+    private var fbxSkinnedMeshes: [String: FBXSkinningExtractor.SkinnedMeshData] = [:]
     // Phase 1 (imported skeletal assets):
     // - Stores the minimal imported mesh+skeleton+skinning facts for MotionEditor.
-    // - Phase 1 keeps GPU mesh identity unchanged (`.fbxTemp(name:)`) and only centralizes facts lookup.
+    // - Phase 1 keeps GPU mesh identity unchanged (`.fbx(name:)`) and only centralizes facts lookup.
     private var importedSkeletonAssets: [ImportedSkeletonAssetHandle: ImportedSkeletonAssetFacts] = [:]
     private var importedSkeletonAssetHandleByMeshResource: [RenderMeshResource: ImportedSkeletonAssetHandle] = [:]
     // Phase 2 (runtime skeletal assets):
@@ -134,20 +134,20 @@ final class AssetManager {
         }
     }
 
-    /// Register (or replace) an in-memory mesh for `RenderMeshResource.fbxTemp(name:)`.
+    /// Register (or replace) an in-memory mesh for `RenderMeshResource.fbx(name:)`.
     /// This invalidates any cached GPU buffers for that key.
-    func setFbxTempMesh(name: String, mesh: FBXMeshExtractor.MeshData) {
-        fbxTempMeshes[name] = mesh
-        let key = MeshGPUKey(resource: .fbxTemp(name: name), variant: .rigid)
+    func setFbxMesh(name: String, mesh: FBXMeshExtractor.MeshData) {
+        fbxMeshes[name] = mesh
+        let key = MeshGPUKey(resource: .fbx(name: name), variant: .rigid)
         meshGpuCache[key] = nil
         meshGpuFailed.remove(key)
     }
 
-    /// Register (or replace) an in-memory SKINNED mesh for `RenderMeshResource.fbxTemp(name:)`.
+    /// Register (or replace) an in-memory SKINNED mesh for `RenderMeshResource.fbx(name:)`.
     /// This invalidates any cached GPU buffers for the `.skinned` variant.
-    func setFbxTempSkinnedMesh(name: String, mesh: FBXSkinningExtractor.SkinnedMeshData) {
-        fbxTempSkinnedMeshes[name] = mesh
-        let key = MeshGPUKey(resource: .fbxTemp(name: name), variant: .skinned)
+    func setFbxSkinnedMesh(name: String, mesh: FBXSkinningExtractor.SkinnedMeshData) {
+        fbxSkinnedMeshes[name] = mesh
+        let key = MeshGPUKey(resource: .fbx(name: name), variant: .skinned)
         meshGpuCache[key] = nil
         meshGpuFailed.remove(key)
     }
@@ -156,7 +156,7 @@ final class AssetManager {
     ///
     /// Phase 1 scope:
     /// - centralize imported skeleton + per-mesh skinning facts for MotionEditor
-    /// - keep existing `.fbxTemp(name:)` GPU mesh identity unchanged
+    /// - keep existing `.fbx(name:)` GPU mesh identity unchanged
     func setImportedSkeletonAsset(_ asset: ImportedSkeletonAssetFacts) {
         if let previous = importedSkeletonAssets[asset.handle] {
             for entry in previous.meshEntries {
@@ -705,10 +705,10 @@ final class AssetManager {
                                               vertexLabel: "Mesh.GLB.Skinned.Vertices", indexLabel: "Mesh.GLB.Skinned.Indices")
             }
 
-        case .fbxTemp(let name):
+        case .fbx(let name):
             switch variant {
             case .rigid:
-                guard let mesh = fbxTempMeshes[name] else { return nil }
+                guard let mesh = fbxMeshes[name] else { return nil }
                 guard mesh.positions.count == mesh.normals.count, !mesh.positions.isEmpty else { return nil }
 
                 let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
@@ -718,10 +718,10 @@ final class AssetManager {
                     vertices.append(VertexPCN(position: mesh.positions[i], color: albedo, normal: mesh.normals[i]))
                 }
                 return makeMeshBuffers(vertices: vertices, indices: mesh.indices,
-                                       vertexLabel: "Mesh.FBXTemp.Vertices", indexLabel: "Mesh.FBXTemp.Indices")
+                                       vertexLabel: "Mesh.FBX.Vertices", indexLabel: "Mesh.FBX.Indices")
 
             case .skinned:
-                guard let mesh = fbxTempSkinnedMeshes[name] else { return nil }
+                guard let mesh = fbxSkinnedMeshes[name] else { return nil }
                 guard mesh.positions.count == mesh.normals.count,
                       mesh.positions.count == mesh.joints0.count,
                       mesh.positions.count == mesh.weights0.count,
@@ -738,7 +738,7 @@ final class AssetManager {
                                                   weights0: mesh.weights0[i]))
                 }
                 return makeMeshBuffersSkinned(vertices: vertices, indices: mesh.indices,
-                                              vertexLabel: "Mesh.FBXTemp.Skinned.Vertices", indexLabel: "Mesh.FBXTemp.Skinned.Indices")
+                                              vertexLabel: "Mesh.FBX.Skinned.Vertices", indexLabel: "Mesh.FBX.Skinned.Indices")
             }
         }
     }

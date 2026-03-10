@@ -108,7 +108,7 @@ typealias ImportedMeshSkinningCore = FBXSkinningExtractor.SkinningData
 struct ImportedSkeletonAssetMeshEntry: Equatable {
     /// Stable display/debug name for the mesh entry.
     var meshName: String
-    /// Existing GPU mesh identity. Phase 0 keeps using `.fbxTemp(name:)`.
+    /// Existing GPU mesh identity. Phase 0 keeps using `.fbx(name:)`.
     var meshResource: RenderMeshResource
     /// Source FBX Geometry id.
     var geometryId: Int64

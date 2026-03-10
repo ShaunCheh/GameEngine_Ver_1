@@ -517,7 +517,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     }
 
     private func fbxPreviewResource(named name: String) -> RenderMeshResource {
-        .fbxTemp(name: name)
+        .fbx(name: name)
     }
 
     private func fbxPreviewResource(for entry: FbxPreviewMeshEntry) -> RenderMeshResource {
@@ -2080,12 +2080,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                             tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) SKIP nonFiniteBounds min=\(sum.boundsMin) max=\(sum.boundsMax) center=\(localCenter)")
                         }
                     } else {
-                        assets.setFbxTempMesh(name: tempName, mesh: one.mesh)
+                        assets.setFbxMesh(name: tempName, mesh: one.mesh)
                         let resource = fbxPreviewResource(named: tempName)
                         if fbxImportDiagEnabled, let diag {
                             let gpuOk = assets.getOrLoadMeshGPU(resource: resource, variant: .rigid) != nil
                             if !gpuOk {
-                                tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) WARN gpuLoadFailed resource=.fbxTemp(name: \"\(tempName)\") pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) zeroNrm=\(diag.zeroNrm) avgNrmLen=\(String(format: "%.3f", Double(diag.avgNrmLen)))")
+                                tools.appendFbxImportLogLine("[FBXMesh] runId=\(runId) #\(i) WARN gpuLoadFailed resource=.fbx(name: \"\(tempName)\") pos=\(one.mesh.positions.count) nrm=\(one.mesh.normals.count) idx=\(one.mesh.indices.count) nanPos=\(diag.nanPos) nanNrm=\(diag.nanNrm) zeroNrm=\(diag.zeroNrm) avgNrmLen=\(String(format: "%.3f", Double(diag.avgNrmLen)))")
                             }
                         }
 
@@ -2103,7 +2103,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                                     geometryId: sum.geometryId,
                                     skeleton: skel
                                 )
-                                assets.setFbxTempSkinnedMesh(name: tempName, mesh: skinnedMesh)
+                                assets.setFbxSkinnedMesh(name: tempName, mesh: skinnedMesh)
                                 importedSkinningByMeshResource[resource] = ImportedMeshSkinningFacts(
                                     meshResource: resource,
                                     geometryId: sum.geometryId,
@@ -2283,7 +2283,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 tools.setFbxPreviewSelectedMeshIndex(selected)
                 if let s = selected, s >= 0, s < fbxPreviewMeshes.count {
                     fbxPreviewMeshName = fbxPreviewMeshes[s].name
-                    tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(s) resource=.fbxTemp(name: \"\(fbxPreviewMeshes[s].name)\")")
+                    tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(s) resource=.fbx(name: \"\(fbxPreviewMeshes[s].name)\")")
                     let selectedEntry = fbxPreviewMeshes[s]
                     if let selectedSkin = importedDiagnosticSkinning(for: fbxPreviewResource(for: selectedEntry), assets: assets) {
                         fbxLogImportedSkinDiagnostics(

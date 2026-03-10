@@ -10,7 +10,7 @@ enum RenderMeshResource: Hashable {
     /// glTF binary container.
     case glb(name: String)
     /// In-memory mesh uploaded via `AssetManager` (used for FBX Phase 1 preview).
-    case fbxTemp(name: String)
+    case fbx(name: String)
 }
 
 /// How the main mesh should be shaded.

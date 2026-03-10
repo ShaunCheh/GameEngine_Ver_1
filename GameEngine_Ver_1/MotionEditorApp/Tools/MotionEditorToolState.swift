@@ -46,7 +46,7 @@ final class MotionEditorToolState {
 
     struct FbxPreviewMeshListItem: Equatable {
         var index: Int
-        /// `RenderMeshResource.fbxTemp(name:)` name.
+        /// `RenderMeshResource.fbx(name:)` name.
         var resourceName: String
         /// Human-readable label shown in the panel (e.g. includes Model name).
         var displayName: String
