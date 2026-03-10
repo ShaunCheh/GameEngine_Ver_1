@@ -238,16 +238,14 @@ final class AssetManager {
         return importedSkeletonAssets[handle]?.skeletonDebug
     }
 
-    func getImportedSkeletonDebugFactsAdaptedToMesh(for meshResource: RenderMeshResource) -> ImportedSkeletonDebugFacts? {
-        guard let handle = importedSkeletonAssetHandleByMeshResource[meshResource],
-              let asset = importedSkeletonAssets[handle],
-              let skinFacts = asset.skinningFacts(for: meshResource) else { return nil }
-
-        let skeleton = asset.skeletonDebug
-        let skin = RuntimeMeshSkinningFacts(importedSkinning: skinFacts.skinning)
+    private func makeRuntimeSkeletonDebugFactsAdaptedToMesh(
+        skeleton: RuntimeSkeletonFacts,
+        skin: RuntimeMeshSkinningFacts
+    ) -> ImportedSkeletonDebugFacts? {
         let jointCount = skeleton.jointParents.count
         guard jointCount > 0,
               skeleton.jointBindGlobalsModel.count == jointCount,
+              skeleton.jointBindPositionsModel.count == jointCount,
               skin.jointParents.count == jointCount,
               skin.inverseBindMatrices.count == jointCount,
               skin.jointMatricesRestPose.count == jointCount else {
@@ -271,6 +269,16 @@ final class AssetManager {
             jointBindGlobalsModel: jointBindGlobalsModel,
             inverseBindMatrices: skin.inverseBindMatrices,
             jointMatricesRestPose: skin.jointMatricesRestPose
+        )
+    }
+
+    func getImportedSkeletonDebugFactsAdaptedToMesh(for meshResource: RenderMeshResource) -> ImportedSkeletonDebugFacts? {
+        guard let handle = importedSkeletonAssetHandleByMeshResource[meshResource],
+              let asset = importedSkeletonAssets[handle],
+              let skinFacts = asset.skinningFacts(for: meshResource) else { return nil }
+        return makeRuntimeSkeletonDebugFactsAdaptedToMesh(
+            skeleton: RuntimeSkeletonFacts(debugFacts: asset.skeletonDebug),
+            skin: RuntimeMeshSkinningFacts(importedSkinning: skinFacts.skinning)
         )
     }
 
@@ -365,6 +373,17 @@ final class AssetManager {
     func getOrLoadRuntimeSkeletalAsset(for meshResource: RenderMeshResource) -> RuntimeSkeletalAssetFacts? {
         guard let handle = getRuntimeSkeletalAssetHandle(for: meshResource) else { return nil }
         return getOrLoadRuntimeSkeletalAsset(handle: handle)
+    }
+
+    func getOrLoadRuntimeSkeletonDebugFactsAdaptedToMesh(for meshResource: RenderMeshResource) -> ImportedSkeletonDebugFacts? {
+        guard let asset = getOrLoadRuntimeSkeletalAsset(for: meshResource),
+              let skin = asset.skinningFacts(for: meshResource) else {
+            return nil
+        }
+        return makeRuntimeSkeletonDebugFactsAdaptedToMesh(
+            skeleton: asset.skeleton,
+            skin: skin
+        )
     }
 
     func getOrLoadRuntimeMeshSkinningFacts(for meshResource: RenderMeshResource) -> RuntimeMeshSkinningFacts? {

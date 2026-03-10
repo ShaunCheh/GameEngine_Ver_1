@@ -52,7 +52,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     // - only for import-time registration, diagnostics, and temporary post-import visualization
     // - normal frame paths should query imported facts via AssetManager
     private var fbxPreviewSkinSourceDiagByTempName: [String: [String]] = [:]
-    private var fbxImportedAssetHandle: ImportedSkeletonAssetHandle? = nil
+    private var fbxImportedAssetHandle: RuntimeSkeletalAssetHandle? = nil
     // Phase 3 debug: dynamic rotation-arm endpoint sampling (per temp mesh).
     // We sample a small set of vertices and skin them on CPU using the same palette used by GPU,
     // to produce a stable "animated center" for the rotation arm.
@@ -513,9 +513,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return (idx, entry, resource, modelMatrix)
     }
 
-    private func currentImportedSkeletonAsset(assets: AssetManager) -> ImportedSkeletonAssetFacts? {
+    private func currentRuntimeSkeletalAsset(assets: AssetManager) -> RuntimeSkeletalAssetFacts? {
         guard let handle = fbxImportedAssetHandle else { return nil }
-        return assets.getImportedSkeletonAsset(handle: handle)
+        return assets.getOrLoadRuntimeSkeletalAsset(handle: handle)
     }
 
     private func runtimeMeshSkinning(
@@ -529,16 +529,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         for resource: RenderMeshResource,
         assets: AssetManager
     ) -> FBXSkinningExtractor.SkinningData? {
-        currentImportedSkeletonAsset(assets: assets)?.skinningFacts(for: resource)?.skinning
-            ?? assets.getImportedMeshSkinningFacts(for: resource)?.skinning
+        assets.getImportedMeshSkinningFacts(for: resource)?.skinning
     }
 
-    private func importedSkeletonDebug(assets: AssetManager) -> ImportedSkeletonDebugFacts? {
-        currentImportedSkeletonAsset(assets: assets)?.skeletonDebug
+    private func runtimeSkeletonFacts(assets: AssetManager) -> RuntimeSkeletonFacts? {
+        currentRuntimeSkeletalAsset(assets: assets)?.skeleton
     }
 
-    private func importedSkeletonLines(assets: AssetManager) -> GltfSkeletonLoader.SkeletonLines? {
-        guard let skel = importedSkeletonDebug(assets: assets),
+    private func runtimeSkeletonLines(assets: AssetManager) -> GltfSkeletonLoader.SkeletonLines? {
+        guard let skel = runtimeSkeletonFacts(assets: assets),
               !skel.jointParents.isEmpty,
               skel.jointParents.count == skel.jointBindPositionsModel.count else { return nil }
         return GltfSkeletonLoader.SkeletonLines(
@@ -547,8 +546,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         )
     }
 
-    private func importedSkeletonRestGlobals(assets: AssetManager) -> [simd_float4x4] {
-        importedSkeletonDebug(assets: assets)?.jointBindGlobalsModel ?? []
+    private func runtimeSkeletonRestGlobals(assets: AssetManager) -> [simd_float4x4] {
+        runtimeSkeletonFacts(assets: assets)?.jointBindGlobalsModel ?? []
     }
 
     private func importedAnimatedGlobalsFromMeshPalette(
@@ -769,13 +768,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         _ = gizmoController.ensureSkeletonLoadedIfNeeded(
             assets: ctx.assets,
-            resource: .glb(name: "fbx-nier"),
-            fallbackResourceName: "fbx-nier"
+            resource: .glb(name: "fbx-nier")
         )
         _ = gizmoController.ensureSkeletonLinesLoadedIfNeeded(
             assets: ctx.assets,
-            resource: .glb(name: "fbx-nier"),
-            fallbackResourceName: "fbx-nier"
+            resource: .glb(name: "fbx-nier")
         )
         gizmoController.ensureEditPoseCaches()
         if gizmoController.paletteJointMatricesModel == nil {
@@ -887,7 +884,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
                     // Phase2: global rest joint position (FBX global rest space). In debug rendering, we apply scale only.
                     let j2Global: SIMD3<Float> = {
-                        guard let skel2 = importedSkeletonLines(assets: ctx.assets),
+                        guard let skel2 = runtimeSkeletonLines(assets: ctx.assets),
                               skel2.jointPositionsModel.indices.contains(1) else { return SIMD3<Float>(0, 0, 0) }
                         return skel2.jointPositionsModel[1]
                     }()
@@ -1621,8 +1618,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return items
         }()
 
-        let importedSkeletonLinesModel = importedSkeletonLines(assets: assets)
-        let importedSkeletonRestGlobalsModel = importedSkeletonRestGlobals(assets: assets)
+        let importedSkeletonLinesModel = runtimeSkeletonLines(assets: assets)
+        let importedSkeletonRestGlobalsModel = runtimeSkeletonRestGlobals(assets: assets)
 
         let fbxGlobalSkeletonLinesWorld: [RenderLineVertex] = {
             guard let skel = importedSkeletonLinesModel else { return [] }

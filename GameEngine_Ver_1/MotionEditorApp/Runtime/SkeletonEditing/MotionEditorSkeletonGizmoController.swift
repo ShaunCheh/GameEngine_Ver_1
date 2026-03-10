@@ -85,68 +85,49 @@ final class MotionEditorSkeletonGizmoController {
         return max(1e-4, (sx + sy + sz) / 3)
     }
 
-    func ensureSkeletonLoadedIfNeeded(assets: AssetManager, resourceName: String) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
-        updateSkeletonSourceIfNeeded(.glb(resourceName))
-        if cachedSkeleton == nil {
-            cachedSkeleton = assets.getOrLoadSkeletonDebugData(resourceName: resourceName)
+    private func skeletonSourceKey(for resource: RenderMeshResource) -> SkeletonSourceKey {
+        switch resource {
+        case .glb(let name):
+            return .glb(name)
+        default:
+            return .imported(resource)
         }
-        return cachedSkeleton
-    }
-
-    func ensureSkeletonLinesLoadedIfNeeded(assets: AssetManager, resourceName: String) -> GltfSkeletonLoader.SkeletonLines? {
-        updateSkeletonSourceIfNeeded(.glb(resourceName))
-        if cachedSkeletonLines == nil {
-            cachedSkeletonLines = assets.getOrLoadSkeletonLines(resourceName: resourceName)
-        }
-        return cachedSkeletonLines
     }
 
     func ensureSkeletonLoadedIfNeeded(
         assets: AssetManager,
-        resource: RenderMeshResource,
-        fallbackResourceName: String? = nil
+        resource: RenderMeshResource
     ) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
-        if assets.getImportedSkeletonAssetHandle(for: resource) != nil,
-           let imported = assets.getImportedSkeletonDebugFactsAdaptedToMesh(for: resource) {
-            updateSkeletonSourceIfNeeded(.imported(resource))
-            if cachedSkeleton == nil {
-                cachedSkeleton = imported
-            }
-            if cachedSkeletonLines == nil {
-                cachedSkeletonLines = skeletonLines(from: imported)
-            }
-            return cachedSkeleton
-        }
-
-        guard let fallbackResourceName else {
+        guard let skeleton = assets.getOrLoadRuntimeSkeletonDebugFactsAdaptedToMesh(for: resource) else {
             clearLoadedSkeletonCache()
             return nil
         }
-        return ensureSkeletonLoadedIfNeeded(assets: assets, resourceName: fallbackResourceName)
+        updateSkeletonSourceIfNeeded(skeletonSourceKey(for: resource))
+        if cachedSkeleton == nil {
+            cachedSkeleton = skeleton
+        }
+        if cachedSkeletonLines == nil {
+            cachedSkeletonLines = skeletonLines(from: skeleton)
+        }
+        return cachedSkeleton
     }
 
     func ensureSkeletonLinesLoadedIfNeeded(
         assets: AssetManager,
-        resource: RenderMeshResource,
-        fallbackResourceName: String? = nil
+        resource: RenderMeshResource
     ) -> GltfSkeletonLoader.SkeletonLines? {
-        if assets.getImportedSkeletonAssetHandle(for: resource) != nil,
-           let imported = assets.getImportedSkeletonDebugFactsAdaptedToMesh(for: resource) {
-            updateSkeletonSourceIfNeeded(.imported(resource))
-            if cachedSkeleton == nil {
-                cachedSkeleton = imported
-            }
-            if cachedSkeletonLines == nil {
-                cachedSkeletonLines = skeletonLines(from: imported)
-            }
-            return cachedSkeletonLines
-        }
-
-        guard let fallbackResourceName else {
+        guard let skeleton = assets.getOrLoadRuntimeSkeletonDebugFactsAdaptedToMesh(for: resource) else {
             clearLoadedSkeletonCache()
             return nil
         }
-        return ensureSkeletonLinesLoadedIfNeeded(assets: assets, resourceName: fallbackResourceName)
+        updateSkeletonSourceIfNeeded(skeletonSourceKey(for: resource))
+        if cachedSkeleton == nil {
+            cachedSkeleton = skeleton
+        }
+        if cachedSkeletonLines == nil {
+            cachedSkeletonLines = skeletonLines(from: skeleton)
+        }
+        return cachedSkeletonLines
     }
 
     func resolveGizmoJointIndex(selectedChild: Int) -> Int {

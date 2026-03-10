@@ -943,9 +943,7 @@ final class Renderer {
     }
 
     private func getOrLoadSkeletonDebugData(_ resource: RenderMeshResource) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
-        if let imported = assets.getImportedSkeletonDebugFactsAdaptedToMesh(for: resource) { return imported }
-        guard case .glb(let name) = resource else { return nil }
-        return assets.getOrLoadSkeletonDebugData(resourceName: name)
+        assets.getOrLoadRuntimeSkeletonDebugFactsAdaptedToMesh(for: resource)
     }
 
     private func getOrLoadRestPoseJointMatrices(_ resource: RenderMeshResource) -> [simd_float4x4] {
