@@ -42,6 +42,12 @@ final class AssetManager {
     // - Phase 1 keeps GPU mesh identity unchanged (`.fbxTemp(name:)`) and only centralizes facts lookup.
     private var importedSkeletonAssets: [ImportedSkeletonAssetHandle: ImportedSkeletonAssetFacts] = [:]
     private var importedSkeletonAssetHandleByMeshResource: [RenderMeshResource: ImportedSkeletonAssetHandle] = [:]
+    // Phase 2 (runtime skeletal assets):
+    // - Unifies imported FBX and GLB under one MotionEditor-facing skeletal asset model.
+    // - Imported assets are mirrored into this cache on registration.
+    // - GLB assets are built lazily from existing glTF loaders and cached by a synthetic handle.
+    private var runtimeSkeletalAssets: [RuntimeSkeletalAssetHandle: RuntimeSkeletalAssetFacts] = [:]
+    private var runtimeSkeletalAssetHandleByMeshResource: [RenderMeshResource: RuntimeSkeletalAssetHandle] = [:]
 
     // GLB blob + chunk caches (Scheme C Phase B).
     private var blobCache: [AssetBlobKey: Data] = [:]
@@ -164,13 +170,28 @@ final class AssetManager {
                 }
             }
         }
+        if let previousRuntime = runtimeSkeletalAssets[asset.handle] {
+            for entry in previousRuntime.meshEntries {
+                if runtimeSkeletalAssetHandleByMeshResource[entry.meshResource] == asset.handle {
+                    runtimeSkeletalAssetHandleByMeshResource.removeValue(forKey: entry.meshResource)
+                }
+            }
+            for resource in previousRuntime.skinningByMeshResource.keys {
+                if runtimeSkeletalAssetHandleByMeshResource[resource] == asset.handle {
+                    runtimeSkeletalAssetHandleByMeshResource.removeValue(forKey: resource)
+                }
+            }
+        }
 
         importedSkeletonAssets[asset.handle] = asset
+        runtimeSkeletalAssets[asset.handle] = RuntimeSkeletalAssetFacts(imported: asset)
         for entry in asset.meshEntries {
             importedSkeletonAssetHandleByMeshResource[entry.meshResource] = asset.handle
+            runtimeSkeletalAssetHandleByMeshResource[entry.meshResource] = asset.handle
         }
         for resource in asset.skinningByMeshResource.keys {
             importedSkeletonAssetHandleByMeshResource[resource] = asset.handle
+            runtimeSkeletalAssetHandleByMeshResource[resource] = asset.handle
         }
     }
 
@@ -184,6 +205,18 @@ final class AssetManager {
         for resource in previous.skinningByMeshResource.keys {
             if importedSkeletonAssetHandleByMeshResource[resource] == handle {
                 importedSkeletonAssetHandleByMeshResource.removeValue(forKey: resource)
+            }
+        }
+        if let previousRuntime = runtimeSkeletalAssets.removeValue(forKey: handle) {
+            for entry in previousRuntime.meshEntries {
+                if runtimeSkeletalAssetHandleByMeshResource[entry.meshResource] == handle {
+                    runtimeSkeletalAssetHandleByMeshResource.removeValue(forKey: entry.meshResource)
+                }
+            }
+            for resource in previousRuntime.skinningByMeshResource.keys {
+                if runtimeSkeletalAssetHandleByMeshResource[resource] == handle {
+                    runtimeSkeletalAssetHandleByMeshResource.removeValue(forKey: resource)
+                }
             }
         }
     }
@@ -257,17 +290,15 @@ final class AssetManager {
         return importedSkeletonAssets[handle]?.skinningFacts(for: meshResource)
     }
 
-    func getOrLoadRuntimeMeshSkinningFacts(for meshResource: RenderMeshResource) -> RuntimeMeshSkinningFacts? {
-        if let imported = getImportedMeshSkinningFacts(for: meshResource) {
-            return RuntimeMeshSkinningFacts(importedSkinning: imported.skinning)
-        }
+    private func runtimeSkeletalAssetHandleForGlb(name: String) -> RuntimeSkeletalAssetHandle {
+        RuntimeSkeletalAssetHandle(rawValue: "glb:\(name)")
+    }
 
-        guard case .glb(let name) = meshResource,
-              let skeletonDebug = getOrLoadSkeletonDebugData(resourceName: name),
+    private func buildRuntimeSkeletalAssetFactsForGlb(name: String) -> RuntimeSkeletalAssetFacts? {
+        guard let skeletonDebug = getOrLoadSkeletonDebugData(resourceName: name),
               let skinning = getOrLoadSkinningData(resourceName: name) else {
             return nil
         }
-
         let jointCount = skeletonDebug.jointParents.count
         guard jointCount > 0,
               skeletonDebug.jointBindGlobalsModel.count == jointCount,
@@ -276,10 +307,68 @@ final class AssetManager {
             return nil
         }
 
-        return RuntimeMeshSkinningFacts(
-            gltfSkinning: skinning,
-            skeletonDebug: skeletonDebug
+        let resource: RenderMeshResource = .glb(name: name)
+        let handle = runtimeSkeletalAssetHandleForGlb(name: name)
+        return RuntimeSkeletalAssetFacts(
+            handle: handle,
+            skeleton: RuntimeSkeletonFacts(debugFacts: skeletonDebug),
+            // Current MotionEditor GLB path consumes one merged mesh resource per GLB.
+            meshEntries: [
+                RuntimeSkeletalAssetMeshEntry(
+                    meshName: name,
+                    meshResource: resource,
+                    modelGlobal: matrix_identity_float4x4
+                )
+            ],
+            skinningByMeshResource: [
+                resource: RuntimeMeshSkinningFacts(
+                    gltfSkinning: skinning,
+                    skeletonDebug: skeletonDebug
+                )
+            ]
         )
+    }
+
+    func getRuntimeSkeletalAssetHandle(for meshResource: RenderMeshResource) -> RuntimeSkeletalAssetHandle? {
+        if let handle = runtimeSkeletalAssetHandleByMeshResource[meshResource] {
+            return handle
+        }
+        guard case .glb(let name) = meshResource else { return nil }
+        let handle = runtimeSkeletalAssetHandleForGlb(name: name)
+        runtimeSkeletalAssetHandleByMeshResource[meshResource] = handle
+        return handle
+    }
+
+    func getOrLoadRuntimeSkeletalAsset(handle: RuntimeSkeletalAssetHandle) -> RuntimeSkeletalAssetFacts? {
+        if let cached = runtimeSkeletalAssets[handle] {
+            return cached
+        }
+        let prefix = "glb:"
+        guard handle.rawValue.hasPrefix(prefix) else {
+            return nil
+        }
+        let name = String(handle.rawValue.dropFirst(prefix.count))
+        guard !name.isEmpty,
+              let built = buildRuntimeSkeletalAssetFactsForGlb(name: name) else {
+            return nil
+        }
+        runtimeSkeletalAssets[handle] = built
+        for entry in built.meshEntries {
+            runtimeSkeletalAssetHandleByMeshResource[entry.meshResource] = handle
+        }
+        for resource in built.skinningByMeshResource.keys {
+            runtimeSkeletalAssetHandleByMeshResource[resource] = handle
+        }
+        return built
+    }
+
+    func getOrLoadRuntimeSkeletalAsset(for meshResource: RenderMeshResource) -> RuntimeSkeletalAssetFacts? {
+        guard let handle = getRuntimeSkeletalAssetHandle(for: meshResource) else { return nil }
+        return getOrLoadRuntimeSkeletalAsset(handle: handle)
+    }
+
+    func getOrLoadRuntimeMeshSkinningFacts(for meshResource: RenderMeshResource) -> RuntimeMeshSkinningFacts? {
+        getOrLoadRuntimeSkeletalAsset(for: meshResource)?.skinningFacts(for: meshResource)
     }
 
     /// Load a raw asset blob (Data) via locator + IO and cache it.
@@ -445,6 +534,8 @@ final class AssetManager {
         meshGpuFailed.removeAll(keepingCapacity: true)
         importedSkeletonAssets.removeAll(keepingCapacity: true)
         importedSkeletonAssetHandleByMeshResource.removeAll(keepingCapacity: true)
+        runtimeSkeletalAssets.removeAll(keepingCapacity: true)
+        runtimeSkeletalAssetHandleByMeshResource.removeAll(keepingCapacity: true)
 
         blobCache.removeAll(keepingCapacity: true)
         blobFailed.removeAll(keepingCapacity: true)
