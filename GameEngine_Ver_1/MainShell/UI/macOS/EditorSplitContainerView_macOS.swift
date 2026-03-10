@@ -2,12 +2,25 @@
 import AppKit
 
 /// Desktop editor split container:
+/// - fixed-width toolbar on the left
+/// - optional side panel in the middle
 /// - render surface on the right
-/// - optional side panel on the left
-/// - draggable divider that changes the panel width
+/// - draggable divider that changes only the panel width
 final class EditorSplitContainerView_macOS: NSView {
-    let metalHostView = NSView()
+    let toolbarHostView = NSView()
     let panelHostView = NSView()
+    let metalHostView = NSView()
+
+    var toolbarWidth: CGFloat {
+        get { _toolbarWidth }
+        set {
+            let clamped = max(1, newValue)
+            if abs(_toolbarWidth - clamped) <= 0.5 { return }
+            _toolbarWidth = clamped
+            toolbarWidthConstraint?.constant = clamped
+            needsLayout = true
+        }
+    }
 
     var minPanelWidth: CGFloat {
         get { _minPanelWidth }
@@ -45,15 +58,19 @@ final class EditorSplitContainerView_macOS: NSView {
     private let dividerView = DividerView()
     private let dividerGrip = NSView()
 
+    private var _toolbarWidth: CGFloat = 60
     private var _minPanelWidth: CGFloat = 220
     private var _maxPanelWidthRatio: CGFloat = 0.60
     private var _dividerThickness: CGFloat = 10
 
-    private var splitConstraints: [NSLayoutConstraint] = []
+    private var toolbarAndPanelConstraints: [NSLayoutConstraint] = []
+    private var toolbarOnlyConstraints: [NSLayoutConstraint] = []
     private var fullscreenConstraints: [NSLayoutConstraint] = []
+    private var toolbarWidthConstraint: NSLayoutConstraint?
     private var panelWidthConstraint: NSLayoutConstraint?
     private var dividerWidthConstraint: NSLayoutConstraint?
 
+    private var isToolbarVisible: Bool = false
     private var isPanelVisible: Bool = false
     private var desiredPanelWidth: CGFloat = 360
     private var lastReportedPanelWidth: CGFloat = -1
@@ -69,18 +86,47 @@ final class EditorSplitContainerView_macOS: NSView {
         commonInit()
     }
 
+    func setToolbarVisible(_ visible: Bool, animated: Bool = false) {
+        _ = animated
+        if isToolbarVisible == visible {
+            if visible, isPanelVisible { applyDesiredPanelWidthIfNeeded() }
+            return
+        }
+
+        isToolbarVisible = visible
+        updateChildHiddenState()
+        updateConstraintsForVisibility()
+        if visible, isPanelVisible {
+            applyDesiredPanelWidthIfNeeded()
+        }
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    func setToolbarContentView(_ v: NSView?) {
+        toolbarHostView.subviews.forEach { $0.removeFromSuperview() }
+        guard let v else { return }
+        v.translatesAutoresizingMaskIntoConstraints = false
+        toolbarHostView.addSubview(v)
+        NSLayoutConstraint.activate([
+            v.leadingAnchor.constraint(equalTo: toolbarHostView.leadingAnchor),
+            v.trailingAnchor.constraint(equalTo: toolbarHostView.trailingAnchor),
+            v.topAnchor.constraint(equalTo: toolbarHostView.topAnchor),
+            v.bottomAnchor.constraint(equalTo: toolbarHostView.bottomAnchor),
+        ])
+    }
+
     func setPanelVisible(_ visible: Bool, animated: Bool = false) {
         _ = animated
         if isPanelVisible == visible {
-            if visible { applyDesiredPanelWidthIfNeeded() }
+            if visible, isToolbarVisible { applyDesiredPanelWidthIfNeeded() }
             return
         }
 
         isPanelVisible = visible
-        panelHostView.isHidden = !visible
-        dividerView.isHidden = !visible
+        updateChildHiddenState()
         updateConstraintsForVisibility()
-        if visible {
+        if visible, isToolbarVisible {
             applyDesiredPanelWidthIfNeeded()
         }
         needsLayout = true
@@ -104,7 +150,7 @@ final class EditorSplitContainerView_macOS: NSView {
         _ = animated
         guard width.isFinite else { return }
         desiredPanelWidth = max(1, width)
-        if isPanelVisible, !isDraggingDivider {
+        if isToolbarVisible, isPanelVisible, !isDraggingDivider {
             applyDesiredPanelWidthIfNeeded()
             needsLayout = true
             layoutSubtreeIfNeeded()
@@ -113,7 +159,7 @@ final class EditorSplitContainerView_macOS: NSView {
 
     override func layout() {
         super.layout()
-        if isPanelVisible, !isDraggingDivider {
+        if isToolbarVisible, isPanelVisible, !isDraggingDivider {
             applyDesiredPanelWidthIfNeeded()
         }
     }
@@ -122,6 +168,7 @@ final class EditorSplitContainerView_macOS: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
+        toolbarHostView.translatesAutoresizingMaskIntoConstraints = false
         metalHostView.translatesAutoresizingMaskIntoConstraints = false
         panelHostView.translatesAutoresizingMaskIntoConstraints = false
         dividerView.translatesAutoresizingMaskIntoConstraints = false
@@ -134,6 +181,7 @@ final class EditorSplitContainerView_macOS: NSView {
         dividerGrip.layer?.backgroundColor = NSColor.tertiaryLabelColor.withAlphaComponent(0.35).cgColor
         dividerGrip.layer?.cornerRadius = 2.0
 
+        addSubview(toolbarHostView)
         addSubview(panelHostView)
         addSubview(dividerView)
         addSubview(metalHostView)
@@ -150,15 +198,18 @@ final class EditorSplitContainerView_macOS: NSView {
         dividerView.addGestureRecognizer(pan)
 
         rebuildConstraints()
-        panelHostView.isHidden = true
-        dividerView.isHidden = true
+        updateChildHiddenState()
         updateConstraintsForVisibility()
     }
 
     private func rebuildConstraints() {
-        NSLayoutConstraint.deactivate(splitConstraints + fullscreenConstraints)
-        splitConstraints.removeAll(keepingCapacity: true)
+        NSLayoutConstraint.deactivate(toolbarAndPanelConstraints + toolbarOnlyConstraints + fullscreenConstraints)
+        toolbarAndPanelConstraints.removeAll(keepingCapacity: true)
+        toolbarOnlyConstraints.removeAll(keepingCapacity: true)
         fullscreenConstraints.removeAll(keepingCapacity: true)
+
+        let toolbarW = toolbarHostView.widthAnchor.constraint(equalToConstant: toolbarWidth)
+        toolbarWidthConstraint = toolbarW
 
         let panelW = panelHostView.widthAnchor.constraint(equalToConstant: desiredPanelWidth)
         panelWidthConstraint = panelW
@@ -166,8 +217,13 @@ final class EditorSplitContainerView_macOS: NSView {
         let dividerW = dividerView.widthAnchor.constraint(equalToConstant: dividerThickness)
         dividerWidthConstraint = dividerW
 
-        splitConstraints = [
-            panelHostView.leadingAnchor.constraint(equalTo: leadingAnchor),
+        toolbarAndPanelConstraints = [
+            toolbarHostView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            toolbarHostView.topAnchor.constraint(equalTo: topAnchor),
+            toolbarHostView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            toolbarW,
+
+            panelHostView.leadingAnchor.constraint(equalTo: toolbarHostView.trailingAnchor),
             panelHostView.topAnchor.constraint(equalTo: topAnchor),
             panelHostView.bottomAnchor.constraint(equalTo: bottomAnchor),
             panelW,
@@ -183,6 +239,18 @@ final class EditorSplitContainerView_macOS: NSView {
             metalHostView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ]
 
+        toolbarOnlyConstraints = [
+            toolbarHostView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            toolbarHostView.topAnchor.constraint(equalTo: topAnchor),
+            toolbarHostView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            toolbarW,
+
+            metalHostView.leadingAnchor.constraint(equalTo: toolbarHostView.trailingAnchor),
+            metalHostView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            metalHostView.topAnchor.constraint(equalTo: topAnchor),
+            metalHostView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ]
+
         fullscreenConstraints = [
             metalHostView.leadingAnchor.constraint(equalTo: leadingAnchor),
             metalHostView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -191,17 +259,29 @@ final class EditorSplitContainerView_macOS: NSView {
         ]
     }
 
+    private func updateChildHiddenState() {
+        toolbarHostView.isHidden = !isToolbarVisible
+        let showPanel = (isToolbarVisible && isPanelVisible)
+        panelHostView.isHidden = !showPanel
+        dividerView.isHidden = !showPanel
+    }
+
     private func updateConstraintsForVisibility() {
-        NSLayoutConstraint.deactivate(splitConstraints + fullscreenConstraints)
-        if isPanelVisible {
-            NSLayoutConstraint.activate(splitConstraints)
-        } else {
+        NSLayoutConstraint.deactivate(toolbarAndPanelConstraints + toolbarOnlyConstraints + fullscreenConstraints)
+        if !isToolbarVisible {
             NSLayoutConstraint.activate(fullscreenConstraints)
+            return
+        }
+        if isPanelVisible {
+            NSLayoutConstraint.activate(toolbarAndPanelConstraints)
+        } else {
+            NSLayoutConstraint.activate(toolbarOnlyConstraints)
         }
     }
 
     private func availableWidthForPanel() -> CGFloat {
-        max(0, bounds.width - dividerThickness)
+        let toolbarReserved = isToolbarVisible ? toolbarWidth : 0
+        return max(0, bounds.width - toolbarReserved - dividerThickness)
     }
 
     private func clampPanelWidth(_ desired: CGFloat, availableWidth: CGFloat) -> CGFloat {
@@ -213,6 +293,7 @@ final class EditorSplitContainerView_macOS: NSView {
     }
 
     private func applyDesiredPanelWidthIfNeeded() {
+        guard isToolbarVisible, isPanelVisible else { return }
         let avail = availableWidthForPanel()
         guard avail > 0 else { return }
 
@@ -232,7 +313,7 @@ final class EditorSplitContainerView_macOS: NSView {
     }
 
     @objc private func onDividerPan(_ g: NSPanGestureRecognizer) {
-        guard isPanelVisible else { return }
+        guard isToolbarVisible, isPanelVisible else { return }
 
         let t = g.translation(in: self)
         g.setTranslation(.zero, in: self)
