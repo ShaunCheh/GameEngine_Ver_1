@@ -942,12 +942,8 @@ final class Renderer {
         assets.getOrLoadMeshGPU(resource: resource, variant: .skinned)
     }
 
-    private func makeImportedSkeletonDebugData(_ resource: RenderMeshResource) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
-        assets.getImportedSkeletonDebugFactsAdaptedToMesh(for: resource)
-    }
-
     private func getOrLoadSkeletonDebugData(_ resource: RenderMeshResource) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
-        if let imported = makeImportedSkeletonDebugData(resource) { return imported }
+        if let imported = assets.getImportedSkeletonDebugFactsAdaptedToMesh(for: resource) { return imported }
         guard case .glb(let name) = resource else { return nil }
         return assets.getOrLoadSkeletonDebugData(resourceName: name)
     }

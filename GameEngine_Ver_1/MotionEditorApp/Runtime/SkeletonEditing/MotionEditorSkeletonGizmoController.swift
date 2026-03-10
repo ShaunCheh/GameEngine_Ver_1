@@ -3,7 +3,6 @@ import simd
 
 final class MotionEditorSkeletonGizmoController {
     private enum SkeletonSourceKey: Equatable {
-        case injected
         case glb(String)
         case imported(RenderMeshResource)
     }
@@ -45,25 +44,6 @@ final class MotionEditorSkeletonGizmoController {
     private var cachedBindLocalTRS: [(t: SIMD3<Float>, r: simd_quatf, s: SIMD3<Float>)]? = nil
 
     private(set) var paletteJointMatricesModel: [simd_float4x4]? = nil
-
-    /// Inject skeleton debug facts (e.g. from FBX Phase 2/3) instead of loading from `.glb`.
-    ///
-    /// Purpose (FBX Phase 3 stay_preview):
-    /// - MotionEditor can preview/import FBX meshes as in-memory resources (`.fbxTemp`) without generating a GLB.
-    /// - We still want to reuse the same gizmo + pose editing logic (bind locals + extra rotations + palette rebuild).
-    func setInjectedSkeletonDebugData(
-        _ skeleton: GltfSkeletonDebugLoader.SkeletonDebugData?,
-        lines: GltfSkeletonLoader.SkeletonLines?
-    ) {
-        cachedSkeletonSourceKey = (skeleton != nil || lines != nil) ? .injected : nil
-        cachedSkeleton = skeleton
-        cachedSkeletonLines = lines
-
-        // Reset edit pose caches to match the injected skeleton.
-        cachedExtraLocalRot = nil
-        cachedBindLocalTRS = nil
-        paletteJointMatricesModel = nil
-    }
 
     func clearLoadedSkeletonCache() {
         cachedSkeletonSourceKey = nil

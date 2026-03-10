@@ -44,22 +44,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         var modelGlobal: simd_float4x4
     }
     private var fbxPreviewMeshes: [FbxPreviewMeshEntry] = []
-    private var fbxPreviewSkeletonLines: [RenderLineVertex] = []
-    // Phase 2 skeleton (global, stable): retained only for import-time diagnostics / transition fallback.
-    private var fbxGlobalSkeletonLinesModel: GltfSkeletonLoader.SkeletonLines? = nil
     // Phase 2 skeleton globals (MODEL space): retained only for diagnostics while Phase 3 is being closed out.
     private var fbxGlobalSkeletonRestGlobalsModel: [simd_float4x4] = []
-    // Retained only for import-time diagnostics / transition fallback; normal frame paths should prefer imported facts.
-    private var fbxGlobalSkeletonDebugData: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
     private var fbxGlobalTestPoseGlobals: [simd_float4x4]? = nil
     private var fbxSelectedTestPosePaletteModel: [simd_float4x4]? = nil
-    private var fbxSelectedTestPoseTempName: String? = nil
     // Phase 3 transitional caches:
     // - only for import-time registration, diagnostics, and temporary post-import visualization
     // - normal frame paths should query imported facts via AssetManager
-    private var fbxPreviewSkinByTempName: [String: FBXSkinningExtractor.SkinningData] = [:]
     private var fbxPreviewSkinSourceDiagByTempName: [String: [String]] = [:]
-    private var fbxActiveGizmoTempName: String? = nil
     private var fbxImportedAssetHandle: ImportedSkeletonAssetHandle? = nil
     // Phase 3 debug: dynamic rotation-arm endpoint sampling (per temp mesh).
     // We sample a small set of vertices and skin them on CPU using the same palette used by GPU,
@@ -817,7 +809,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let activeGizmoModelMatrix = selectedFbxPreviewContext?.modelMatrix ?? matrix_identity_float4x4
         fbxGlobalTestPoseGlobals = nil
         fbxSelectedTestPosePaletteModel = nil
-        fbxSelectedTestPoseTempName = nil
         var importedAnimatedGlobals: [simd_float4x4]? = nil
 
         if fbxPreviewSkinnedEnabled,
@@ -866,7 +857,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     assets: ctx.assets,
                     globalsAnimated: importedAnimatedGlobals
                 )
-                fbxSelectedTestPoseTempName = selected.entry.name
             }
 
             // Diagnostic: locate joint #1 position across reference spaces (Phase2 global rest vs Phase3 mesh-local bind/anim).
@@ -951,7 +941,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     vtx.append(RenderLineVertex(positionWorld: wp, color: col))
                     vtx.append(RenderLineVertex(positionWorld: wj, color: col))
                 }
-                fbxPreviewSkeletonLines = vtx
             }
         } else if importedPreviewEditActive,
                   let selected = selectedFbxPreviewContext,
@@ -967,9 +956,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 assets: ctx.assets,
                 globalsAnimated: importedAnimatedGlobals
             )
-            fbxSelectedTestPoseTempName = selected.entry.name
-        } else {
-            fbxActiveGizmoTempName = nil
         }
 
         // Defaults (align with Nier2B viewer), but freeze the interaction config while dragging.
@@ -1913,13 +1899,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             assets.removeImportedSkeletonAsset(handle: handle)
             fbxImportedAssetHandle = nil
         }
-        fbxPreviewSkinByTempName.removeAll(keepingCapacity: true)
         fbxPreviewSkinSourceDiagByTempName.removeAll(keepingCapacity: true)
         fbxRotationArmSamplesByTempName.removeAll(keepingCapacity: true)
         fbxPreviewModelXformExtrasByTempName.removeAll(keepingCapacity: true)
-        fbxGlobalSkeletonLinesModel = nil
         fbxGlobalSkeletonRestGlobalsModel.removeAll(keepingCapacity: true)
-        fbxActiveGizmoTempName = nil
         fbxGizmoController.clearLoadedSkeletonCache()
         fbxGlobalPoseController.clearLoadedSkeletonCache()
 
@@ -1978,26 +1961,21 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 dumpFbxGeometryArraysDiag(doc: doc, tools: tools, runId: runId, geoId: watchGeoId)
             }
             // Phase 2: extract skeleton early so Phase 3 skinning can be computed per mesh.
-            // Also clear any prior skeleton debug lines (Phase 2) so Phase 3 can build per-mesh skeleton caches cleanly.
-            fbxPreviewSkeletonLines = []
             let skelPhase2: FBXSkeletonExtractor.Skeleton? = {
                 do { return try FBXSkeletonExtractor.extractSkeleton(doc: doc) }
                 catch { return nil }
             }()
+            var importedAssetSkeletonDebug: GltfSkeletonDebugLoader.SkeletonDebugData? = nil
             if let skel = skelPhase2, !skel.jointGlobalRest.isEmpty, skel.jointGlobalRest.count == skel.jointParents.count {
                 fbxGlobalSkeletonRestGlobalsModel = skel.jointGlobalRest
                 let bindPos: [SIMD3<Float>] = skel.jointGlobalRest.map { m in
                     SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
                 }
-                fbxGlobalSkeletonLinesModel = GltfSkeletonLoader.SkeletonLines(
-                    jointParents: skel.jointParents,
-                    jointPositionsModel: bindPos
-                )
                 // Scheme A: global skeleton debug data (FBX Model-graph global space).
                 // Bind globals are the Phase2 global rest; inverse binds are their inverses.
                 let invBind = bindPos.isEmpty ? [] : fbxInverseBindForGlobals(skel.jointGlobalRest)
                 let restPalette: [simd_float4x4] = invBind.isEmpty ? [] : zip(skel.jointGlobalRest, invBind).map { $0 * $1 }
-                fbxGlobalSkeletonDebugData = GltfSkeletonDebugLoader.SkeletonDebugData(
+                importedAssetSkeletonDebug = GltfSkeletonDebugLoader.SkeletonDebugData(
                     jointNodes: Array(0..<skel.jointParents.count),
                     jointParents: skel.jointParents,
                     jointBindPositionsModel: bindPos,
@@ -2081,7 +2059,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                                     skeleton: skel
                                 )
                                 assets.setFbxTempSkinnedMesh(name: tempName, mesh: skinnedMesh)
-                                fbxPreviewSkinByTempName[tempName] = skin
                                 importedSkinningByMeshResource[.fbxTemp(name: tempName)] = ImportedMeshSkinningFacts(
                                     meshResource: .fbxTemp(name: tempName),
                                     geometryId: sum.geometryId,
@@ -2221,7 +2198,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 // Register a minimal imported skeletal asset so MotionEditor no longer relies
                 // solely on runtime-private `ByTempName` caches as the source of truth.
                 var registeredSkinnedMeshCount = 0
-                if let skeletonDebug = fbxGlobalSkeletonDebugData, !fbxPreviewMeshes.isEmpty {
+                if let skeletonDebug = importedAssetSkeletonDebug, !fbxPreviewMeshes.isEmpty {
                     let handle = ImportedSkeletonAssetHandle(rawValue: "fbxImport:\(debugName)")
                     let meshEntries: [ImportedSkeletonAssetMeshEntry] = fbxPreviewMeshes.map { e in
                         ImportedSkeletonAssetMeshEntry(
@@ -2312,34 +2289,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 // Phase 3 summary (stay_preview): how many preview meshes have skinned data extracted.
                 tools.appendFbxImportLogLine("[FBXSkin] skinnedMeshes=\(registeredSkinnedMeshCount)/\(fbxPreviewMeshes.count)")
 
-                // Show bind-pose skeleton lines immediately for the selected mesh (Phase 3 per-mesh skeleton),
-                // so the user doesn't see the skeleton "disappear" between import and the next tick update.
-                if let s = selected, s >= 0, s < fbxPreviewMeshes.count {
-                    let e = fbxPreviewMeshes[s]
-                    let resource: RenderMeshResource = .fbxTemp(name: e.name)
-                    if let selectedSkin = importedSkinning(for: resource, assets: assets) {
-                        let bindLines = GltfSkeletonLoader.SkeletonLines(
-                            jointParents: selectedSkin.jointParents,
-                            jointPositionsModel: selectedSkin.jointBindGlobalsModel.map { m in
-                                SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
-                            }
-                        )
-                        // `bindLines.jointPositionsModel` are in mesh MODEL space; convert to WORLD to match debugLineBatches.
-                        let modelMatrix = e.modelGlobal * simd_float4x4.scaleUniform(fbxPreviewMeshScale)
-                        var vtx: [RenderLineVertex] = []
-                        vtx.reserveCapacity(bindLines.jointParents.count * 2)
-                        let col = SIMD3<Float>(0.15, 0.95, 0.35)
-                        for j in 0..<bindLines.jointParents.count {
-                            let p = bindLines.jointParents[j]
-                            if p < 0 || p >= bindLines.jointPositionsModel.count { continue }
-                            let wp = fbxMulPoint(modelMatrix, bindLines.jointPositionsModel[p])
-                            let wj = fbxMulPoint(modelMatrix, bindLines.jointPositionsModel[j])
-                            vtx.append(RenderLineVertex(positionWorld: wp, color: col))
-                            vtx.append(RenderLineVertex(positionWorld: wj, color: col))
-                        }
-                        fbxPreviewSkeletonLines = vtx
-                    }
-                }
                 // Optional diag: run on the selected (largest) mesh only.
                 if fbxImportDiagEnabled, let idx = maxTrisIndex, idx < extractedAll.count {
                     let diag = makeMeshDiag(mesh: extractedAll[idx].mesh)
@@ -2350,33 +2299,13 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 tools.appendFbxImportLogLine("[FBXMesh] extract FAILED error=\(error)")
             }
 
-            // Phase 2: extract skeleton (rest pose) and draw debug lines.
+            // Phase 2: extract skeleton (rest pose) and log summary.
             do {
                 let skel = try FBXSkeletonExtractor.extractSkeleton(doc: doc)
                 let jointCount = skel.joints.count
                 let rootCount = skel.jointParents.filter { $0 < 0 }.count
                 tools.appendFbxImportLogLine("[FBXSkeleton] joints=\(jointCount) roots=\(rootCount)")
-
-                var lines: [RenderLineVertex] = []
-                lines.reserveCapacity(jointCount * 2)
-                let col = SIMD3<Float>(0.15, 0.95, 0.35)
-                for i in 0..<jointCount {
-                    let p = skel.jointParents[i]
-                    if p < 0 { continue }
-                    let aM = skel.jointGlobalRest[p]
-                    let bM = skel.jointGlobalRest[i]
-                    let a = SIMD3<Float>(aM.columns.3.x, aM.columns.3.y, aM.columns.3.z)
-                    let b = SIMD3<Float>(bM.columns.3.x, bM.columns.3.y, bM.columns.3.z)
-                    lines.append(RenderLineVertex(positionWorld: a, color: col))
-                    lines.append(RenderLineVertex(positionWorld: b, color: col))
-                }
-                // Avoid overwriting Phase 3 per-mesh skeleton lines (which are aligned to the selected preview mesh).
-                // Phase 2 skeleton lines are useful only as a fallback when Phase 3 skinning isn't available.
-                if currentImportedSkeletonAsset(assets: assets)?.skinningByMeshResource.isEmpty ?? true {
-                    fbxPreviewSkeletonLines = lines
-                }
             } catch {
-                fbxPreviewSkeletonLines = []
                 tools.appendFbxImportLogLine("[FBXSkeleton] extract FAILED error=\(error)")
             }
 
