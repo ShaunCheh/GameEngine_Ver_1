@@ -159,6 +159,36 @@ extension RuntimeSkeletonFacts {
     }
 }
 
+extension GltfSkeletonDebugLoader.SkeletonDebugData {
+    init(runtimeSkeleton: RuntimeSkeletonFacts) {
+        let jointCount = runtimeSkeleton.jointParents.count
+        let jointNodes: [Int] = (runtimeSkeleton.jointNodes.count == jointCount)
+            ? runtimeSkeleton.jointNodes
+            : Array(0..<jointCount)
+        let jointBindPositionsModel: [SIMD3<Float>] = (runtimeSkeleton.jointBindPositionsModel.count == jointCount)
+            ? runtimeSkeleton.jointBindPositionsModel
+            : runtimeSkeleton.jointBindGlobalsModel.map { m in
+                SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+            }
+        let inverseBindMatrices: [simd_float4x4] = runtimeSkeleton.jointBindGlobalsModel.map { simd_inverse($0) }
+        let jointMatricesRestPose: [simd_float4x4] = zip(
+            runtimeSkeleton.jointBindGlobalsModel,
+            inverseBindMatrices
+        ).map { bindGlobal, inverseBind in
+            bindGlobal * inverseBind
+        }
+
+        self = GltfSkeletonDebugLoader.SkeletonDebugData(
+            jointNodes: jointNodes,
+            jointParents: runtimeSkeleton.jointParents,
+            jointBindPositionsModel: jointBindPositionsModel,
+            jointBindGlobalsModel: runtimeSkeleton.jointBindGlobalsModel,
+            inverseBindMatrices: inverseBindMatrices,
+            jointMatricesRestPose: jointMatricesRestPose
+        )
+    }
+}
+
 extension RuntimeMeshSkinningFacts {
     init(importedSkinning: ImportedMeshSkinningCore) {
         self.jointParents = importedSkinning.jointParents

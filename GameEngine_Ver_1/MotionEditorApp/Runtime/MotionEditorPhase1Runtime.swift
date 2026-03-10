@@ -15,7 +15,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
     private let gizmoController = MotionEditorSkeletonGizmoController()
     private let fbxGizmoController = MotionEditorSkeletonGizmoController()
-    // Scheme A: a single global skeleton controller for Test Pose (FBX Model-graph global space).
+    // Scheme A: a single asset-level skeleton controller for Test Pose.
+    // For current imported FBX assets, this asset bind/model space matches the extracted global rest skeleton.
     private let fbxGlobalPoseController = MotionEditorSkeletonGizmoController()
     private var selectedChildJointIndex: Int? = nil
     private var hoveredChildJointIndex: Int? = nil
@@ -566,6 +567,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         currentRuntimeSkeletalAsset(assets: assets)?.skeleton
     }
 
+    private func runtimeSkeletonDebugFacts(assets: AssetManager) -> ImportedSkeletonDebugFacts? {
+        guard let skeleton = runtimeSkeletonFacts(assets: assets) else { return nil }
+        return ImportedSkeletonDebugFacts(runtimeSkeleton: skeleton)
+    }
+
     private func runtimeSkeletonLines(assets: AssetManager) -> GltfSkeletonLoader.SkeletonLines? {
         guard let skel = runtimeSkeletonFacts(assets: assets),
               !skel.jointParents.isEmpty,
@@ -820,8 +826,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }
 
         // Scheme A:
-        // - Test Pose is defined in a single FBX global skeleton space (shared across all meshes).
-        // - For the selected mesh, we convert the global pose into a per-mesh palette for GPU skinning.
+        // - Test Pose is defined in a single asset-level skeleton space (shared across all meshes).
+        // - For the selected mesh, we convert that asset pose into a per-mesh palette for GPU skinning.
         let selectedFbxPreviewContext = currentSelectedFbxPreviewContext()
         let selectedImportedSkin: RuntimeMeshSkinningFacts? = {
             guard let selected = selectedFbxPreviewContext else { return nil }
@@ -858,13 +864,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
            fbxPreviewAutoTestPoseEnabled,
            let selected = selectedFbxPreviewContext,
            let skin = selectedImportedSkin,
-           let globalDbg = fbxGlobalPoseController.ensureSkeletonLoadedIfNeeded(
-                assets: ctx.assets,
-                resource: selected.resource
+           let runtimeAsset = currentRuntimeSkeletalAsset(assets: ctx.assets),
+           let globalDbg = runtimeSkeletonDebugFacts(assets: ctx.assets),
+           let _ = fbxGlobalPoseController.ensureSkeletonLoadedIfNeeded(
+                assetHandle: runtimeAsset.handle,
+                skeleton: globalDbg
            ) {
             _ = fbxGlobalPoseController.ensureSkeletonLinesLoadedIfNeeded(
-                assets: ctx.assets,
-                resource: selected.resource
+                assetHandle: runtimeAsset.handle,
+                skeleton: globalDbg
             )
             fbxGlobalPoseController.ensureEditPoseCaches()
             if fbxGlobalPoseController.paletteJointMatricesModel == nil {

@@ -5,6 +5,7 @@ final class MotionEditorSkeletonGizmoController {
     private enum SkeletonSourceKey: Equatable {
         case glb(String)
         case imported(RenderMeshResource)
+        case runtimeSkeletalAsset(RuntimeSkeletalAssetHandle)
     }
 
     enum GizmoDragMode: String, Equatable {
@@ -94,6 +95,21 @@ final class MotionEditorSkeletonGizmoController {
         }
     }
 
+    @discardableResult
+    private func cacheLoadedSkeletonIfNeeded(
+        _ skeleton: GltfSkeletonDebugLoader.SkeletonDebugData,
+        sourceKey: SkeletonSourceKey
+    ) -> GltfSkeletonDebugLoader.SkeletonDebugData {
+        updateSkeletonSourceIfNeeded(sourceKey)
+        if cachedSkeleton == nil {
+            cachedSkeleton = skeleton
+        }
+        if cachedSkeletonLines == nil {
+            cachedSkeletonLines = skeletonLines(from: skeleton)
+        }
+        return cachedSkeleton ?? skeleton
+    }
+
     func ensureSkeletonLoadedIfNeeded(
         assets: AssetManager,
         resource: RenderMeshResource
@@ -102,14 +118,14 @@ final class MotionEditorSkeletonGizmoController {
             clearLoadedSkeletonCache()
             return nil
         }
-        updateSkeletonSourceIfNeeded(skeletonSourceKey(for: resource))
-        if cachedSkeleton == nil {
-            cachedSkeleton = skeleton
-        }
-        if cachedSkeletonLines == nil {
-            cachedSkeletonLines = skeletonLines(from: skeleton)
-        }
-        return cachedSkeleton
+        return cacheLoadedSkeletonIfNeeded(skeleton, sourceKey: skeletonSourceKey(for: resource))
+    }
+
+    func ensureSkeletonLoadedIfNeeded(
+        assetHandle: RuntimeSkeletalAssetHandle,
+        skeleton: GltfSkeletonDebugLoader.SkeletonDebugData
+    ) -> GltfSkeletonDebugLoader.SkeletonDebugData? {
+        cacheLoadedSkeletonIfNeeded(skeleton, sourceKey: .runtimeSkeletalAsset(assetHandle))
     }
 
     func ensureSkeletonLinesLoadedIfNeeded(
@@ -120,13 +136,15 @@ final class MotionEditorSkeletonGizmoController {
             clearLoadedSkeletonCache()
             return nil
         }
-        updateSkeletonSourceIfNeeded(skeletonSourceKey(for: resource))
-        if cachedSkeleton == nil {
-            cachedSkeleton = skeleton
-        }
-        if cachedSkeletonLines == nil {
-            cachedSkeletonLines = skeletonLines(from: skeleton)
-        }
+        _ = cacheLoadedSkeletonIfNeeded(skeleton, sourceKey: skeletonSourceKey(for: resource))
+        return cachedSkeletonLines
+    }
+
+    func ensureSkeletonLinesLoadedIfNeeded(
+        assetHandle: RuntimeSkeletalAssetHandle,
+        skeleton: GltfSkeletonDebugLoader.SkeletonDebugData
+    ) -> GltfSkeletonLoader.SkeletonLines? {
+        _ = cacheLoadedSkeletonIfNeeded(skeleton, sourceKey: .runtimeSkeletalAsset(assetHandle))
         return cachedSkeletonLines
     }
 
