@@ -86,39 +86,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var glbPreviewSelectedMeshResource: RenderMeshResource? = nil
     private var glbPreviewSnapshotLoadedForResourceName: String? = nil
 
-    private struct GlbPanelRoot: Decodable {
-        var scene: Int?
-        var scenes: [GlbPanelScene]?
-        var nodes: [GlbPanelNode]?
-        var meshes: [GlbPanelMesh]?
-        var accessors: [GlbPanelAccessor]?
-    }
-
-    private struct GlbPanelScene: Decodable {
-        var nodes: [Int]?
-    }
-
-    private struct GlbPanelNode: Decodable {
-        var name: String?
-        var mesh: Int?
-        var children: [Int]?
-    }
-
-    private struct GlbPanelMesh: Decodable {
-        var name: String?
-        var primitives: [GlbPanelPrimitive]
-    }
-
-    private struct GlbPanelPrimitive: Decodable {
-        var attributes: [String: Int]
-        var indices: Int?
-        var mode: Int?
-    }
-
-    private struct GlbPanelAccessor: Decodable {
-        var count: Int
-    }
-
     private func isFinite3(_ v: SIMD3<Float>) -> Bool {
         v.x.isFinite && v.y.isFinite && v.z.isFinite
     }
@@ -177,106 +144,27 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         guard let glb = assets.getOrLoadGlbChunks(resourceName: resourceName) else {
             return nil
         }
-        guard let root = try? JSONDecoder().decode(GlbPanelRoot.self, from: glb.json) else {
+        guard let catalog = GltfSubmeshCatalog.load(
+            glb: glb,
+            assetName: resourceName,
+            debugName: "\(resourceName).glb"
+        ) else {
             return nil
         }
 
-        let nodes = root.nodes ?? []
-        let meshes = root.meshes ?? []
-        let accessors = root.accessors ?? []
-        let sceneIndex = root.scene ?? 0
-        let rootNodeIndices: [Int] = {
-            if sceneIndex >= 0,
-               let scenes = root.scenes,
-               sceneIndex < scenes.count {
-                return scenes[sceneIndex].nodes ?? []
-            }
-            return Array(nodes.indices)
-        }()
-
-        var orderedNodeIndices: [Int] = []
-        var visited = Set<Int>()
-        func visitNode(_ nodeIndex: Int) {
-            guard nodeIndex >= 0, nodeIndex < nodes.count else { return }
-            if !visited.insert(nodeIndex).inserted { return }
-            orderedNodeIndices.append(nodeIndex)
-            for childIndex in nodes[nodeIndex].children ?? [] {
-                visitNode(childIndex)
-            }
-        }
-        for nodeIndex in rootNodeIndices {
-            visitNode(nodeIndex)
-        }
-
-        var entries: [GlbPreviewMeshEntry] = []
-        var trianglePrimitiveCount = 0
-        var skippedNonTrianglePrimitiveCount = 0
-        var missingMeshBindingCount = 0
-
-        for nodeIndex in orderedNodeIndices {
-            let node = nodes[nodeIndex]
-            guard let meshIndex = node.mesh else {
-                continue
-            }
-            guard meshIndex >= 0, meshIndex < meshes.count else {
-                missingMeshBindingCount += 1
-                continue
-            }
-            let mesh = meshes[meshIndex]
-            let nodeName = node.name ?? "node\(nodeIndex)"
-            let meshName = mesh.name ?? "mesh\(meshIndex)"
-
-            for primitiveIndex in mesh.primitives.indices {
-                let primitive = mesh.primitives[primitiveIndex]
-                let mode = primitive.mode ?? 4
-                guard mode == 4 else {
-                    skippedNonTrianglePrimitiveCount += 1
-                    continue
-                }
-
-                let positionCount: Int = {
-                    if let positionAccessorIndex = primitive.attributes["POSITION"],
-                       positionAccessorIndex >= 0,
-                       positionAccessorIndex < accessors.count {
-                        return accessors[positionAccessorIndex].count
-                    }
-                    return 0
-                }()
-                let indexCount: Int = {
-                    if let indexAccessorIndex = primitive.indices,
-                       indexAccessorIndex >= 0,
-                       indexAccessorIndex < accessors.count {
-                        return accessors[indexAccessorIndex].count
-                    }
-                    return positionCount
-                }()
-                let triangleCount = indexCount / 3
-                let displayName = (nodeName == meshName)
-                    ? "\(meshName) / prim\(primitiveIndex)"
-                    : "\(nodeName) / \(meshName) / prim\(primitiveIndex)"
-                let itemIndex = entries.count
-                let meshResource: RenderMeshResource = .glbSubmesh(
-                    RenderGlbSubmeshKey(
-                        assetName: resourceName,
-                        nodeIndex: nodeIndex,
-                        meshIndex: meshIndex,
-                        primitiveIndex: primitiveIndex
-                    )
-                )
-                entries.append(GlbPreviewMeshEntry(
-                    index: itemIndex,
-                    meshResource: meshResource,
-                    displayName: displayName,
-                    triangleCount: triangleCount,
-                    nodeName: nodeName,
-                    meshName: meshName,
-                    meshIndex: meshIndex,
-                    primitiveIndex: primitiveIndex,
-                    vertexCount: positionCount,
-                    indexCount: indexCount
-                ))
-                trianglePrimitiveCount += 1
-            }
+        let entries = catalog.entries.enumerated().map { (idx, entry) in
+            GlbPreviewMeshEntry(
+                index: idx,
+                meshResource: entry.meshResource,
+                displayName: entry.displayName,
+                triangleCount: entry.triangleCount,
+                nodeName: entry.nodeName,
+                meshName: entry.meshName,
+                meshIndex: entry.meshIndex,
+                primitiveIndex: entry.primitiveIndex,
+                vertexCount: entry.vertexCount,
+                indexCount: entry.indexCount
+            )
         }
 
         let meshList = entries.map { entry in
@@ -290,14 +178,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         var logLines: [String] = [
             "[GLBPanel] source=\(resourceName).glb",
-            "[GLBPanel] scene=\(sceneIndex) roots=\(rootNodeIndices.count) visitedNodes=\(orderedNodeIndices.count) trianglePrimitives=\(trianglePrimitiveCount)",
+            "[GLBPanel] roots=\(catalog.rootCount) visitedNodes=\(catalog.visitedNodeCount) trianglePrimitives=\(catalog.entries.count)",
         ]
-        if skippedNonTrianglePrimitiveCount > 0 {
-            logLines.append("[GLBPanel] skippedNonTrianglePrimitives=\(skippedNonTrianglePrimitiveCount)")
-        }
-        if missingMeshBindingCount > 0 {
-            logLines.append("[GLBPanel] invalidMeshBindings=\(missingMeshBindingCount)")
-        }
         if entries.isEmpty {
             logLines.append("[GLBPanel] no triangle mesh entries were found")
         } else {

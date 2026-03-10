@@ -704,12 +704,10 @@ final class AssetManager {
             )
 
         case .glbSubmesh(let key):
-            // Phase 0 only freezes the resource identity layer. Real per-mesh extraction lands in Phase 1,
-            // so submesh identities still reuse the legacy merged loader as a compatibility bridge.
-            return loadMergedGlbMeshGPU(
-                resourceName: key.assetName,
+            return loadExactGlbSubmeshGPU(
+                key: key,
                 variant: variant,
-                debugName: "\(key.debugIdentityLabel).glb [phase0 merged fallback]",
+                debugName: "\(key.debugIdentityLabel).glb",
                 labelStem: "Mesh.GLB.Submesh"
             )
 
@@ -757,35 +755,104 @@ final class AssetManager {
         debugName: String,
         labelStem: String
     ) -> MeshGPU? {
-        guard let data = getOrLoadBlob(name: resourceName, ext: "glb") else { return nil }
+        guard let glb = getOrLoadGlbChunks(resourceName: resourceName) else { return nil }
 
         switch variant {
         case .rigid:
-            guard let parsed = GltfMeshLoader.loadMergedTriangleMeshFromGlb(data: data, debugName: debugName) else { return nil }
-            let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
-            var vertices: [VertexPCN] = []
-            vertices.reserveCapacity(parsed.positions.count)
-            for i in 0..<parsed.positions.count {
-                vertices.append(VertexPCN(position: parsed.positions[i], color: albedo, normal: parsed.normals[i]))
-            }
-            return makeMeshBuffers(vertices: vertices, indices: parsed.indices,
-                                   vertexLabel: "\(labelStem).Vertices", indexLabel: "\(labelStem).Indices")
+            guard let parsed = GltfMeshLoader.loadMergedTriangleMeshFromGlb(
+                glb: glb,
+                assetName: resourceName,
+                debugName: debugName
+            ) else { return nil }
+            return makeGlbRigidMeshGPU(
+                parsed: parsed,
+                vertexLabel: "\(labelStem).Vertices",
+                indexLabel: "\(labelStem).Indices"
+            )
 
         case .skinned:
-            guard let parsed = GltfSkinnedMeshLoader.loadMergedSkinnedTriangleMeshFromGlb(data: data, debugName: debugName) else { return nil }
-            let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
-            var vertices: [VertexSkinned] = []
-            vertices.reserveCapacity(parsed.positions.count)
-            for i in 0..<parsed.positions.count {
-                vertices.append(VertexSkinned(position: parsed.positions[i],
-                                              color: albedo,
-                                              normal: parsed.normals[i],
-                                              joints0: parsed.joints0[i],
-                                              weights0: parsed.weights0[i]))
-            }
-            return makeMeshBuffersSkinned(vertices: vertices, indices: parsed.indices,
-                                          vertexLabel: "\(labelStem).Skinned.Vertices", indexLabel: "\(labelStem).Skinned.Indices")
+            guard let parsed = GltfSkinnedMeshLoader.loadMergedSkinnedTriangleMeshFromGlb(
+                glb: glb,
+                assetName: resourceName,
+                debugName: debugName
+            ) else { return nil }
+            return makeGlbSkinnedMeshGPU(
+                parsed: parsed,
+                vertexLabel: "\(labelStem).Skinned.Vertices",
+                indexLabel: "\(labelStem).Skinned.Indices"
+            )
         }
+    }
+
+    private func loadExactGlbSubmeshGPU(
+        key: RenderGlbSubmeshKey,
+        variant: MeshGPUVariant,
+        debugName: String,
+        labelStem: String
+    ) -> MeshGPU? {
+        guard let glb = getOrLoadGlbChunks(resourceName: key.assetName) else { return nil }
+
+        switch variant {
+        case .rigid:
+            guard let entry = GltfMeshLoader.loadTriangleMeshEntryFromGlb(
+                glb: glb,
+                assetName: key.assetName,
+                key: key,
+                debugName: debugName
+            ) else { return nil }
+            return makeGlbRigidMeshGPU(
+                parsed: entry.meshData,
+                vertexLabel: "\(labelStem).Vertices",
+                indexLabel: "\(labelStem).Indices"
+            )
+
+        case .skinned:
+            guard let entry = GltfSkinnedMeshLoader.loadSkinnedTriangleMeshEntryFromGlb(
+                glb: glb,
+                assetName: key.assetName,
+                key: key,
+                debugName: debugName
+            ) else { return nil }
+            return makeGlbSkinnedMeshGPU(
+                parsed: entry.meshData,
+                vertexLabel: "\(labelStem).Skinned.Vertices",
+                indexLabel: "\(labelStem).Skinned.Indices"
+            )
+        }
+    }
+
+    private func makeGlbRigidMeshGPU(
+        parsed: GltfMeshLoader.MeshData,
+        vertexLabel: String,
+        indexLabel: String
+    ) -> MeshGPU? {
+        let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
+        var vertices: [VertexPCN] = []
+        vertices.reserveCapacity(parsed.positions.count)
+        for i in 0..<parsed.positions.count {
+            vertices.append(VertexPCN(position: parsed.positions[i], color: albedo, normal: parsed.normals[i]))
+        }
+        return makeMeshBuffers(vertices: vertices, indices: parsed.indices,
+                               vertexLabel: vertexLabel, indexLabel: indexLabel)
+    }
+
+    private func makeGlbSkinnedMeshGPU(
+        parsed: GltfSkinnedMeshLoader.SkinnedMeshData,
+        vertexLabel: String,
+        indexLabel: String
+    ) -> MeshGPU? {
+        let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
+        var vertices: [VertexSkinned] = []
+        vertices.reserveCapacity(parsed.positions.count)
+        for i in 0..<parsed.positions.count {
+            vertices.append(VertexSkinned(position: parsed.positions[i],
+                                          color: albedo,
+                                          normal: parsed.normals[i],
+                                          joints0: parsed.joints0[i],
+                                          weights0: parsed.weights0[i]))
+        }
+        return makeMeshBuffersSkinned(vertices: vertices, indices: parsed.indices,
+                                      vertexLabel: vertexLabel, indexLabel: indexLabel)
     }
 
     private func makeMeshBuffers(
