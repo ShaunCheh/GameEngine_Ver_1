@@ -1,44 +1,50 @@
 ---
-name: FBX与GLB运行时归一
-overview: 将 `FBX` 与 `glb` 在导入后统一收敛到同一套运行时 skeletal asset facts，先完成 `mesh/skeleton/skinning` 的正式归一，再逐步迁移 `Renderer`、`MotionEditor` 与 `GameApp/Simulation` 的消费路径。
-todos:
-  - id: phase0-contract-freeze
-    content: 冻结统一运行时 skeletal asset 合同与空间语义
-    status: pending
-  - id: phase1-skinning-facts
-    content: 先统一 GLB/FBX 的 per-mesh skinning facts
-    status: pending
-  - id: phase2-asset-registry
-    content: 让 GLB 也进入统一 skeletal asset registry
-    status: pending
-  - id: phase3-renderer-motioneditor
-    content: 迁移 Renderer/MotionEditor/Gizmo 到统一 facts 入口
-    status: pending
-  - id: phase4-editor-state
-    content: 清理 MotionEditor 的 FBX 专用运行时状态
-    status: pending
-  - id: phase5-simulation
-    content: 迁移 GameApp/Simulation 的 GLB 专用消费者
-    status: pending
-  - id: phase6-freeze-regression
-    content: 回归、冻结边界并清理过渡 API
-    status: pending
+name: ""
+overview: ""
+todos: []
 isProject: false
+---
+
+name: FBX与GLB运行时归一
+overview: 将 `FBX` 与 `glb` 在 `MotionEditor` 内统一收敛到同一套运行时 skeletal asset facts，只覆盖 `mesh/skeleton/skinning` 与编辑器消费链，不修改 `GameApp/Simulation`。
+todos:
+
+- id: phase0-contract-freeze
+content: 冻结统一运行时 skeletal asset 合同与空间语义
+status: pending
+- id: phase1-skinning-facts
+content: 先统一 GLB/FBX 的 per-mesh skinning facts
+status: pending
+- id: phase2-asset-registry
+content: 让 GLB 也进入统一 skeletal asset registry
+status: pending
+- id: phase3-renderer-motioneditor
+content: 迁移 Renderer/MotionEditor/Gizmo 到统一 facts 入口
+status: pending
+- id: phase4-editor-state
+content: 清理 MotionEditor 的 FBX 专用运行时状态
+status: pending
+- id: phase5-freeze-regression
+content: 回归、冻结边界并清理 MotionEditor 过渡 API
+status: pending
+isProject: false
+
 ---
 
 # FBX/GLB 运行时归一分阶段计划
 
 ## 目标
 
-让 `FBX` 与 `glb` 在进入引擎后都收敛到同一套运行时表示：
+让 `FBX` 与 `glb` 在 `MotionEditor` 内都收敛到同一套运行时表示：
 
 - 统一的 `skeletal asset` 身份
 - 统一的 `mesh entries`
 - 统一的 `skeleton facts`
 - 统一的 `per-mesh skinning facts`
-- `Renderer` / `MotionEditor` / `GameApp/Simulation` 只认统一 facts，不再区分“这是 glb 原生”还是“这是 imported FBX”
+- `Renderer` / `MotionEditor` 只认统一 facts，不再区分“这是 glb 原生”还是“这是 imported FBX”
 
 本计划按“先统一合同，再统一资产入口，再统一消费方，最后清理旧路径”的顺序推进，避免再次引入空间真源混乱。
+本轮明确不修改 `GameApp/Simulation`，相关系统只作为后续扩展参考，不纳入当前实施范围。
 
 ```mermaid
 flowchart LR
@@ -46,7 +52,6 @@ flowchart LR
     glbLoad["GLB加载"] --> unifiedAsset
     unifiedAsset --> rendererUse["Renderer"]
     unifiedAsset --> editorUse["MotionEditor"]
-    unifiedAsset --> simUse["GameAppSimulation"]
 ```
 
 
@@ -65,10 +70,7 @@ flowchart LR
 - 但 `glb` 仍是“按 `resourceName` 分散加载 skeleton/skinning/animations/nodeGraph”，而不是统一 asset。
   - [GltfSkinningLoader.swift](/Users/shaun/Library/Mobile Documents/com~~apple~~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/SharedHost/Gltf/GltfSkinningLoader.swift)
   - [GltfSkeletonDebugLoader.swift](/Users/shaun/Library/Mobile Documents/com~~apple~~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/SharedHost/Gltf/GltfSkeletonDebugLoader.swift)
-- `GameApp/Simulation` 仍大量直接持有 `glbResourceName: String` 并依赖 glb 专用 API。
-  - [LocomotionAnimationSystem.swift](/Users/shaun/Library/Mobile Documents/com~~apple~~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/GameApp/Simulation/Systems/LocomotionAnimationSystem.swift)
-  - [RagdollBuildSystem.swift](/Users/shaun/Library/Mobile Documents/com~~apple~~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/GameApp/Simulation/Systems/RagdollBuildSystem.swift)
-  - [RagdollPoseSystem.swift](/Users/shaun/Library/Mobile Documents/com~~apple~~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/GameApp/Simulation/Systems/RagdollPoseSystem.swift)
+- `GameApp/Simulation` 仍存在大量 `glb` 专用依赖，但本轮不改动，只作为未来扩展背景。
 
 ## Phase 0：冻结统一合同与空间语义
 
@@ -210,36 +212,11 @@ flowchart LR
 - 不再存在“某组 runtime 私有缓存失效导致真源切回旧路径”的问题。
 - 多 mesh 资产下，切 mesh 选择不会破坏当前 pose。
 
-## Phase 5：迁移 GameApp / Simulation 的 GLB 专用消费者
+## Phase 5：回归、冻结边界、清理过渡 API
 
 ### 目标
 
-把“统一运行时表示”从 `MotionEditor` 扩展到 `GameApp/Simulation`，这是完成“引擎级归一”的关键阶段。
-
-### 主要工作
-
-- 改造以下系统，使其不再直接持有 `glbResourceName: String` 作为 skeletal asset 身份，而是持有统一 runtime asset reference：
-  - [LocomotionAnimationSystem.swift](/Users/shaun/Library/Mobile Documents/com~~apple~~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/GameApp/Simulation/Systems/LocomotionAnimationSystem.swift)
-  - [RagdollBuildSystem.swift](/Users/shaun/Library/Mobile Documents/com~~apple~~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/GameApp/Simulation/Systems/RagdollBuildSystem.swift)
-  - [RagdollPoseSystem.swift](/Users/shaun/Library/Mobile Documents/com~~apple~~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/GameApp/Simulation/Systems/RagdollPoseSystem.swift)
-- 迁移以下存储/组件：
-  - [AnimationStore.swift](/Users/shaun/Library/Mobile Documents/com~~apple~~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/GameApp/Simulation/World/AnimationStore.swift)
-  - [RagdollStore.swift](/Users/shaun/Library/Mobile Documents/com~~apple~~CloudDocs/Develop/GameEngine_Ver_1/GameEngine_Ver_1/GameApp/Simulation/World/RagdollStore.swift)
-- 视范围决定是否把 `animation clips` / `node graph` 也纳入统一 skeletal asset 的扩展部分；如果这轮仍只做 `mesh/skeleton/skinning`，则该阶段只完成接口抽象，不强行把动画链路做完。
-
-### 验收
-
-- Simulation 系统不再需要直接写 `assets.getOrLoadSkeletonDebugData(resourceName:)` / `assets.getOrLoadSkinningData(resourceName:)`。
-- `glb` 角色仍能正常 locomotion / ragdoll。
-- 若这轮不接 `FBX` 动画，则系统能明确区分：
-  - 统一 skeletal asset facts 已统一
-  - 动画扩展仍未接入 imported FBX
-
-## Phase 6：回归、冻结边界、清理过渡 API
-
-### 目标
-
-在统一路径跑通后，删除旧 API 和过渡层，避免未来代码重新发散回“双真源”。
+在 `MotionEditor` 统一路径跑通后，删除旧 API 和过渡层，冻结当前编辑器侧边界，避免未来代码重新发散回“双真源”。
 
 ### 主要工作
 
@@ -261,10 +238,14 @@ flowchart LR
   - gizmo 可拖拽
   - mesh 正确随骨骼变形
   - 多 mesh 切换不破坏 pose
-- `GameApp/Simulation` 回归通过：
-  - `glb` 既有场景行为不回归
-  - 若本轮已接统一动画扩展，则对应行为也通过
-- 明确保留的延期项只剩真正未纳入本轮范围的内容。
+- 明确保留的延期项：
+  - `GameApp/Simulation`
+  - `animation clips`
+  - `node graph`
+  - `LocomotionAnimationSystem`
+  - `RagdollBuildSystem`
+  - `RagdollPoseSystem`
+  - collision proxy / trigger volume
 
 ## 各阶段依赖关系
 
@@ -273,18 +254,17 @@ flowchart LR
 - `Phase 2` 完成后，`glb` 和 `FBX` 才真正拥有同一种资产表示。
 - `Phase 3` 才能让 `Renderer` / `MotionEditor` 真正脱离格式分支。
 - `Phase 4` 解决编辑器状态模型的历史负担。
-- `Phase 5` 把统一范围从 `MotionEditor` 扩到 `GameApp/Simulation`。
-- `Phase 6` 负责冻结边界，防止后续回退到双轨模型。
+- `Phase 5` 负责冻结边界，防止后续回退到双轨模型。
 
 ## 建议执行批次
 
-为了降低风险，建议按 3 个大批次执行：
+为了降低风险，建议按 2 个大批次执行：
 
 1. 批次 A：`Phase 0 + Phase 1`
   - 先把统一合同和 skinning 基础打稳
 2. 批次 B：`Phase 2 + Phase 3 + Phase 4`
   - 完成 `MotionEditor` / `Renderer` 侧的完整归一
-3. 批次 C：`Phase 5 + Phase 6`
-  - 再把统一模型推入 `GameApp/Simulation` 并清理旧 API
+3. 批次 C：`Phase 5`
+  - 做回归、冻结边界并清理旧 API
 
-如果本轮目标严格限定在 `MotionEditor`，可以先停在 `Phase 4`；如果目标是“引擎/runtime 里最终都用同一个东西表示”，则需要继续做到 `Phase 6`。
+如果本轮目标严格限定在 `MotionEditor`，完整范围就是做到 `Phase 5`；`GameApp/Simulation` 统一作为后续独立计划再展开。
