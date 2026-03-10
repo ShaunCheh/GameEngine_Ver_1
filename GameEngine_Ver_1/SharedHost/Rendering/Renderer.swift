@@ -3,14 +3,75 @@ import CoreGraphics
 import MetalKit
 import simd
 
+/// Stable mesh identity for one renderable mesh/primitive instance inside a GLB asset.
+///
+/// Notes:
+/// - `assetName` identifies the bundle GLB resource (for example `fbx-nier`).
+/// - `meshIndex` / `primitiveIndex` identify the glTF geometry payload.
+/// - `nodeIndex` is part of the key because one glTF mesh can be instanced by multiple nodes
+///   with different placements, and MotionEditor must be able to address those instances separately.
+struct RenderGlbSubmeshKey: Hashable, Equatable, CustomStringConvertible {
+    var assetName: String
+    var nodeIndex: Int
+    var meshIndex: Int
+    var primitiveIndex: Int
+
+    var debugIdentityLabel: String {
+        "\(assetName)#node\(nodeIndex)-mesh\(meshIndex)-prim\(primitiveIndex)"
+    }
+
+    var description: String { debugIdentityLabel }
+}
+
 /// Which mesh resource `Renderer` should load and draw.
 enum RenderMeshResource: Hashable {
     case obj(name: String)
     case stl(name: String)
-    /// glTF binary container.
+    /// Legacy merged glTF binary container.
+    /// Kept as a compatibility alias for the current single-mesh GLB path.
     case glb(name: String)
+    /// Stable GLB submesh identity used by the upcoming multi-mesh MotionEditor path.
+    case glbSubmesh(RenderGlbSubmeshKey)
     /// In-memory mesh uploaded via `AssetManager` (used for FBX Phase 1 preview).
     case fbx(name: String)
+
+    var glbAssetName: String? {
+        switch self {
+        case .glb(let name):
+            return name
+        case .glbSubmesh(let key):
+            return key.assetName
+        default:
+            return nil
+        }
+    }
+
+    var glbSubmeshKey: RenderGlbSubmeshKey? {
+        guard case .glbSubmesh(let key) = self else { return nil }
+        return key
+    }
+
+    /// Returns the legacy merged `.glb(name:)` alias for this GLB resource.
+    /// Non-GLB resources return `nil`.
+    var legacyMergedGlbResource: RenderMeshResource? {
+        guard let assetName = glbAssetName else { return nil }
+        return .glb(name: assetName)
+    }
+
+    var debugIdentityLabel: String {
+        switch self {
+        case .obj(let name):
+            return "obj:\(name)"
+        case .stl(let name):
+            return "stl:\(name)"
+        case .glb(let name):
+            return "glb:\(name)"
+        case .glbSubmesh(let key):
+            return "glbSubmesh:\(key.debugIdentityLabel)"
+        case .fbx(let name):
+            return "fbx:\(name)"
+        }
+    }
 }
 
 /// How the main mesh should be shaded.

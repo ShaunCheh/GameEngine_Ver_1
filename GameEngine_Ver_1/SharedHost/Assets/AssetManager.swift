@@ -320,7 +320,10 @@ final class AssetManager {
         return RuntimeSkeletalAssetFacts(
             handle: handle,
             skeleton: RuntimeSkeletonFacts(debugFacts: skeletonDebug),
-            // Current MotionEditor GLB path consumes one merged mesh resource per GLB.
+            // Phase 0 compatibility:
+            // - current MotionEditor GLB path still consumes one merged mesh resource per GLB
+            // - stable `.glbSubmesh(...)` identities are introduced first and are wired to real
+            //   multi-entry facts in Phase 2
             meshEntries: [
                 RuntimeSkeletalAssetMeshEntry(
                     meshName: name,
@@ -337,13 +340,30 @@ final class AssetManager {
         )
     }
 
+    private func runtimeGlbSkinningFacts(
+        in asset: RuntimeSkeletalAssetFacts,
+        for meshResource: RenderMeshResource
+    ) -> RuntimeMeshSkinningFacts? {
+        if let exact = asset.skinningFacts(for: meshResource) {
+            return exact
+        }
+        guard let legacy = meshResource.legacyMergedGlbResource,
+              legacy != meshResource else {
+            return nil
+        }
+        return asset.skinningFacts(for: legacy)
+    }
+
     func getRuntimeSkeletalAssetHandle(for meshResource: RenderMeshResource) -> RuntimeSkeletalAssetHandle? {
         if let handle = runtimeSkeletalAssetHandleByMeshResource[meshResource] {
             return handle
         }
-        guard case .glb(let name) = meshResource else { return nil }
+        guard let name = meshResource.glbAssetName else { return nil }
         let handle = runtimeSkeletalAssetHandleForGlb(name: name)
         runtimeSkeletalAssetHandleByMeshResource[meshResource] = handle
+        if let legacy = meshResource.legacyMergedGlbResource {
+            runtimeSkeletalAssetHandleByMeshResource[legacy] = handle
+        }
         return handle
     }
 
@@ -377,7 +397,7 @@ final class AssetManager {
 
     func getOrLoadRuntimeSkeletonDebugFactsAdaptedToMesh(for meshResource: RenderMeshResource) -> ImportedSkeletonDebugFacts? {
         guard let asset = getOrLoadRuntimeSkeletalAsset(for: meshResource),
-              let skin = asset.skinningFacts(for: meshResource) else {
+              let skin = runtimeGlbSkinningFacts(in: asset, for: meshResource) ?? asset.skinningFacts(for: meshResource) else {
             return nil
         }
         return makeRuntimeSkeletonDebugFactsAdaptedToMesh(
@@ -387,7 +407,8 @@ final class AssetManager {
     }
 
     func getOrLoadRuntimeMeshSkinningFacts(for meshResource: RenderMeshResource) -> RuntimeMeshSkinningFacts? {
-        getOrLoadRuntimeSkeletalAsset(for: meshResource)?.skinningFacts(for: meshResource)
+        guard let asset = getOrLoadRuntimeSkeletalAsset(for: meshResource) else { return nil }
+        return runtimeGlbSkinningFacts(in: asset, for: meshResource) ?? asset.skinningFacts(for: meshResource)
     }
 
     /// Load a raw asset blob (Data) via locator + IO and cache it.
@@ -675,35 +696,22 @@ final class AssetManager {
             return Renderer.makeStlMesh(device: device, resourceName: name, resourceExtension: "stl")
 
         case .glb(let name):
-            guard let data = getOrLoadBlob(name: name, ext: "glb") else { return nil }
+            return loadMergedGlbMeshGPU(
+                resourceName: name,
+                variant: variant,
+                debugName: "\(name).glb",
+                labelStem: "Mesh.GLB"
+            )
 
-            switch variant {
-            case .rigid:
-                guard let parsed = GltfMeshLoader.loadMergedTriangleMeshFromGlb(data: data, debugName: "\(name).glb") else { return nil }
-                let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
-                var vertices: [VertexPCN] = []
-                vertices.reserveCapacity(parsed.positions.count)
-                for i in 0..<parsed.positions.count {
-                    vertices.append(VertexPCN(position: parsed.positions[i], color: albedo, normal: parsed.normals[i]))
-                }
-                return makeMeshBuffers(vertices: vertices, indices: parsed.indices,
-                                       vertexLabel: "Mesh.GLB.Vertices", indexLabel: "Mesh.GLB.Indices")
-
-            case .skinned:
-                guard let parsed = GltfSkinnedMeshLoader.loadMergedSkinnedTriangleMeshFromGlb(data: data, debugName: "\(name).glb") else { return nil }
-                let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
-                var vertices: [VertexSkinned] = []
-                vertices.reserveCapacity(parsed.positions.count)
-                for i in 0..<parsed.positions.count {
-                    vertices.append(VertexSkinned(position: parsed.positions[i],
-                                                  color: albedo,
-                                                  normal: parsed.normals[i],
-                                                  joints0: parsed.joints0[i],
-                                                  weights0: parsed.weights0[i]))
-                }
-                return makeMeshBuffersSkinned(vertices: vertices, indices: parsed.indices,
-                                              vertexLabel: "Mesh.GLB.Skinned.Vertices", indexLabel: "Mesh.GLB.Skinned.Indices")
-            }
+        case .glbSubmesh(let key):
+            // Phase 0 only freezes the resource identity layer. Real per-mesh extraction lands in Phase 1,
+            // so submesh identities still reuse the legacy merged loader as a compatibility bridge.
+            return loadMergedGlbMeshGPU(
+                resourceName: key.assetName,
+                variant: variant,
+                debugName: "\(key.debugIdentityLabel).glb [phase0 merged fallback]",
+                labelStem: "Mesh.GLB.Submesh"
+            )
 
         case .fbx(let name):
             switch variant {
@@ -740,6 +748,43 @@ final class AssetManager {
                 return makeMeshBuffersSkinned(vertices: vertices, indices: mesh.indices,
                                               vertexLabel: "Mesh.FBX.Skinned.Vertices", indexLabel: "Mesh.FBX.Skinned.Indices")
             }
+        }
+    }
+
+    private func loadMergedGlbMeshGPU(
+        resourceName: String,
+        variant: MeshGPUVariant,
+        debugName: String,
+        labelStem: String
+    ) -> MeshGPU? {
+        guard let data = getOrLoadBlob(name: resourceName, ext: "glb") else { return nil }
+
+        switch variant {
+        case .rigid:
+            guard let parsed = GltfMeshLoader.loadMergedTriangleMeshFromGlb(data: data, debugName: debugName) else { return nil }
+            let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
+            var vertices: [VertexPCN] = []
+            vertices.reserveCapacity(parsed.positions.count)
+            for i in 0..<parsed.positions.count {
+                vertices.append(VertexPCN(position: parsed.positions[i], color: albedo, normal: parsed.normals[i]))
+            }
+            return makeMeshBuffers(vertices: vertices, indices: parsed.indices,
+                                   vertexLabel: "\(labelStem).Vertices", indexLabel: "\(labelStem).Indices")
+
+        case .skinned:
+            guard let parsed = GltfSkinnedMeshLoader.loadMergedSkinnedTriangleMeshFromGlb(data: data, debugName: debugName) else { return nil }
+            let albedo = SIMD3<Float>(0.78, 0.78, 0.82) // neutral gray
+            var vertices: [VertexSkinned] = []
+            vertices.reserveCapacity(parsed.positions.count)
+            for i in 0..<parsed.positions.count {
+                vertices.append(VertexSkinned(position: parsed.positions[i],
+                                              color: albedo,
+                                              normal: parsed.normals[i],
+                                              joints0: parsed.joints0[i],
+                                              weights0: parsed.weights0[i]))
+            }
+            return makeMeshBuffersSkinned(vertices: vertices, indices: parsed.indices,
+                                          vertexLabel: "\(labelStem).Skinned.Vertices", indexLabel: "\(labelStem).Skinned.Indices")
         }
     }
 

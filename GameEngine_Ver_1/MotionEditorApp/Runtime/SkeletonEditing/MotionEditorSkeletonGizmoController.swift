@@ -87,12 +87,10 @@ final class MotionEditorSkeletonGizmoController {
     }
 
     private func skeletonSourceKey(for resource: RenderMeshResource) -> SkeletonSourceKey {
-        switch resource {
-        case .glb(let name):
-            return .glb(name)
-        default:
-            return .imported(resource)
+        if let assetName = resource.glbAssetName {
+            return .glb(assetName)
         }
+        return .imported(resource)
     }
 
     @discardableResult

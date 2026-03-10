@@ -45,7 +45,7 @@ enum MotionEditorToolEvent: Equatable {
     // GLB preview panel (pre-phase shell UI).
     /// Clear the GLB preview log buffer shown in the left panel.
     case glbPreviewClearLog
-    /// Select a mesh entry in the GLB preview list by index.
-    case glbPreviewSelectMesh(index: Int)
+    /// Select a mesh entry in the GLB preview list by stable mesh identity.
+    case glbPreviewSelectMesh(resource: RenderMeshResource)
 }
 

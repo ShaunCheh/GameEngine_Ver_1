@@ -72,7 +72,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
     private struct GlbPreviewMeshEntry {
         var index: Int
-        var resourceName: String
+        var meshResource: RenderMeshResource
         var displayName: String
         var triangleCount: Int
         var nodeName: String
@@ -83,7 +83,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         var indexCount: Int
     }
     private var glbPreviewMeshes: [GlbPreviewMeshEntry] = []
-    private var glbPreviewSelectedMeshIndex: Int? = nil
+    private var glbPreviewSelectedMeshResource: RenderMeshResource? = nil
     private var glbPreviewSnapshotLoadedForResourceName: String? = nil
 
     private struct GlbPanelRoot: Decodable {
@@ -134,9 +134,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         glbPreviewSnapshotLoadedForResourceName = resourceName
         glbPreviewMeshes.removeAll(keepingCapacity: true)
-        glbPreviewSelectedMeshIndex = nil
+        glbPreviewSelectedMeshResource = nil
         tools.setGlbPreviewMeshList([])
-        tools.setGlbPreviewSelectedMeshIndex(nil)
+        tools.setGlbPreviewSelectedMeshResource(nil)
         tools.clearGlbPreviewLog()
 
         guard let snapshot = loadGlbPreviewSnapshot(resourceName: resourceName, assets: assets) else {
@@ -147,24 +147,22 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         glbPreviewMeshes = snapshot.entries
         tools.setGlbPreviewMeshList(snapshot.meshList)
 
-        let selected: Int? = {
-            if let preferred = tools.getGlbPreviewSelectedMeshIndex(),
-               preferred >= 0,
-               preferred < snapshot.entries.count {
+        let selected: RenderMeshResource? = {
+            if let preferred = tools.getGlbPreviewSelectedMeshResource(),
+               snapshot.entries.contains(where: { $0.meshResource == preferred }) {
                 return preferred
             }
-            return snapshot.entries.isEmpty ? nil : 0
+            return snapshot.entries.first?.meshResource
         }()
-        glbPreviewSelectedMeshIndex = selected
-        tools.setGlbPreviewSelectedMeshIndex(selected)
+        glbPreviewSelectedMeshResource = selected
+        tools.setGlbPreviewSelectedMeshResource(selected)
 
         for line in snapshot.logLines {
             tools.appendGlbPreviewLogLine(line)
         }
         if let selected,
-           selected >= 0,
-           selected < snapshot.entries.count {
-            appendGlbPreviewSelectionLog(entry: snapshot.entries[selected], tools: tools, prefix: "[GLBPanel] initial")
+           let entry = glbPreviewEntry(for: selected) {
+            appendGlbPreviewSelectionLog(entry: entry, tools: tools, prefix: "[GLBPanel] initial")
         }
     }
 
@@ -257,9 +255,17 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     ? "\(meshName) / prim\(primitiveIndex)"
                     : "\(nodeName) / \(meshName) / prim\(primitiveIndex)"
                 let itemIndex = entries.count
+                let meshResource: RenderMeshResource = .glbSubmesh(
+                    RenderGlbSubmeshKey(
+                        assetName: resourceName,
+                        nodeIndex: nodeIndex,
+                        meshIndex: meshIndex,
+                        primitiveIndex: primitiveIndex
+                    )
+                )
                 entries.append(GlbPreviewMeshEntry(
                     index: itemIndex,
-                    resourceName: "\(resourceName)#node\(nodeIndex)-mesh\(meshIndex)-prim\(primitiveIndex)",
+                    meshResource: meshResource,
                     displayName: displayName,
                     triangleCount: triangleCount,
                     nodeName: nodeName,
@@ -276,7 +282,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let meshList = entries.map { entry in
             MotionEditorToolState.GlbPreviewMeshListItem(
                 index: entry.index,
-                resourceName: entry.resourceName,
+                meshResource: entry.meshResource,
                 displayName: entry.displayName,
                 triangleCount: entry.triangleCount
             )
@@ -297,12 +303,16 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         } else {
             for entry in entries {
                 logLines.append(
-                    "[GLBMesh] index=\(entry.index) node=\(entry.nodeName) mesh=\(entry.meshName) prim=\(entry.primitiveIndex) verts=\(entry.vertexCount) indices=\(entry.indexCount) tris=\(entry.triangleCount)"
+                    "[GLBMesh] index=\(entry.index) res=\(entry.meshResource.debugIdentityLabel) node=\(entry.nodeName) mesh=\(entry.meshName) prim=\(entry.primitiveIndex) verts=\(entry.vertexCount) indices=\(entry.indexCount) tris=\(entry.triangleCount)"
                 )
             }
         }
 
         return (entries: entries, meshList: meshList, logLines: logLines)
+    }
+
+    private func glbPreviewEntry(for resource: RenderMeshResource) -> GlbPreviewMeshEntry? {
+        glbPreviewMeshes.first { $0.meshResource == resource }
     }
 
     private func appendGlbPreviewSelectionLog(
@@ -311,7 +321,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         prefix: String = "[GLBPanel] select"
     ) {
         tools.appendGlbPreviewLogLine(
-            "\(prefix) index=\(entry.index) node=\(entry.nodeName) mesh=\(entry.meshName) prim=\(entry.primitiveIndex) verts=\(entry.vertexCount) indices=\(entry.indexCount) tris=\(entry.triangleCount)"
+            "\(prefix) index=\(entry.index) res=\(entry.meshResource.debugIdentityLabel) node=\(entry.nodeName) mesh=\(entry.meshName) prim=\(entry.primitiveIndex) verts=\(entry.vertexCount) indices=\(entry.indexCount) tris=\(entry.triangleCount)"
         )
     }
 
@@ -1347,16 +1357,13 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             case .glbPreviewClearLog:
                 ctx.tools.clearGlbPreviewLog()
 
-            case .glbPreviewSelectMesh(let idx):
-                let clamped: Int? = {
-                    if idx < 0 { return nil }
-                    if idx >= glbPreviewMeshes.count { return nil }
-                    return idx
-                }()
-                glbPreviewSelectedMeshIndex = clamped
-                ctx.tools.setGlbPreviewSelectedMeshIndex(clamped)
-                if let i = clamped {
-                    appendGlbPreviewSelectionLog(entry: glbPreviewMeshes[i], tools: ctx.tools)
+            case .glbPreviewSelectMesh(let resource):
+                let selected = glbPreviewEntry(for: resource)?.meshResource
+                glbPreviewSelectedMeshResource = selected
+                ctx.tools.setGlbPreviewSelectedMeshResource(selected)
+                if let selected,
+                   let entry = glbPreviewEntry(for: selected) {
+                    appendGlbPreviewSelectionLog(entry: entry, tools: ctx.tools)
                 }
 
             case .gizmoSliderBegan, .gizmoSliderChanged, .gizmoSliderEnded:

@@ -43,8 +43,8 @@ final class MotionEditorToolState {
 
     struct GlbPreviewMeshListItem: Equatable {
         var index: Int
-        /// UI-only mesh identity for the pre-phase GLB panel.
-        var resourceName: String
+        /// Stable runtime mesh identity for one GLB submesh.
+        var meshResource: RenderMeshResource
         /// Human-readable label shown in the panel.
         var displayName: String
         var triangleCount: Int
@@ -72,7 +72,7 @@ final class MotionEditorToolState {
     private var fbxPreviewSelectedMeshIndex: Int? = nil
 
     private var glbPreviewMeshList: [GlbPreviewMeshListItem] = []
-    private var glbPreviewSelectedMeshIndex: Int? = nil
+    private var glbPreviewSelectedMeshResource: RenderMeshResource? = nil
 
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
@@ -84,7 +84,7 @@ final class MotionEditorToolState {
     var onSkeletonStyleModeChanged: ((SkeletonStyleMode) -> Void)?
     var onGlbPreviewLogTextChanged: ((String) -> Void)?
     var onGlbPreviewMeshListChanged: (([GlbPreviewMeshListItem]) -> Void)?
-    var onGlbPreviewSelectedMeshIndexChanged: ((Int?) -> Void)?
+    var onGlbPreviewSelectedMeshResourceChanged: ((RenderMeshResource?) -> Void)?
     var onFbxImportLogTextChanged: ((String) -> Void)?
     var onFbxPreviewScaleChanged: ((Float) -> Void)?
     var onFbxPreviewMeshListChanged: (([FbxPreviewMeshListItem]) -> Void)?
@@ -379,37 +379,39 @@ final class MotionEditorToolState {
             lock.lock(); defer { lock.unlock() }
             if glbPreviewMeshList == list { return false }
             glbPreviewMeshList = list
-            if let sel = glbPreviewSelectedMeshIndex {
-                if sel < 0 || sel >= glbPreviewMeshList.count {
-                    glbPreviewSelectedMeshIndex = nil
+            if let selected = glbPreviewSelectedMeshResource {
+                if !glbPreviewMeshList.contains(where: { $0.meshResource == selected }) {
+                    glbPreviewSelectedMeshResource = nil
                     selectionBecameInvalid = true
                 }
             }
             return true
         }()
         if changed { onGlbPreviewMeshListChanged?(list) }
-        if selectionBecameInvalid { onGlbPreviewSelectedMeshIndexChanged?(nil) }
+        if selectionBecameInvalid { onGlbPreviewSelectedMeshResourceChanged?(nil) }
     }
 
-    func getGlbPreviewSelectedMeshIndex() -> Int? {
+    func getGlbPreviewSelectedMeshResource() -> RenderMeshResource? {
         lock.lock(); defer { lock.unlock() }
-        return glbPreviewSelectedMeshIndex
+        return glbPreviewSelectedMeshResource
     }
 
-    func setGlbPreviewSelectedMeshIndex(_ idx: Int?) {
-        let (changed, newValue): (Bool, Int?) = {
+    func setGlbPreviewSelectedMeshResource(_ resource: RenderMeshResource?) {
+        let (changed, newValue): (Bool, RenderMeshResource?) = {
             lock.lock(); defer { lock.unlock() }
-            if idx == glbPreviewSelectedMeshIndex { return (false, glbPreviewSelectedMeshIndex) }
-            if let idx {
-                if idx < 0 || idx >= glbPreviewMeshList.count { return (false, glbPreviewSelectedMeshIndex) }
-                glbPreviewSelectedMeshIndex = idx
-                return (true, idx)
+            if resource == glbPreviewSelectedMeshResource { return (false, glbPreviewSelectedMeshResource) }
+            if let resource {
+                if !glbPreviewMeshList.contains(where: { $0.meshResource == resource }) {
+                    return (false, glbPreviewSelectedMeshResource)
+                }
+                glbPreviewSelectedMeshResource = resource
+                return (true, resource)
             } else {
-                glbPreviewSelectedMeshIndex = nil
+                glbPreviewSelectedMeshResource = nil
                 return (true, nil)
             }
         }()
-        if changed { onGlbPreviewSelectedMeshIndexChanged?(newValue) }
+        if changed { onGlbPreviewSelectedMeshResourceChanged?(newValue) }
     }
 
     func getSelectedJointIndex() -> Int? {

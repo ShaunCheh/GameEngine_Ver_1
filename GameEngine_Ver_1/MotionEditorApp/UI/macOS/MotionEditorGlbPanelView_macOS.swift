@@ -12,7 +12,7 @@ final class MotionEditorGlbPanelView_macOS: NSView, NSTableViewDataSource, NSTab
     private let meshTableView = NSTableView()
     private let meshScrollView = NSScrollView()
     private var meshList: [MotionEditorToolState.GlbPreviewMeshListItem] = []
-    private var selectedMeshIndex: Int? = nil
+    private var selectedMeshResource: RenderMeshResource? = nil
     private var lastScrollWidth: CGFloat = -1
 
     init(tools: MotionEditorToolState) {
@@ -33,16 +33,16 @@ final class MotionEditorGlbPanelView_macOS: NSView, NSTableViewDataSource, NSTab
                 self?.syncMeshSelectionUI()
             }
         }
-        tools.onGlbPreviewSelectedMeshIndexChanged = { [weak self] idx in
+        tools.onGlbPreviewSelectedMeshResourceChanged = { [weak self] resource in
             DispatchQueue.main.async {
-                self?.selectedMeshIndex = idx
+                self?.selectedMeshResource = resource
                 self?.syncMeshSelectionUI()
             }
         }
 
         setLogText(tools.getGlbPreviewLogText())
         meshList = tools.getGlbPreviewMeshList()
-        selectedMeshIndex = tools.getGlbPreviewSelectedMeshIndex()
+        selectedMeshResource = tools.getGlbPreviewSelectedMeshResource()
         meshTableView.reloadData()
         syncMeshSelectionUI()
         statusLabel.stringValue = "Default GLB overview."
@@ -59,8 +59,8 @@ final class MotionEditorGlbPanelView_macOS: NSView, NSTableViewDataSource, NSTab
         if tools.onGlbPreviewMeshListChanged != nil {
             tools.onGlbPreviewMeshListChanged = nil
         }
-        if tools.onGlbPreviewSelectedMeshIndexChanged != nil {
-            tools.onGlbPreviewSelectedMeshIndexChanged = nil
+        if tools.onGlbPreviewSelectedMeshResourceChanged != nil {
+            tools.onGlbPreviewSelectedMeshResourceChanged = nil
         }
     }
 
@@ -234,16 +234,17 @@ final class MotionEditorGlbPanelView_macOS: NSView, NSTableViewDataSource, NSTab
     func tableViewSelectionDidChange(_ notification: Notification) {
         let row = meshTableView.selectedRow
         if row >= 0, row < meshList.count {
-            let idx = row
-            if selectedMeshIndex == idx { return }
-            tools.setGlbPreviewSelectedMeshIndex(idx)
-            tools.enqueue(.glbPreviewSelectMesh(index: idx))
-            statusLabel.stringValue = "Selected mesh #\(idx)"
+            let item = meshList[row]
+            if selectedMeshResource == item.meshResource { return }
+            tools.setGlbPreviewSelectedMeshResource(item.meshResource)
+            tools.enqueue(.glbPreviewSelectMesh(resource: item.meshResource))
+            statusLabel.stringValue = "Selected mesh #\(item.index)"
         }
     }
 
     private func syncMeshSelectionUI() {
-        guard let idx = selectedMeshIndex, idx >= 0, idx < meshList.count else {
+        guard let selectedMeshResource,
+              let idx = meshList.firstIndex(where: { $0.meshResource == selectedMeshResource }) else {
             if meshTableView.selectedRow >= 0 {
                 meshTableView.deselectAll(nil)
             }
