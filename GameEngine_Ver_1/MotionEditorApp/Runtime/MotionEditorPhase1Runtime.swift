@@ -518,7 +518,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return assets.getImportedSkeletonAsset(handle: handle)
     }
 
-    private func importedSkinning(
+    private func runtimeMeshSkinning(
+        for resource: RenderMeshResource,
+        assets: AssetManager
+    ) -> RuntimeMeshSkinningFacts? {
+        assets.getOrLoadRuntimeMeshSkinningFacts(for: resource)
+    }
+
+    private func importedDiagnosticSkinning(
         for resource: RenderMeshResource,
         assets: AssetManager
     ) -> FBXSkinningExtractor.SkinningData? {
@@ -546,12 +553,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
     private func importedAnimatedGlobalsFromMeshPalette(
         paletteMesh: [simd_float4x4],
-        sourceSkin: FBXSkinningExtractor.SkinningData
+        sourceSkin: RuntimeMeshSkinningFacts
     ) -> [simd_float4x4]? {
         guard paletteMesh.count == sourceSkin.inverseBindMatrices.count,
               paletteMesh.count == sourceSkin.jointParents.count,
               !paletteMesh.isEmpty else { return nil }
-        let meshBindGlobal = simd_inverse(sourceSkin.meshInvBindGlobal)
+        let meshBindGlobal = simd_inverse(sourceSkin.assetToMeshBindTransform)
         var globalsAnimated: [simd_float4x4] = []
         globalsAnimated.reserveCapacity(paletteMesh.count)
         for j in 0..<paletteMesh.count {
@@ -566,7 +573,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         assets: AssetManager,
         globalsAnimated: [simd_float4x4]?
     ) -> [simd_float4x4]? {
-        guard let skin = importedSkinning(for: resource, assets: assets) else { return nil }
+        guard let skin = runtimeMeshSkinning(for: resource, assets: assets) else { return nil }
         guard let globalsAnimated,
               globalsAnimated.count == skin.inverseBindMatrices.count,
               globalsAnimated.count == skin.jointParents.count,
@@ -576,7 +583,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         var paletteMesh: [simd_float4x4] = []
         paletteMesh.reserveCapacity(globalsAnimated.count)
         for j in 0..<globalsAnimated.count {
-            let jointGlobalMesh = skin.meshInvBindGlobal * globalsAnimated[j]
+            let jointGlobalMesh = skin.assetToMeshBindTransform * globalsAnimated[j]
             paletteMesh.append(jointGlobalMesh * skin.inverseBindMatrices[j])
         }
         return paletteMesh
@@ -779,9 +786,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         // - Test Pose is defined in a single FBX global skeleton space (shared across all meshes).
         // - For the selected mesh, we convert the global pose into a per-mesh palette for GPU skinning.
         let selectedFbxPreviewContext = currentSelectedFbxPreviewContext()
-        let selectedImportedSkin: FBXSkinningExtractor.SkinningData? = {
+        let selectedImportedSkin: RuntimeMeshSkinningFacts? = {
             guard let selected = selectedFbxPreviewContext else { return nil }
-            return importedSkinning(for: selected.resource, assets: ctx.assets)
+            return runtimeMeshSkinning(for: selected.resource, assets: ctx.assets)
         }()
         let importedPreviewEditActive: Bool = {
             guard fbxPreviewSkinnedEnabled,
@@ -1032,7 +1039,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     let centerWorld = fbxMulPoint(e.modelGlobal, centerModel)
                     ctx.tools.appendFbxImportLogLine("[FBXModelXformDbg] res=\(e.name) geoId=\(e.geometryId) modelGlobal {\(fbxFmtMatBasisAndT(e.modelGlobal))} centerModel=\(fbxFmtVec3(centerModel)) centerWorld=\(fbxFmtVec3(centerWorld))")
 
-                    if let skin = importedSkinning(for: .fbxTemp(name: e.name), assets: ctx.assets),
+                    if let skin = importedDiagnosticSkinning(for: .fbxTemp(name: e.name), assets: ctx.assets),
                        !skin.jointBindGlobalsModel.isEmpty {
                         let j0 = 0
                         let j1 = min(1, skin.jointBindGlobalsModel.count - 1)
@@ -1459,7 +1466,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let selectedPreviewContext = currentSelectedFbxPreviewContext()
         let importedPreviewSkeletonRenderActive: Bool = {
             guard let selected = selectedPreviewContext,
-                  importedSkinning(for: selected.resource, assets: assets) != nil else { return false }
+                  runtimeMeshSkinning(for: selected.resource, assets: assets) != nil else { return false }
             return true
         }()
         let importedPreviewRenderActive = importedPreviewSkeletonRenderActive
@@ -1576,7 +1583,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         globalsAnimated: fbxGlobalTestPoseGlobals
                     )
                 }()
-                let hasImportedSkinning = assets.getImportedMeshSkinningFacts(for: .fbxTemp(name: e.name)) != nil
+                let hasImportedSkinning = runtimeMeshSkinning(for: .fbxTemp(name: e.name), assets: assets) != nil
 
                 items.append(
                     RenderItem(
@@ -1789,7 +1796,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             // - Average the skinned positions (MODEL space), then transform to WORLD using the mesh modelMatrix.
             let centerWorld: SIMD3<Float> = {
                 let resource: RenderMeshResource = .fbxTemp(name: e.name)
-                guard let skin = importedSkinning(for: resource, assets: assets) else {
+                guard let skin = runtimeMeshSkinning(for: resource, assets: assets) else {
                     let centerModel = (e.boundsMin + e.boundsMax) * 0.5
                     return fbxMulPoint(modelMatrix, centerModel)
                 }
@@ -2241,7 +2248,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     fbxPreviewMeshName = fbxPreviewMeshes[s].name
                     tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(s) resource=.fbxTemp(name: \"\(fbxPreviewMeshes[s].name)\")")
                     let selectedEntry = fbxPreviewMeshes[s]
-                    if let selectedSkin = importedSkinning(for: .fbxTemp(name: selectedEntry.name), assets: assets) {
+                    if let selectedSkin = importedDiagnosticSkinning(for: .fbxTemp(name: selectedEntry.name), assets: assets) {
                         fbxLogImportedSkinDiagnostics(
                             tools: tools,
                             entry: selectedEntry,

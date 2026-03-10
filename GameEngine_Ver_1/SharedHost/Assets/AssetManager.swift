@@ -211,7 +211,7 @@ final class AssetManager {
               let skinFacts = asset.skinningFacts(for: meshResource) else { return nil }
 
         let skeleton = asset.skeletonDebug
-        let skin = skinFacts.skinning
+        let skin = RuntimeMeshSkinningFacts(importedSkinning: skinFacts.skinning)
         let jointCount = skeleton.jointParents.count
         guard jointCount > 0,
               skeleton.jointBindGlobalsModel.count == jointCount,
@@ -222,7 +222,7 @@ final class AssetManager {
         }
 
         let jointBindGlobalsModel: [simd_float4x4] = skeleton.jointBindGlobalsModel.map { bindGlobal in
-            skin.meshInvBindGlobal * bindGlobal
+            skin.assetToMeshBindTransform * bindGlobal
         }
         let jointBindPositionsModel: [SIMD3<Float>] = jointBindGlobalsModel.map { m in
             SIMD3<Float>(m.columns.3.x, m.columns.3.y, m.columns.3.z)
@@ -255,6 +255,31 @@ final class AssetManager {
     func getImportedMeshSkinningFacts(for meshResource: RenderMeshResource) -> ImportedMeshSkinningFacts? {
         guard let handle = importedSkeletonAssetHandleByMeshResource[meshResource] else { return nil }
         return importedSkeletonAssets[handle]?.skinningFacts(for: meshResource)
+    }
+
+    func getOrLoadRuntimeMeshSkinningFacts(for meshResource: RenderMeshResource) -> RuntimeMeshSkinningFacts? {
+        if let imported = getImportedMeshSkinningFacts(for: meshResource) {
+            return RuntimeMeshSkinningFacts(importedSkinning: imported.skinning)
+        }
+
+        guard case .glb(let name) = meshResource,
+              let skeletonDebug = getOrLoadSkeletonDebugData(resourceName: name),
+              let skinning = getOrLoadSkinningData(resourceName: name) else {
+            return nil
+        }
+
+        let jointCount = skeletonDebug.jointParents.count
+        guard jointCount > 0,
+              skeletonDebug.jointBindGlobalsModel.count == jointCount,
+              skinning.inverseBindMatrices.count == jointCount,
+              skinning.jointMatricesRestPose.count == jointCount else {
+            return nil
+        }
+
+        return RuntimeMeshSkinningFacts(
+            gltfSkinning: skinning,
+            skeletonDebug: skeletonDebug
+        )
     }
 
     /// Load a raw asset blob (Data) via locator + IO and cache it.

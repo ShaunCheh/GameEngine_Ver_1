@@ -152,46 +152,49 @@ struct ImportedSkeletonAssetFacts {
 
 extension RuntimeSkeletonFacts {
     init(debugFacts: ImportedSkeletonDebugFacts) {
-        self.init(
-            jointNodes: debugFacts.jointNodes,
-            jointParents: debugFacts.jointParents,
-            jointBindPositionsModel: debugFacts.jointBindPositionsModel,
-            jointBindGlobalsModel: debugFacts.jointBindGlobalsModel
-        )
+        self.jointNodes = debugFacts.jointNodes
+        self.jointParents = debugFacts.jointParents
+        self.jointBindPositionsModel = debugFacts.jointBindPositionsModel
+        self.jointBindGlobalsModel = debugFacts.jointBindGlobalsModel
     }
 }
 
 extension RuntimeMeshSkinningFacts {
     init(importedSkinning: ImportedMeshSkinningCore) {
-        self.init(
-            jointParents: importedSkinning.jointParents,
-            assetToMeshBindTransform: importedSkinning.meshInvBindGlobal,
-            jointBindGlobalsModel: importedSkinning.jointBindGlobalsModel,
-            inverseBindMatrices: importedSkinning.inverseBindMatrices,
-            jointMatricesRestPose: importedSkinning.jointMatricesRestPose
-        )
+        self.jointParents = importedSkinning.jointParents
+        self.assetToMeshBindTransform = importedSkinning.meshInvBindGlobal
+        self.jointBindGlobalsModel = importedSkinning.jointBindGlobalsModel
+        self.inverseBindMatrices = importedSkinning.inverseBindMatrices
+        self.jointMatricesRestPose = importedSkinning.jointMatricesRestPose
+    }
+
+    init(
+        gltfSkinning: GltfSkinningLoader.SkinningData,
+        skeletonDebug: GltfSkeletonDebugLoader.SkeletonDebugData
+    ) {
+        self.jointParents = skeletonDebug.jointParents
+        self.assetToMeshBindTransform = matrix_identity_float4x4
+        self.jointBindGlobalsModel = skeletonDebug.jointBindGlobalsModel
+        self.inverseBindMatrices = gltfSkinning.inverseBindMatrices
+        self.jointMatricesRestPose = gltfSkinning.jointMatricesRestPose
     }
 }
 
 extension RuntimeSkeletalAssetMeshEntry {
     init(importedEntry: ImportedSkeletonAssetMeshEntry) {
-        self.init(
-            meshName: importedEntry.meshName,
-            meshResource: importedEntry.meshResource,
-            modelGlobal: importedEntry.modelGlobal
-        )
+        self.meshName = importedEntry.meshName
+        self.meshResource = importedEntry.meshResource
+        self.modelGlobal = importedEntry.modelGlobal
     }
 }
 
 extension RuntimeSkeletalAssetFacts {
     init(imported: ImportedSkeletonAssetFacts) {
-        self.init(
-            handle: imported.handle,
-            skeleton: RuntimeSkeletonFacts(debugFacts: imported.skeletonDebug),
-            meshEntries: imported.meshEntries.map(RuntimeSkeletalAssetMeshEntry.init(importedEntry:)),
-            skinningByMeshResource: imported.skinningByMeshResource.mapValues {
-                RuntimeMeshSkinningFacts(importedSkinning: $0.skinning)
-            }
-        )
+        self.handle = imported.handle
+        self.skeleton = RuntimeSkeletonFacts(debugFacts: imported.skeletonDebug)
+        self.meshEntries = imported.meshEntries.map { RuntimeSkeletalAssetMeshEntry(importedEntry: $0) }
+        self.skinningByMeshResource = imported.skinningByMeshResource.mapValues {
+            RuntimeMeshSkinningFacts(importedSkinning: $0.skinning)
+        }
     }
 }

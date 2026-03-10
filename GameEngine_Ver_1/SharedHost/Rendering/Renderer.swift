@@ -950,8 +950,7 @@ final class Renderer {
 
     private func getOrLoadRestPoseJointMatrices(_ resource: RenderMeshResource) -> [simd_float4x4] {
         if let dbg = getOrLoadSkeletonDebugData(resource) { return dbg.jointMatricesRestPose }
-        guard case .glb(let name) = resource else { return [matrix_identity_float4x4] }
-        if let skin = assets.getOrLoadSkinningData(resourceName: name) { return skin.jointMatricesRestPose }
+        if let skin = assets.getOrLoadRuntimeMeshSkinningFacts(for: resource) { return skin.jointMatricesRestPose }
         // Fallback: provide a full palette of identities so any joint index is safe.
         return Array(repeating: matrix_identity_float4x4, count: Self.maxSkinJoints)
     }
