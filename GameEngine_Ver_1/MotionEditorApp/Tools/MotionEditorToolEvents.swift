@@ -41,5 +41,11 @@ enum MotionEditorToolEvent: Equatable {
 
     /// Select a mesh entry in the FBX preview list by index.
     case fbxPreviewSelectMesh(index: Int)
+
+    // GLB preview panel (pre-phase shell UI).
+    /// Clear the GLB preview log buffer shown in the left panel.
+    case glbPreviewClearLog
+    /// Select a mesh entry in the GLB preview list by index.
+    case glbPreviewSelectMesh(index: Int)
 }
 

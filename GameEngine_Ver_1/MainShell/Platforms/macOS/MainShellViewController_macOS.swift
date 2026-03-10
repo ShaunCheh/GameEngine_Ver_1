@@ -28,6 +28,7 @@ final class MainShellViewController_macOS: NSViewController {
     private var editorEngine: MotionEditorEngine?
     private var toolbarView: MotionEditorToolbarView_macOS?
     private var gizmoPanelContainer: NSView?
+    private var glbPanelContainer: NSView?
     private var fbxPanelContainer: NSView?
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
@@ -298,6 +299,7 @@ final class MainShellViewController_macOS: NSViewController {
         splitView.setToolbarVisible(false)
         toolbarView = nil
         gizmoPanelContainer = nil
+        glbPanelContainer = nil
         fbxPanelContainer = nil
     }
 
@@ -352,6 +354,8 @@ final class MainShellViewController_macOS: NSViewController {
         switch engine.layoutState.activeSidebarTool {
         case .gizmo:
             return ensureGizmoPanelContainer(for: engine)
+        case .glb:
+            return ensureGlbPanelContainer(for: engine)
         case .fbx:
             return ensureFbxPanelContainer(for: engine)
         case nil:
@@ -388,6 +392,38 @@ final class MainShellViewController_macOS: NSViewController {
         ])
 
         gizmoPanelContainer = container
+        return container
+    }
+
+    private func ensureGlbPanelContainer(for engine: MotionEditorEngine) -> NSView {
+        if let existing = glbPanelContainer {
+            return existing
+        }
+
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let panel = MotionEditorGlbPanelView_macOS(tools: engine.tools)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.onRequestClose = { [weak self, weak engine] in
+            guard let self, let engine else { return }
+            engine.layoutState.closeSidebarPanel()
+            self.configureEditorShell(for: engine, animated: false)
+        }
+        container.addSubview(panel)
+
+        let minH = panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 320)
+        minH.priority = NSLayoutConstraint.Priority.defaultLow
+
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            panel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            panel.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            panel.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
+            minH,
+        ])
+
+        glbPanelContainer = container
         return container
     }
 
@@ -435,6 +471,8 @@ final class MainShellViewController_macOS: NSViewController {
 
         switch tool {
         case .gizmo:
+            break
+        case .glb:
             break
         case .fbx:
             engine.tools.appendFbxImportLogLine("[UI] tap FBX button")

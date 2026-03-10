@@ -29,11 +29,26 @@ final class MotionEditorToolState {
     private var gizmoFixedDiameterPx: Float = 160.0
     private var skeletonStyleMode: SkeletonStyleMode = .legacyGreenRods
 
+    // MARK: - GLB preview logs (ring buffer)
+
+    private var glbPreviewLogLines: [String] = []
+    private var glbPreviewLogTextCache: String = ""
+    private var glbPreviewLogMaxLines: Int = 2000
+
     // MARK: - FBX import logs (ring buffer)
 
     private var fbxImportLogLines: [String] = []
     private var fbxImportLogTextCache: String = ""
     private var fbxImportLogMaxLines: Int = 2000
+
+    struct GlbPreviewMeshListItem: Equatable {
+        var index: Int
+        /// UI-only mesh identity for the pre-phase GLB panel.
+        var resourceName: String
+        /// Human-readable label shown in the panel.
+        var displayName: String
+        var triangleCount: Int
+    }
 
     // MARK: - FBX preview parameters
 
@@ -56,6 +71,9 @@ final class MotionEditorToolState {
     private var fbxPreviewMeshList: [FbxPreviewMeshListItem] = []
     private var fbxPreviewSelectedMeshIndex: Int? = nil
 
+    private var glbPreviewMeshList: [GlbPreviewMeshListItem] = []
+    private var glbPreviewSelectedMeshIndex: Int? = nil
+
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
     var onSelectedJointChanged: ((Int?) -> Void)?
@@ -64,6 +82,9 @@ final class MotionEditorToolState {
     var onGizmoFixedSizeEnabledChanged: ((Bool) -> Void)?
     var onGizmoFixedDiameterPxChanged: ((Float) -> Void)?
     var onSkeletonStyleModeChanged: ((SkeletonStyleMode) -> Void)?
+    var onGlbPreviewLogTextChanged: ((String) -> Void)?
+    var onGlbPreviewMeshListChanged: (([GlbPreviewMeshListItem]) -> Void)?
+    var onGlbPreviewSelectedMeshIndexChanged: ((Int?) -> Void)?
     var onFbxImportLogTextChanged: ((String) -> Void)?
     var onFbxPreviewScaleChanged: ((Float) -> Void)?
     var onFbxPreviewMeshListChanged: (([FbxPreviewMeshListItem]) -> Void)?
@@ -85,6 +106,58 @@ final class MotionEditorToolState {
         let out = queue
         queue.removeAll(keepingCapacity: true)
         return out
+    }
+
+    // MARK: - GLB preview logs
+
+    func getGlbPreviewLogText() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return glbPreviewLogTextCache
+    }
+
+    func clearGlbPreviewLog() {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if glbPreviewLogLines.isEmpty, glbPreviewLogTextCache.isEmpty { return false }
+            glbPreviewLogLines.removeAll(keepingCapacity: true)
+            glbPreviewLogTextCache = ""
+            return true
+        }()
+        if changed { onGlbPreviewLogTextChanged?("") }
+    }
+
+    func appendGlbPreviewLogLine(_ line: String) {
+        let newText: String? = {
+            lock.lock(); defer { lock.unlock() }
+
+            let trimmed = line.trimmingCharacters(in: .newlines)
+            if trimmed.isEmpty { return nil }
+
+            let parts = trimmed.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+            if parts.isEmpty { return nil }
+
+            for p in parts {
+                glbPreviewLogLines.append(p)
+            }
+
+            if glbPreviewLogLines.count > glbPreviewLogMaxLines {
+                let drop = glbPreviewLogLines.count - glbPreviewLogMaxLines
+                if drop > 0 {
+                    glbPreviewLogLines.removeFirst(drop)
+                }
+                glbPreviewLogTextCache = glbPreviewLogLines.joined(separator: "\n")
+                return glbPreviewLogTextCache
+            }
+
+            if glbPreviewLogTextCache.isEmpty {
+                glbPreviewLogTextCache = parts.joined(separator: "\n")
+            } else {
+                glbPreviewLogTextCache += "\n" + parts.joined(separator: "\n")
+            }
+            return glbPreviewLogTextCache
+        }()
+
+        if let newText { onGlbPreviewLogTextChanged?(newText) }
     }
 
     // MARK: - FBX import logs
@@ -291,6 +364,52 @@ final class MotionEditorToolState {
             }
         }()
         if changed { onFbxPreviewSelectedMeshIndexChanged?(newValue) }
+    }
+
+    // MARK: - GLB preview mesh list + selection
+
+    func getGlbPreviewMeshList() -> [GlbPreviewMeshListItem] {
+        lock.lock(); defer { lock.unlock() }
+        return glbPreviewMeshList
+    }
+
+    func setGlbPreviewMeshList(_ list: [GlbPreviewMeshListItem]) {
+        var selectionBecameInvalid: Bool = false
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if glbPreviewMeshList == list { return false }
+            glbPreviewMeshList = list
+            if let sel = glbPreviewSelectedMeshIndex {
+                if sel < 0 || sel >= glbPreviewMeshList.count {
+                    glbPreviewSelectedMeshIndex = nil
+                    selectionBecameInvalid = true
+                }
+            }
+            return true
+        }()
+        if changed { onGlbPreviewMeshListChanged?(list) }
+        if selectionBecameInvalid { onGlbPreviewSelectedMeshIndexChanged?(nil) }
+    }
+
+    func getGlbPreviewSelectedMeshIndex() -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        return glbPreviewSelectedMeshIndex
+    }
+
+    func setGlbPreviewSelectedMeshIndex(_ idx: Int?) {
+        let (changed, newValue): (Bool, Int?) = {
+            lock.lock(); defer { lock.unlock() }
+            if idx == glbPreviewSelectedMeshIndex { return (false, glbPreviewSelectedMeshIndex) }
+            if let idx {
+                if idx < 0 || idx >= glbPreviewMeshList.count { return (false, glbPreviewSelectedMeshIndex) }
+                glbPreviewSelectedMeshIndex = idx
+                return (true, idx)
+            } else {
+                glbPreviewSelectedMeshIndex = nil
+                return (true, nil)
+            }
+        }()
+        if changed { onGlbPreviewSelectedMeshIndexChanged?(newValue) }
     }
 
     func getSelectedJointIndex() -> Int? {

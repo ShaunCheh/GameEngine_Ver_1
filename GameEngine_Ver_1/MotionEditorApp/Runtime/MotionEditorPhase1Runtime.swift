@@ -8,6 +8,8 @@ import simd
 final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var lastConsumedInputSerial: UInt64 = 0
 
+    private let defaultCharacterGlbName = "fbx-nier"
+
     private var orbitRig: OrbitCameraRig
     private var orbitInputState: OrbitCameraInputState = .init()
     private var lens: PerspectiveLens = .init(nearZ: 0.001, farZ: 2000.0)
@@ -68,8 +70,249 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     // FBX placement investigation: cache Model Properties70 extras per preview mesh resource.
     private var fbxPreviewModelXformExtrasByMeshResource: [RenderMeshResource: String] = [:]
 
+    private struct GlbPreviewMeshEntry {
+        var index: Int
+        var resourceName: String
+        var displayName: String
+        var triangleCount: Int
+        var nodeName: String
+        var meshName: String
+        var meshIndex: Int
+        var primitiveIndex: Int
+        var vertexCount: Int
+        var indexCount: Int
+    }
+    private var glbPreviewMeshes: [GlbPreviewMeshEntry] = []
+    private var glbPreviewSelectedMeshIndex: Int? = nil
+    private var glbPreviewSnapshotLoadedForResourceName: String? = nil
+
+    private struct GlbPanelRoot: Decodable {
+        var scene: Int?
+        var scenes: [GlbPanelScene]?
+        var nodes: [GlbPanelNode]?
+        var meshes: [GlbPanelMesh]?
+        var accessors: [GlbPanelAccessor]?
+    }
+
+    private struct GlbPanelScene: Decodable {
+        var nodes: [Int]?
+    }
+
+    private struct GlbPanelNode: Decodable {
+        var name: String?
+        var mesh: Int?
+        var children: [Int]?
+    }
+
+    private struct GlbPanelMesh: Decodable {
+        var name: String?
+        var primitives: [GlbPanelPrimitive]
+    }
+
+    private struct GlbPanelPrimitive: Decodable {
+        var attributes: [String: Int]
+        var indices: Int?
+        var mode: Int?
+    }
+
+    private struct GlbPanelAccessor: Decodable {
+        var count: Int
+    }
+
     private func isFinite3(_ v: SIMD3<Float>) -> Bool {
         v.x.isFinite && v.y.isFinite && v.z.isFinite
+    }
+
+    private func ensureGlbPreviewSnapshotLoaded(
+        tools: MotionEditorToolState,
+        assets: AssetManager
+    ) {
+        let resourceName = defaultCharacterGlbName
+        if glbPreviewSnapshotLoadedForResourceName == resourceName {
+            return
+        }
+
+        glbPreviewSnapshotLoadedForResourceName = resourceName
+        glbPreviewMeshes.removeAll(keepingCapacity: true)
+        glbPreviewSelectedMeshIndex = nil
+        tools.setGlbPreviewMeshList([])
+        tools.setGlbPreviewSelectedMeshIndex(nil)
+        tools.clearGlbPreviewLog()
+
+        guard let snapshot = loadGlbPreviewSnapshot(resourceName: resourceName, assets: assets) else {
+            tools.appendGlbPreviewLogLine("[GLBPanel] failed to inspect \(resourceName).glb")
+            return
+        }
+
+        glbPreviewMeshes = snapshot.entries
+        tools.setGlbPreviewMeshList(snapshot.meshList)
+
+        let selected: Int? = {
+            if let preferred = tools.getGlbPreviewSelectedMeshIndex(),
+               preferred >= 0,
+               preferred < snapshot.entries.count {
+                return preferred
+            }
+            return snapshot.entries.isEmpty ? nil : 0
+        }()
+        glbPreviewSelectedMeshIndex = selected
+        tools.setGlbPreviewSelectedMeshIndex(selected)
+
+        for line in snapshot.logLines {
+            tools.appendGlbPreviewLogLine(line)
+        }
+        if let selected,
+           selected >= 0,
+           selected < snapshot.entries.count {
+            appendGlbPreviewSelectionLog(entry: snapshot.entries[selected], tools: tools, prefix: "[GLBPanel] initial")
+        }
+    }
+
+    private func loadGlbPreviewSnapshot(
+        resourceName: String,
+        assets: AssetManager
+    ) -> (
+        entries: [GlbPreviewMeshEntry],
+        meshList: [MotionEditorToolState.GlbPreviewMeshListItem],
+        logLines: [String]
+    )? {
+        guard let glb = assets.getOrLoadGlbChunks(resourceName: resourceName) else {
+            return nil
+        }
+        guard let root = try? JSONDecoder().decode(GlbPanelRoot.self, from: glb.json) else {
+            return nil
+        }
+
+        let nodes = root.nodes ?? []
+        let meshes = root.meshes ?? []
+        let accessors = root.accessors ?? []
+        let sceneIndex = root.scene ?? 0
+        let rootNodeIndices: [Int] = {
+            if sceneIndex >= 0,
+               let scenes = root.scenes,
+               sceneIndex < scenes.count {
+                return scenes[sceneIndex].nodes ?? []
+            }
+            return Array(nodes.indices)
+        }()
+
+        var orderedNodeIndices: [Int] = []
+        var visited = Set<Int>()
+        func visitNode(_ nodeIndex: Int) {
+            guard nodeIndex >= 0, nodeIndex < nodes.count else { return }
+            if !visited.insert(nodeIndex).inserted { return }
+            orderedNodeIndices.append(nodeIndex)
+            for childIndex in nodes[nodeIndex].children ?? [] {
+                visitNode(childIndex)
+            }
+        }
+        for nodeIndex in rootNodeIndices {
+            visitNode(nodeIndex)
+        }
+
+        var entries: [GlbPreviewMeshEntry] = []
+        var trianglePrimitiveCount = 0
+        var skippedNonTrianglePrimitiveCount = 0
+        var missingMeshBindingCount = 0
+
+        for nodeIndex in orderedNodeIndices {
+            let node = nodes[nodeIndex]
+            guard let meshIndex = node.mesh else {
+                continue
+            }
+            guard meshIndex >= 0, meshIndex < meshes.count else {
+                missingMeshBindingCount += 1
+                continue
+            }
+            let mesh = meshes[meshIndex]
+            let nodeName = node.name ?? "node\(nodeIndex)"
+            let meshName = mesh.name ?? "mesh\(meshIndex)"
+
+            for primitiveIndex in mesh.primitives.indices {
+                let primitive = mesh.primitives[primitiveIndex]
+                let mode = primitive.mode ?? 4
+                guard mode == 4 else {
+                    skippedNonTrianglePrimitiveCount += 1
+                    continue
+                }
+
+                let positionCount: Int = {
+                    if let positionAccessorIndex = primitive.attributes["POSITION"],
+                       positionAccessorIndex >= 0,
+                       positionAccessorIndex < accessors.count {
+                        return accessors[positionAccessorIndex].count
+                    }
+                    return 0
+                }()
+                let indexCount: Int = {
+                    if let indexAccessorIndex = primitive.indices,
+                       indexAccessorIndex >= 0,
+                       indexAccessorIndex < accessors.count {
+                        return accessors[indexAccessorIndex].count
+                    }
+                    return positionCount
+                }()
+                let triangleCount = indexCount / 3
+                let displayName = (nodeName == meshName)
+                    ? "\(meshName) / prim\(primitiveIndex)"
+                    : "\(nodeName) / \(meshName) / prim\(primitiveIndex)"
+                let itemIndex = entries.count
+                entries.append(GlbPreviewMeshEntry(
+                    index: itemIndex,
+                    resourceName: "\(resourceName)#node\(nodeIndex)-mesh\(meshIndex)-prim\(primitiveIndex)",
+                    displayName: displayName,
+                    triangleCount: triangleCount,
+                    nodeName: nodeName,
+                    meshName: meshName,
+                    meshIndex: meshIndex,
+                    primitiveIndex: primitiveIndex,
+                    vertexCount: positionCount,
+                    indexCount: indexCount
+                ))
+                trianglePrimitiveCount += 1
+            }
+        }
+
+        let meshList = entries.map { entry in
+            MotionEditorToolState.GlbPreviewMeshListItem(
+                index: entry.index,
+                resourceName: entry.resourceName,
+                displayName: entry.displayName,
+                triangleCount: entry.triangleCount
+            )
+        }
+
+        var logLines: [String] = [
+            "[GLBPanel] source=\(resourceName).glb",
+            "[GLBPanel] scene=\(sceneIndex) roots=\(rootNodeIndices.count) visitedNodes=\(orderedNodeIndices.count) trianglePrimitives=\(trianglePrimitiveCount)",
+        ]
+        if skippedNonTrianglePrimitiveCount > 0 {
+            logLines.append("[GLBPanel] skippedNonTrianglePrimitives=\(skippedNonTrianglePrimitiveCount)")
+        }
+        if missingMeshBindingCount > 0 {
+            logLines.append("[GLBPanel] invalidMeshBindings=\(missingMeshBindingCount)")
+        }
+        if entries.isEmpty {
+            logLines.append("[GLBPanel] no triangle mesh entries were found")
+        } else {
+            for entry in entries {
+                logLines.append(
+                    "[GLBMesh] index=\(entry.index) node=\(entry.nodeName) mesh=\(entry.meshName) prim=\(entry.primitiveIndex) verts=\(entry.vertexCount) indices=\(entry.indexCount) tris=\(entry.triangleCount)"
+                )
+            }
+        }
+
+        return (entries: entries, meshList: meshList, logLines: logLines)
+    }
+
+    private func appendGlbPreviewSelectionLog(
+        entry: GlbPreviewMeshEntry,
+        tools: MotionEditorToolState,
+        prefix: String = "[GLBPanel] select"
+    ) {
+        tools.appendGlbPreviewLogLine(
+            "\(prefix) index=\(entry.index) node=\(entry.nodeName) mesh=\(entry.meshName) prim=\(entry.primitiveIndex) verts=\(entry.vertexCount) indices=\(entry.indexCount) tris=\(entry.triangleCount)"
+        )
     }
 
     // MARK: - FBX placement diagnostics (Pre/Post/Geometric* 확인용)
@@ -796,6 +1039,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         // - Tool events (UIKit/AppKit controls) are NOT tied to InputSnapshot serial, so we must
         //   drain and handle them even if raw input serial is unchanged.
         let toolEvents = ctx.tools.drainEvents()
+        ensureGlbPreviewSnapshotLoaded(tools: ctx.tools, assets: ctx.assets)
         let hasToolEvents = !toolEvents.isEmpty
         if ctx.rawInput.serial == lastConsumedInputSerial, !hasToolEvents {
             return makeFrame(viewportLayout: ctx.viewportLayout, skeletonStyleMode: ctx.tools.getSkeletonStyleMode(), assets: ctx.assets)
@@ -814,11 +1058,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         _ = gizmoController.ensureSkeletonLoadedIfNeeded(
             assets: ctx.assets,
-            resource: .glb(name: "fbx-nier")
+            resource: .glb(name: defaultCharacterGlbName)
         )
         _ = gizmoController.ensureSkeletonLinesLoadedIfNeeded(
             assets: ctx.assets,
-            resource: .glb(name: "fbx-nier")
+            resource: .glb(name: defaultCharacterGlbName)
         )
         gizmoController.ensureEditPoseCaches()
         if gizmoController.paletteJointMatricesModel == nil {
@@ -1100,6 +1344,21 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     }
                 }
 
+            case .glbPreviewClearLog:
+                ctx.tools.clearGlbPreviewLog()
+
+            case .glbPreviewSelectMesh(let idx):
+                let clamped: Int? = {
+                    if idx < 0 { return nil }
+                    if idx >= glbPreviewMeshes.count { return nil }
+                    return idx
+                }()
+                glbPreviewSelectedMeshIndex = clamped
+                ctx.tools.setGlbPreviewSelectedMeshIndex(clamped)
+                if let i = clamped {
+                    appendGlbPreviewSelectionLog(entry: glbPreviewMeshes[i], tools: ctx.tools)
+                }
+
             case .gizmoSliderBegan, .gizmoSliderChanged, .gizmoSliderEnded:
                 break
             }
@@ -1151,10 +1410,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                      .fbxPreviewAutoTestPoseEnabledCommit,
                      .fbxPreviewShadingModeCommit,
                      .fbxPreviewLightingPresetCommit,
-                     .fbxPreviewBackfaceCullingCommit:
+                     .fbxPreviewBackfaceCullingCommit,
+                     .glbPreviewClearLog:
                     break
 
-                case .fbxPreviewSelectMesh:
+                case .fbxPreviewSelectMesh,
+                     .glbPreviewSelectMesh:
                     break
                 }
             }
@@ -1555,7 +1816,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let importedPreviewSelectedColor = SIMD3<Float>(1.0, 0.92, 0.10)
 
         let item = RenderItem(
-            mesh: .glb(name: "fbx-nier"),
+            mesh: .glb(name: defaultCharacterGlbName),
             shading: .litLambert,
             modelMatrix: matrix_identity_float4x4,
             backfaceCullingEnabled: true,

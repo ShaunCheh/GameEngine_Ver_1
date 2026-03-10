@@ -9,6 +9,10 @@ final class MotionEditorToolbarView_macOS: NSView {
         toolTip: "Gizmo"
     )
 
+    private let glbButton: NSButton = {
+        MotionEditorToolbarView_macOS.makeToolButton(title: "GLB", toolTip: "GLB")
+    }()
+
     private let fbxButton: NSButton = {
         MotionEditorToolbarView_macOS.makeToolButton(title: "FBX", toolTip: "FBX")
     }()
@@ -25,6 +29,7 @@ final class MotionEditorToolbarView_macOS: NSView {
 
     func setActiveTool(_ tool: MotionEditorSidebarTool?) {
         gizmoButton.state = (tool == .gizmo) ? .on : .off
+        glbButton.state = (tool == .glb) ? .on : .off
         fbxButton.state = (tool == .fbx) ? .on : .off
     }
 
@@ -69,6 +74,10 @@ final class MotionEditorToolbarView_macOS: NSView {
         fbxButton.action = #selector(onFbxClicked(_:))
         stack.addArrangedSubview(fbxButton)
 
+        glbButton.target = self
+        glbButton.action = #selector(onGlbClicked(_:))
+        stack.addArrangedSubview(glbButton)
+
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -8),
@@ -90,6 +99,11 @@ final class MotionEditorToolbarView_macOS: NSView {
     @objc private func onGizmoClicked(_ sender: NSButton) {
         _ = sender
         onSelectTool?(.gizmo)
+    }
+
+    @objc private func onGlbClicked(_ sender: NSButton) {
+        _ = sender
+        onSelectTool?(.glb)
     }
 
     @objc private func onFbxClicked(_ sender: NSButton) {
