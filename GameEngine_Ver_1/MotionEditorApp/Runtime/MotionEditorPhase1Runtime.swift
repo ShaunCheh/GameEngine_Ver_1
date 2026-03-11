@@ -8,7 +8,7 @@ import simd
 final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var lastConsumedInputSerial: UInt64 = 0
 
-    private let defaultCharacterGlbName = "fbx-nier"
+    private let defaultPreviewGlbAssetName = "fbx-nier"
 
     private var orbitRig: OrbitCameraRig
     private var orbitInputState: OrbitCameraInputState = .init()
@@ -30,8 +30,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPosePersistenceDiagEnabled: Bool = true
     private var fbxPosePersistenceDiagLastSummary: String? = nil
     private var fbxPoseControllerHydratedMeshResource: RenderMeshResource? = nil
-    private var fbxPreviewMeshName: String? = nil
-    private var fbxPreviewMeshCenter: SIMD3<Float> = .zero
     private var fbxPreviewMeshScale: Float = 1.0
     private var fbxPreviewSkinnedEnabled: Bool = false
     private var fbxPreviewAutoTestPoseEnabled: Bool = false
@@ -87,7 +85,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     }
     private var glbPreviewMeshes: [GlbPreviewMeshEntry] = []
     private var glbPreviewSelectedMeshResource: RenderMeshResource? = nil
-    private var glbPreviewSnapshotLoadedForResourceName: String? = nil
+    private var glbPreviewSnapshotLoadedForAssetName: String? = nil
     private var activePreviewSource: MotionEditorToolState.PreviewSource = .glb
     private var activePreviewMeshResource: RenderMeshResource? = nil
     private var activeCharacterAnchorMeshResource: RenderMeshResource? = nil
@@ -102,20 +100,20 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         tools: MotionEditorToolState,
         assets: AssetManager
     ) {
-        let resourceName = defaultCharacterGlbName
-        if glbPreviewSnapshotLoadedForResourceName == resourceName {
+        let assetName = defaultPreviewGlbAssetName
+        if glbPreviewSnapshotLoadedForAssetName == assetName {
             return
         }
 
-        glbPreviewSnapshotLoadedForResourceName = resourceName
+        glbPreviewSnapshotLoadedForAssetName = assetName
         glbPreviewMeshes.removeAll(keepingCapacity: true)
         glbPreviewSelectedMeshResource = nil
         tools.setPreviewMeshList([], source: .glb)
         tools.setPreviewSelectedMeshResource(nil, source: .glb)
         tools.clearPreviewLog(source: .glb)
 
-        guard let snapshot = loadGlbPreviewSnapshot(resourceName: resourceName, assets: assets) else {
-            tools.appendGlbPreviewLogLine("[GLBPanel] failed to inspect \(resourceName).glb")
+        guard let snapshot = loadGlbPreviewSnapshot(assetName: assetName, assets: assets) else {
+            tools.appendGlbPreviewLogLine("[GLBPanel] failed to inspect \(assetName).glb")
             return
         }
 
@@ -142,20 +140,20 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     }
 
     private func loadGlbPreviewSnapshot(
-        resourceName: String,
+        assetName: String,
         assets: AssetManager
     ) -> (
         entries: [GlbPreviewMeshEntry],
-        meshList: [MotionEditorToolState.GlbPreviewMeshListItem],
+        meshList: [MotionEditorToolState.PreviewMeshListItem],
         logLines: [String]
     )? {
-        guard let glb = assets.getOrLoadGlbChunks(resourceName: resourceName) else {
+        guard let glb = assets.getOrLoadGlbChunks(resourceName: assetName) else {
             return nil
         }
         guard let catalog = GltfSubmeshCatalog.load(
             glb: glb,
-            assetName: resourceName,
-            debugName: "\(resourceName).glb"
+            assetName: assetName,
+            debugName: "\(assetName).glb"
         ) else {
             return nil
         }
@@ -176,7 +174,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }
 
         let meshList = entries.map { entry in
-            MotionEditorToolState.GlbPreviewMeshListItem(
+            MotionEditorToolState.PreviewMeshListItem(
                 index: entry.index,
                 meshResource: entry.meshResource,
                 displayName: entry.displayName,
@@ -185,7 +183,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }
 
         var logLines: [String] = [
-            "[GLBPanel] source=\(resourceName).glb",
+            "[GLBPanel] source=\(assetName).glb",
             "[GLBPanel] roots=\(catalog.rootCount) visitedNodes=\(catalog.visitedNodeCount) trianglePrimitives=\(catalog.entries.count)",
         ]
         if entries.isEmpty {
@@ -229,7 +227,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 glbPreviewMeshes.first?.meshResource
             glbPreviewSelectedMeshResource = resolved
             activePreviewMeshResource = resolved
-            activeCharacterAnchorMeshResource = resolved ?? .glb(name: defaultCharacterGlbName)
+            activeCharacterAnchorMeshResource = resolved
             if tools.getPreviewSelectedMeshResource(source: .glb) != resolved {
                 tools.setPreviewSelectedMeshResource(resolved, source: .glb)
             }
@@ -2425,9 +2423,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 let placement = try? FBXModelPlacementExtractor.extractPlacement(doc: doc)
                 tools.appendFbxImportLogLine("[FBXMesh] extractedMeshes=\(extractedAll.count)")
 
-                // Clear previous preview list; keep the last single-mesh fields for compatibility.
+                // Clear previous preview list before rebuilding the imported character snapshot.
                 fbxPreviewMeshes.removeAll(keepingCapacity: true)
-                fbxPreviewMeshName = nil
 
                 // Register each mesh as its own temp resource name.
                 var maxTris = 0
@@ -2595,9 +2592,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 tools.appendFbxImportLogLine("[FBXMesh] placement=fbxModelTransforms (no grid normalization)")
 
                 // Publish mesh list to panel UI.
-                let listItems: [MotionEditorToolState.FbxPreviewMeshListItem] = fbxPreviewMeshes.enumerated().map { (i, e) in
+                let listItems: [MotionEditorToolState.PreviewMeshListItem] = fbxPreviewMeshes.enumerated().map { (i, e) in
                     let dn = e.modelName ?? "geoId=\(e.geometryId)"
-                    return MotionEditorToolState.FbxPreviewMeshListItem(
+                    return MotionEditorToolState.PreviewMeshListItem(
                         index: i,
                         meshResource: fbxPreviewResource(for: e),
                         displayName: dn,
@@ -2667,7 +2664,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                    let selectedMatch = importedPreviewEntry(for: selectedResource) {
                     let s = selectedMatch.index
                     let selectedEntry = selectedMatch.entry
-                    fbxPreviewMeshName = selectedEntry.name
                     tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=\(s) resource=\(selectedResource.debugIdentityLabel)")
                     if let selectedSkin = importedDiagnosticSkinning(for: fbxPreviewResource(for: selectedEntry), assets: assets) {
                         fbxLogImportedSkinDiagnostics(
@@ -2679,7 +2675,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         )
                     }
                 } else {
-                    fbxPreviewMeshName = nil
                     tools.appendFbxImportLogLine("[FBXMesh] selectedPreviewIndex=none (no visible meshes)")
                 }
 

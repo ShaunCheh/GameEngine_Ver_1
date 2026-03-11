@@ -41,9 +41,6 @@ final class MotionEditorToolState {
         var triangleCount: Int
     }
 
-    typealias GlbPreviewMeshListItem = PreviewMeshListItem
-    typealias FbxPreviewMeshListItem = PreviewMeshListItem
-
     private struct PreviewPanelState {
         var logLines: [String] = []
         var logTextCache: String = ""
@@ -73,10 +70,6 @@ final class MotionEditorToolState {
     var onGizmoFixedSizeEnabledChanged: ((Bool) -> Void)?
     var onGizmoFixedDiameterPxChanged: ((Float) -> Void)?
     var onSkeletonStyleModeChanged: ((SkeletonStyleMode) -> Void)?
-    var onActivePreviewSourceChanged: ((PreviewSource) -> Void)?
-    var onPreviewLogTextChanged: ((String) -> Void)?
-    var onPreviewMeshListChanged: (([PreviewMeshListItem]) -> Void)?
-    var onPreviewSelectedMeshResourceChanged: ((RenderMeshResource?) -> Void)?
     var onGlbPreviewLogTextChanged: ((String) -> Void)?
     var onGlbPreviewMeshListChanged: (([PreviewMeshListItem]) -> Void)?
     var onGlbPreviewSelectedMeshResourceChanged: ((RenderMeshResource?) -> Void)?
@@ -129,17 +122,9 @@ final class MotionEditorToolState {
     }
 
     func setActivePreviewSource(_ source: PreviewSource) {
-        let stateToPublish: PreviewPanelState? = {
-            lock.lock(); defer { lock.unlock() }
-            if activePreviewSource == source { return nil }
-            activePreviewSource = source
-            return previewStateUnlocked(for: source)
-        }()
-        guard let stateToPublish else { return }
-        onActivePreviewSourceChanged?(source)
-        onPreviewLogTextChanged?(stateToPublish.logTextCache)
-        onPreviewMeshListChanged?(stateToPublish.meshList)
-        onPreviewSelectedMeshResourceChanged?(stateToPublish.selectedMeshResource)
+        lock.lock(); defer { lock.unlock() }
+        if activePreviewSource == source { return }
+        activePreviewSource = source
     }
 
     func getPreviewLogText(source: PreviewSource? = nil) -> String {
@@ -149,22 +134,19 @@ final class MotionEditorToolState {
     }
 
     func clearPreviewLog(source: PreviewSource? = nil) {
-        let (resolved, changed, activeAfterClear): (PreviewSource, Bool, PreviewSource) = {
+        let (resolved, changed): (PreviewSource, Bool) = {
             lock.lock(); defer { lock.unlock() }
             let resolved = source ?? activePreviewSource
             var state = previewStateUnlocked(for: resolved)
             if state.logLines.isEmpty, state.logTextCache.isEmpty {
-                return (resolved, false, activePreviewSource)
+                return (resolved, false)
             }
             state.logLines.removeAll(keepingCapacity: true)
             state.logTextCache = ""
             setPreviewStateUnlocked(state, for: resolved)
-            return (resolved, true, activePreviewSource)
+            return (resolved, true)
         }()
         guard changed else { return }
-        if activeAfterClear == resolved {
-            onPreviewLogTextChanged?("")
-        }
         switch resolved {
         case .glb:
             onGlbPreviewLogTextChanged?("")
@@ -174,19 +156,19 @@ final class MotionEditorToolState {
     }
 
     func appendPreviewLogLine(_ line: String, source: PreviewSource? = nil) {
-        let (resolved, activeSource, newText): (PreviewSource, PreviewSource, String?) = {
+        let (resolved, newText): (PreviewSource, String?) = {
             lock.lock(); defer { lock.unlock() }
             let resolved = source ?? activePreviewSource
             var state = previewStateUnlocked(for: resolved)
 
             let trimmed = line.trimmingCharacters(in: .newlines)
             if trimmed.isEmpty {
-                return (resolved, activePreviewSource, nil)
+                return (resolved, nil)
             }
 
             let parts = trimmed.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
             if parts.isEmpty {
-                return (resolved, activePreviewSource, nil)
+                return (resolved, nil)
             }
 
             for p in parts {
@@ -207,13 +189,10 @@ final class MotionEditorToolState {
 
             let text = state.logTextCache
             setPreviewStateUnlocked(state, for: resolved)
-            return (resolved, activePreviewSource, text)
+            return (resolved, text)
         }()
 
         guard let newText else { return }
-        if activeSource == resolved {
-            onPreviewLogTextChanged?(newText)
-        }
         switch resolved {
         case .glb:
             onGlbPreviewLogTextChanged?(newText)
@@ -222,28 +201,8 @@ final class MotionEditorToolState {
         }
     }
 
-    // MARK: - GLB preview logs
-
-    func getGlbPreviewLogText() -> String {
-        getPreviewLogText(source: .glb)
-    }
-
-    func clearGlbPreviewLog() {
-        clearPreviewLog(source: .glb)
-    }
-
     func appendGlbPreviewLogLine(_ line: String) {
         appendPreviewLogLine(line, source: .glb)
-    }
-
-    // MARK: - FBX import logs
-
-    func getFbxImportLogText() -> String {
-        getPreviewLogText(source: .fbx)
-    }
-
-    func clearFbxImportLog() {
-        clearPreviewLog(source: .fbx)
     }
 
     func appendFbxImportLogLine(_ line: String) {
@@ -366,12 +325,12 @@ final class MotionEditorToolState {
     }
 
     func setPreviewMeshList(_ list: [PreviewMeshListItem], source: PreviewSource? = nil) {
-        let (resolved, activeSource, changed, selectionBecameInvalid): (PreviewSource, PreviewSource, Bool, Bool) = {
+        let (resolved, changed, selectionBecameInvalid): (PreviewSource, Bool, Bool) = {
             lock.lock(); defer { lock.unlock() }
             let resolved = source ?? activePreviewSource
             var state = previewStateUnlocked(for: resolved)
             if state.meshList == list {
-                return (resolved, activePreviewSource, false, false)
+                return (resolved, false, false)
             }
             var selectionBecameInvalid = false
             state.meshList = list
@@ -381,12 +340,9 @@ final class MotionEditorToolState {
                 selectionBecameInvalid = true
             }
             setPreviewStateUnlocked(state, for: resolved)
-            return (resolved, activePreviewSource, true, selectionBecameInvalid)
+            return (resolved, true, selectionBecameInvalid)
         }()
         guard changed else { return }
-        if activeSource == resolved {
-            onPreviewMeshListChanged?(list)
-        }
         switch resolved {
         case .glb:
             onGlbPreviewMeshListChanged?(list)
@@ -394,9 +350,6 @@ final class MotionEditorToolState {
             onFbxPreviewMeshListChanged?(list)
         }
         if selectionBecameInvalid {
-            if activeSource == resolved {
-                onPreviewSelectedMeshResourceChanged?(nil)
-            }
             switch resolved {
             case .glb:
                 onGlbPreviewSelectedMeshResourceChanged?(nil)
@@ -413,72 +366,33 @@ final class MotionEditorToolState {
     }
 
     func setPreviewSelectedMeshResource(_ resource: RenderMeshResource?, source: PreviewSource? = nil) {
-        let (resolved, activeSource, changed, newValue): (PreviewSource, PreviewSource, Bool, RenderMeshResource?) = {
+        let (resolved, changed, newValue): (PreviewSource, Bool, RenderMeshResource?) = {
             lock.lock(); defer { lock.unlock() }
             let resolved = source ?? activePreviewSource
             var state = previewStateUnlocked(for: resolved)
             if resource == state.selectedMeshResource {
-                return (resolved, activePreviewSource, false, state.selectedMeshResource)
+                return (resolved, false, state.selectedMeshResource)
             }
             if let resource {
                 if !state.meshList.contains(where: { $0.meshResource == resource }) {
-                    return (resolved, activePreviewSource, false, state.selectedMeshResource)
+                    return (resolved, false, state.selectedMeshResource)
                 }
                 state.selectedMeshResource = resource
                 setPreviewStateUnlocked(state, for: resolved)
-                return (resolved, activePreviewSource, true, resource)
+                return (resolved, true, resource)
             } else {
                 state.selectedMeshResource = nil
                 setPreviewStateUnlocked(state, for: resolved)
-                return (resolved, activePreviewSource, true, nil)
+                return (resolved, true, nil)
             }
         }()
         guard changed else { return }
-        if activeSource == resolved {
-            onPreviewSelectedMeshResourceChanged?(newValue)
-        }
         switch resolved {
         case .glb:
             onGlbPreviewSelectedMeshResourceChanged?(newValue)
         case .fbx:
             onFbxPreviewSelectedMeshResourceChanged?(newValue)
         }
-    }
-
-    // MARK: - FBX preview mesh list + selection
-
-    func getFbxPreviewMeshList() -> [FbxPreviewMeshListItem] {
-        getPreviewMeshList(source: .fbx)
-    }
-
-    func setFbxPreviewMeshList(_ list: [FbxPreviewMeshListItem]) {
-        setPreviewMeshList(list, source: .fbx)
-    }
-
-    func getFbxPreviewSelectedMeshResource() -> RenderMeshResource? {
-        getPreviewSelectedMeshResource(source: .fbx)
-    }
-
-    func setFbxPreviewSelectedMeshResource(_ resource: RenderMeshResource?) {
-        setPreviewSelectedMeshResource(resource, source: .fbx)
-    }
-
-    // MARK: - GLB preview mesh list + selection
-
-    func getGlbPreviewMeshList() -> [GlbPreviewMeshListItem] {
-        getPreviewMeshList(source: .glb)
-    }
-
-    func setGlbPreviewMeshList(_ list: [GlbPreviewMeshListItem]) {
-        setPreviewMeshList(list, source: .glb)
-    }
-
-    func getGlbPreviewSelectedMeshResource() -> RenderMeshResource? {
-        getPreviewSelectedMeshResource(source: .glb)
-    }
-
-    func setGlbPreviewSelectedMeshResource(_ resource: RenderMeshResource?) {
-        setPreviewSelectedMeshResource(resource, source: .glb)
     }
 
     func getSelectedJointIndex() -> Int? {

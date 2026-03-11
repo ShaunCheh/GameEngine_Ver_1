@@ -52,6 +52,7 @@ enum RenderMeshResource: Hashable {
     }
 
     /// Returns the legacy merged `.glb(name:)` alias for this GLB resource.
+    /// MotionEditor should prefer `.glbSubmesh(...)`; this exists for older compatibility callers.
     /// Non-GLB resources return `nil`.
     var legacyMergedGlbResource: RenderMeshResource? {
         guard let assetName = glbAssetName else { return nil }

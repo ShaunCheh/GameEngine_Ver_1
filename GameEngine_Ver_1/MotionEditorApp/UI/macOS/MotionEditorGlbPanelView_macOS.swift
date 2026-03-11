@@ -45,7 +45,7 @@ final class MotionEditorGlbPanelView_macOS: NSView, NSTableViewDataSource, NSTab
         selectedMeshResource = tools.getPreviewSelectedMeshResource(source: .glb)
         meshTableView.reloadData()
         syncMeshSelectionUI()
-        statusLabel.stringValue = "Default GLB overview."
+        statusLabel.stringValue = "GLB character overview."
     }
 
     required init?(coder: NSCoder) {

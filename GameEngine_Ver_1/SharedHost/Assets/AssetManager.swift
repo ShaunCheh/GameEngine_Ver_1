@@ -334,7 +334,9 @@ final class AssetManager {
         var skinningByMeshResource: [RenderMeshResource: RuntimeMeshSkinningFacts] = [:]
         skinningByMeshResource.reserveCapacity(catalog.entries.count + 1)
 
-        // Keep the legacy merged GLB alias alive until MotionEditor Phase 4 removes the old path.
+        // Freeze the legacy merged GLB alias as a compatibility entry for older renderer/game-scene
+        // callers that still address the asset as `.glb(name:)`. MotionEditor Phase 5 should stay on
+        // the explicit `.glbSubmesh(...)` character->meshEntries[] path instead of relying on this alias.
         skinningByMeshResource[legacyMergedResource] = RuntimeMeshSkinningFacts(
             gltfSkinning: skinning,
             skeletonDebug: skeletonDebug
@@ -353,7 +355,7 @@ final class AssetManager {
             // Phase 2:
             // - asset-level skeleton truth stays singular
             // - each GLB submesh gets its own runtime mesh entry + mesh-space skinning facts
-            // - the old `.glb(name:)` identity remains as a compatibility alias in `skinningByMeshResource`
+            // - the old `.glb(name:)` identity remains only as a compatibility alias in `skinningByMeshResource`
             meshEntries: meshEntries,
             skinningByMeshResource: skinningByMeshResource
         )
