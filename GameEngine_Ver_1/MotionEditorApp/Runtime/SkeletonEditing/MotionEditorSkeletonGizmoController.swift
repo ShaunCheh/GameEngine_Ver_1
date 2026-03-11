@@ -93,6 +93,48 @@ final class MotionEditorSkeletonGizmoController {
         return .imported(resource)
     }
 
+    private func debugSourceKeySummary(_ key: SkeletonSourceKey?) -> String {
+        guard let key else { return "nil" }
+        switch key {
+        case .glb(let name):
+            return "glb:\(name)"
+        case .imported(let resource):
+            return "imported:\(resource.debugIdentityLabel)"
+        case .runtimeSkeletalAsset(let handle):
+            return "runtimeAsset:\(handle.rawValue)"
+        }
+    }
+
+    func debugCacheStateSummary() -> String {
+        let poseSummary: String = {
+            guard let extra = cachedExtraLocalRot else { return "extra=nil" }
+            var nonZeroCount = 0
+            var firstNonZeroJoint: Int? = nil
+            var firstNonZeroDeg: Float = 0
+            var maxDeg: Float = 0
+
+            for (jointIndex, q) in extra.enumerated() {
+                let deg = abs(q.angle) * (180.0 / Float.pi)
+                guard deg.isFinite else { continue }
+                if deg > 0.01 {
+                    nonZeroCount += 1
+                    if firstNonZeroJoint == nil {
+                        firstNonZeroJoint = jointIndex
+                        firstNonZeroDeg = deg
+                    }
+                    if deg > maxDeg {
+                        maxDeg = deg
+                    }
+                }
+            }
+
+            let firstJointText = firstNonZeroJoint.map(String.init) ?? "nil"
+            return "extraCount=\(extra.count) nonZero=\(nonZeroCount) firstJoint=\(firstJointText) firstDeg=\(firstNonZeroDeg) maxDeg=\(maxDeg)"
+        }()
+
+        return "source=\(debugSourceKeySummary(cachedSkeletonSourceKey)) skeleton=\(cachedSkeleton != nil) lines=\(cachedSkeletonLines != nil) bindTRS=\(cachedBindLocalTRS?.count ?? 0) palette=\(paletteJointMatricesModel?.count ?? 0) \(poseSummary)"
+    }
+
     @discardableResult
     private func cacheLoadedSkeletonIfNeeded(
         _ skeleton: GltfSkeletonDebugLoader.SkeletonDebugData,
@@ -275,6 +317,49 @@ final class MotionEditorSkeletonGizmoController {
         extra[j] = simd_normalize(startExtraRot * dq)
         cachedExtraLocalRot = extra
         _ = rebuildPalette()
+    }
+
+    @discardableResult
+    func restorePoseFromPaletteModel(_ palette: [simd_float4x4]) -> Bool {
+        ensureEditPoseCaches()
+        guard let skel = cachedSkeleton else { return false }
+        let jointCount = skel.jointParents.count
+        guard jointCount > 0,
+              palette.count == jointCount,
+              skel.inverseBindMatrices.count == jointCount,
+              let bindTRS = cachedBindLocalTRS,
+              bindTRS.count == jointCount else {
+            return false
+        }
+
+        var globalAnimated: [simd_float4x4] = []
+        globalAnimated.reserveCapacity(jointCount)
+        for j in 0..<jointCount {
+            globalAnimated.append(palette[j] * simd_inverse(skel.inverseBindMatrices[j]))
+        }
+
+        var localAnimated: [simd_float4x4] = Array(repeating: matrix_identity_float4x4, count: jointCount)
+        for j in 0..<jointCount {
+            let parent = skel.jointParents[j]
+            if parent >= 0 && parent < jointCount {
+                localAnimated[j] = simd_inverse(globalAnimated[parent]) * globalAnimated[j]
+            } else {
+                localAnimated[j] = globalAnimated[j]
+            }
+        }
+
+        var restoredExtra: [simd_quatf] = []
+        restoredExtra.reserveCapacity(jointCount)
+        for j in 0..<jointCount {
+            let bind = bindTRS[j]
+            let animated = decomposeTRS(localAnimated[j])
+            let extra = simd_normalize(simd_inverse(bind.r) * animated.r)
+            restoredExtra.append(extra)
+        }
+
+        cachedExtraLocalRot = restoredExtra
+        _ = rebuildPalette()
+        return paletteJointMatricesModel?.count == jointCount
     }
 
     func axisLocalForStart(

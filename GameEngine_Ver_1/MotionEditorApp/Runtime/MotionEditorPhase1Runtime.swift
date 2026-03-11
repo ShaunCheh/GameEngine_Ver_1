@@ -27,6 +27,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     // Debug switch for FBX import investigations (default OFF).
     // Set to true temporarily to emit verbose FBX import diagnostics.
     private var fbxImportDiagEnabled: Bool = false
+    private var fbxPosePersistenceDiagEnabled: Bool = true
+    private var fbxPosePersistenceDiagLastSummary: String? = nil
+    private var fbxPoseControllerHydratedMeshResource: RenderMeshResource? = nil
     private var fbxPreviewMeshName: String? = nil
     private var fbxPreviewMeshCenter: SIMD3<Float> = .zero
     private var fbxPreviewMeshScale: Float = 1.0
@@ -89,6 +92,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var activePreviewMeshResource: RenderMeshResource? = nil
     private var activeCharacterAnchorMeshResource: RenderMeshResource? = nil
     private var activeCharacterAnimatedGlobals: [simd_float4x4]? = nil
+    private var characterAnimatedGlobalsByHandle: [RuntimeSkeletalAssetHandle: [simd_float4x4]] = [:]
 
     private func isFinite3(_ v: SIMD3<Float>) -> Bool {
         v.x.isFinite && v.y.isFinite && v.z.isFinite
@@ -873,6 +877,101 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return paletteMesh
     }
 
+    private func fbxPoseDiagHandleLabel(
+        for resource: RenderMeshResource?,
+        assets: AssetManager
+    ) -> String {
+        guard let resource else { return "nil" }
+        return assets.getOrLoadRuntimeSkeletalAsset(for: resource)?.handle.rawValue ?? "nil"
+    }
+
+    private func cachedCharacterAnimatedGlobals(
+        handle: RuntimeSkeletalAssetHandle?
+    ) -> [simd_float4x4]? {
+        guard let handle else { return nil }
+        return characterAnimatedGlobalsByHandle[handle]
+    }
+
+    private func cacheCharacterAnimatedGlobals(
+        _ globals: [simd_float4x4]?,
+        handle: RuntimeSkeletalAssetHandle?
+    ) {
+        guard let handle else { return }
+        if let globals {
+            characterAnimatedGlobalsByHandle[handle] = globals
+        } else {
+            characterAnimatedGlobalsByHandle.removeValue(forKey: handle)
+        }
+    }
+
+    private func syncFbxPoseControllerFromCharacterGlobalsIfNeeded(
+        tools: MotionEditorToolState,
+        assets: AssetManager,
+        controller: MotionEditorSkeletonGizmoController,
+        activeSelectedSkin: RuntimeMeshSkinningFacts?,
+        activeRuntimeAssetHandle: RuntimeSkeletalAssetHandle?,
+        previousCharacterAnimatedGlobals: [simd_float4x4]?
+    ) {
+        guard activePreviewSource == .fbx,
+              fbxPreviewSkinnedEnabled,
+              !fbxPreviewAutoTestPoseEnabled,
+              let resource = activePreviewMeshResource,
+              activeSelectedSkin != nil else {
+            return
+        }
+        guard fbxPoseControllerHydratedMeshResource != resource else { return }
+        guard let palette = runtimePaletteForMesh(
+            resource: resource,
+            assets: assets,
+            globalsAnimated: previousCharacterAnimatedGlobals
+        ) else {
+            return
+        }
+
+        let restored = controller.restorePoseFromPaletteModel(palette)
+        if fbxPosePersistenceDiagEnabled {
+            tools.appendFbxImportLogLine(
+                "[FBXPoseSwitchDiag][hydrate] mesh=\(resource.debugIdentityLabel) handle=\(activeRuntimeAssetHandle?.rawValue ?? "nil") restored=\(restored) " +
+                "globalsCount=\(previousCharacterAnimatedGlobals?.count ?? 0) paletteCount=\(palette.count) controllerAfter{\(controller.debugCacheStateSummary())}"
+            )
+        }
+        if restored {
+            fbxPoseControllerHydratedMeshResource = resource
+        }
+    }
+
+    private func logFbxPosePersistenceDiagIfNeeded(
+        tools: MotionEditorToolState,
+        assets: AssetManager,
+        activePreviewEditActive: Bool,
+        activeSelectedSkin: RuntimeMeshSkinningFacts?
+    ) {
+        guard fbxPosePersistenceDiagEnabled else { return }
+        guard activePreviewSource == .fbx, fbxPreviewSkinnedEnabled else {
+            fbxPosePersistenceDiagLastSummary = nil
+            return
+        }
+
+        let selectedLabel = fbxPreviewSelectedMeshResource?.debugIdentityLabel ?? "nil"
+        let activeLabel = activePreviewMeshResource?.debugIdentityLabel ?? "nil"
+        let selectedHandle = fbxPoseDiagHandleLabel(for: fbxPreviewSelectedMeshResource, assets: assets)
+        let activeHandle = fbxPoseDiagHandleLabel(for: activePreviewMeshResource, assets: assets)
+        let globalsSummary: String = {
+            guard let globals = activeCharacterAnimatedGlobals else { return "nil" }
+            return "count=\(globals.count)"
+        }()
+        let skinJointCount = activeSelectedSkin?.jointParents.count ?? -1
+        let summary =
+            "selected=\(selectedLabel) active=\(activeLabel) selectedHandle=\(selectedHandle) activeHandle=\(activeHandle) " +
+            "editActive=\(activePreviewEditActive) testPose=\(fbxPreviewAutoTestPoseEnabled) ringDrag=\(ringDragState != nil) " +
+            "skinJoints=\(skinJointCount) globals=\(globalsSummary) controller{\(fbxGizmoController.debugCacheStateSummary())}"
+
+        if summary != fbxPosePersistenceDiagLastSummary {
+            tools.appendFbxImportLogLine("[FBXPoseSwitchDiag] \(summary)")
+            fbxPosePersistenceDiagLastSummary = summary
+        }
+    }
+
     private func fbxModelXformExtrasSummary(doc: FBXDocument, modelId: Int64) -> String? {
         guard let objects = doc.findFirst(path: ["Objects"]) else { return nil }
         let models = objects.children(named: "Model")
@@ -1052,6 +1151,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             let sz = ctx.display.windowPixelSize
             return CGRect(x: 0, y: 0, width: sz.width, height: sz.height)
         }()
+        let activeRuntimeAsset = currentRuntimeSkeletalAsset(assets: ctx.assets)
+        let activeRuntimeAssetHandle = activeRuntimeAsset?.handle
+        let previousCharacterAnimatedGlobals = cachedCharacterAnimatedGlobals(handle: activeRuntimeAssetHandle)
+        activeCharacterAnimatedGlobals = previousCharacterAnimatedGlobals
 
         // Scheme A:
         // - Test Pose is defined in a single asset-level skeleton space (shared across all meshes).
@@ -1091,14 +1194,21 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let importedPreviewEditActive = (activePreviewSource == .fbx && activePreviewEditActive)
         let activeGizmoModelMatrix = currentActiveMeshModelMatrix(assets: ctx.assets)
         fbxGlobalTestPoseGlobals = nil
-        activeCharacterAnimatedGlobals = nil
+        syncFbxPoseControllerFromCharacterGlobalsIfNeeded(
+            tools: ctx.tools,
+            assets: ctx.assets,
+            controller: activeGizmoController,
+            activeSelectedSkin: activeSelectedSkin,
+            activeRuntimeAssetHandle: activeRuntimeAssetHandle,
+            previousCharacterAnimatedGlobals: previousCharacterAnimatedGlobals
+        )
 
         if activePreviewSource == .fbx,
            fbxPreviewSkinnedEnabled,
            fbxPreviewAutoTestPoseEnabled,
            let selectedImportedContext = selectedImportedPreviewContext,
            let skin = selectedImportedSkin,
-           let runtimeAsset = currentRuntimeSkeletalAsset(assets: ctx.assets),
+           let runtimeAsset = activeRuntimeAsset,
            let globalDbg = runtimeSkeletonDebugFacts(assets: ctx.assets),
            let _ = fbxGlobalPoseController.ensureSkeletonLoadedIfNeeded(
                 assetHandle: runtimeAsset.handle,
@@ -1136,6 +1246,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 activeCharacterAnimatedGlobals = zip(paletteGlobal, globalDbg.inverseBindMatrices).map { palette, invBind in
                     palette * simd_inverse(invBind)
                 }
+                cacheCharacterAnimatedGlobals(activeCharacterAnimatedGlobals, handle: runtimeAsset.handle)
                 fbxGlobalTestPoseGlobals = activeCharacterAnimatedGlobals
             }
             let selectedTestPosePaletteModel = currentSelectedImportedPreviewPaletteModel(assets: ctx.assets)
@@ -1230,10 +1341,20 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 paletteMesh: selectedPalette,
                 sourceSkin: selectedSkin
             )
+            cacheCharacterAnimatedGlobals(activeCharacterAnimatedGlobals, handle: activeRuntimeAssetHandle)
+            if activePreviewSource == .fbx, let resource = activePreviewMeshResource {
+                fbxPoseControllerHydratedMeshResource = resource
+            }
             if activePreviewSource == .fbx {
                 fbxGlobalTestPoseGlobals = activeCharacterAnimatedGlobals
             }
         }
+        logFbxPosePersistenceDiagIfNeeded(
+            tools: ctx.tools,
+            assets: ctx.assets,
+            activePreviewEditActive: activePreviewEditActive,
+            activeSelectedSkin: activeSelectedSkin
+        )
 
         // Defaults (align with Nier2B viewer), but freeze the interaction config while dragging.
         if let st = ringDragState {
@@ -1264,9 +1385,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
             case .fbxPreviewSkinnedEnabledCommit:
                 fbxPreviewSkinnedEnabled = ctx.tools.getFbxPreviewSkinnedEnabled()
+                fbxPosePersistenceDiagLastSummary = nil
 
             case .fbxPreviewAutoTestPoseEnabledCommit:
                 fbxPreviewAutoTestPoseEnabled = ctx.tools.getFbxPreviewAutoTestPoseEnabled()
+                fbxPosePersistenceDiagLastSummary = nil
 
             case .fbxPreviewShadingModeCommit:
                 fbxPreviewShadingMode = ctx.tools.getFbxPreviewShadingMode()
@@ -1295,9 +1418,18 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
                 switch source {
                 case .fbx:
+                    let previousSelected = fbxPreviewSelectedMeshResource
                     let selected = importedPreviewEntry(for: resource).map { _ in resource }
                     fbxPreviewSelectedMeshResource = selected
                     ctx.tools.setPreviewSelectedMeshResource(selected, source: .fbx)
+                    if fbxPosePersistenceDiagEnabled {
+                        ctx.tools.appendFbxImportLogLine(
+                            "[FBXPoseSwitchDiag][select] oldSelected=\(previousSelected?.debugIdentityLabel ?? "nil") oldHandle=\(fbxPoseDiagHandleLabel(for: previousSelected, assets: ctx.assets)) " +
+                            "newSelected=\(selected?.debugIdentityLabel ?? "nil") newHandle=\(fbxPoseDiagHandleLabel(for: selected, assets: ctx.assets)) " +
+                            "skinned=\(fbxPreviewSkinnedEnabled) testPose=\(fbxPreviewAutoTestPoseEnabled) controllerBefore{\(fbxGizmoController.debugCacheStateSummary())}"
+                        )
+                        fbxPosePersistenceDiagLastSummary = nil
+                    }
                     if let selected,
                        let match = importedPreviewEntry(for: selected) {
                         let e = match.entry
@@ -2183,6 +2315,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         activePreviewMeshResource = nil
         activeCharacterAnchorMeshResource = nil
         for handle in previousImportedAssetHandles {
+            characterAnimatedGlobalsByHandle.removeValue(forKey: handle)
             assets.removeImportedSkeletonAsset(handle: handle)
         }
         fbxPreviewSkinSourceDiagByMeshResource.removeAll(keepingCapacity: true)
@@ -2190,6 +2323,9 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         fbxPreviewModelXformExtrasByMeshResource.removeAll(keepingCapacity: true)
         fbxGlobalSkeletonRestGlobalsModel.removeAll(keepingCapacity: true)
         fbxGlobalTestPoseGlobals = nil
+        activeCharacterAnimatedGlobals = nil
+        fbxPosePersistenceDiagLastSummary = nil
+        fbxPoseControllerHydratedMeshResource = nil
         fbxGizmoController.clearLoadedSkeletonCache()
         fbxGlobalPoseController.clearLoadedSkeletonCache()
 
