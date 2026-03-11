@@ -4,6 +4,7 @@ enum MotionEditorSidebarTool: String, Equatable {
     case gizmo
     case glb
     case fbx
+    case mesh
 }
 
 /// Shell-owned editor layout state.

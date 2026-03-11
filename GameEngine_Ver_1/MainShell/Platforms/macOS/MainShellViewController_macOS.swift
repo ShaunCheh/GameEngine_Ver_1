@@ -30,6 +30,7 @@ final class MainShellViewController_macOS: NSViewController {
     private var gizmoPanelContainer: NSView?
     private var glbPanelContainer: NSView?
     private var fbxPanelContainer: NSView?
+    private var meshPanelContainer: NSView?
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
 
@@ -301,6 +302,7 @@ final class MainShellViewController_macOS: NSViewController {
         gizmoPanelContainer = nil
         glbPanelContainer = nil
         fbxPanelContainer = nil
+        meshPanelContainer = nil
     }
 
     private func configureEditorShell(for engine: MotionEditorEngine, animated: Bool) {
@@ -358,6 +360,8 @@ final class MainShellViewController_macOS: NSViewController {
             return ensureGlbPanelContainer(for: engine)
         case .fbx:
             return ensureFbxPanelContainer(for: engine)
+        case .mesh:
+            return ensureMeshPanelContainer(for: engine)
         case nil:
             return nil
         }
@@ -461,6 +465,38 @@ final class MainShellViewController_macOS: NSViewController {
         return container
     }
 
+    private func ensureMeshPanelContainer(for engine: MotionEditorEngine) -> NSView {
+        if let existing = meshPanelContainer {
+            return existing
+        }
+
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let panel = MotionEditorMeshPanelView_macOS(tools: engine.tools)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.onRequestClose = { [weak self, weak engine] in
+            guard let self, let engine else { return }
+            engine.layoutState.closeSidebarPanel()
+            self.configureEditorShell(for: engine, animated: false)
+        }
+        container.addSubview(panel)
+
+        let minH = panel.heightAnchor.constraint(greaterThanOrEqualToConstant: 240)
+        minH.priority = NSLayoutConstraint.Priority.defaultLow
+
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            panel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            panel.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            panel.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
+            minH,
+        ])
+
+        meshPanelContainer = container
+        return container
+    }
+
     private func onToolbarSelectTool(engine: MotionEditorEngine, tool: MotionEditorSidebarTool) {
         if engine.layoutState.activeSidebarTool == tool, engine.layoutState.isSidebarPanelVisible {
             engine.layoutState.closeSidebarPanel()
@@ -496,6 +532,11 @@ final class MainShellViewController_macOS: NSViewController {
             )
             engine.tools.setActivePreviewSource(.fbx)
             engine.tools.appendFbxImportLogLine("[UI] tap FBX button (switch panel only)")
+        case .mesh:
+            engine.tools.appendPreviewLogLine(
+                "[UIToolbarDiag] select=Mesh sourceBefore=\(previewSourceBefore.rawValue) selectedMeshBefore=\(selectedMeshBefore) selectedJointBefore=\(selectedJointBefore) action=inspectDisplay",
+                source: previewSourceBefore
+            )
         }
     }
 }

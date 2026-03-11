@@ -6,7 +6,12 @@ final class MotionEditorToolState {
         case whiteRodsWithSpheres
     }
 
-    enum FbxPreviewShadingMode: String, Equatable, CaseIterable {
+    enum PreviewSource: String, Equatable, CaseIterable {
+        case glb
+        case fbx
+    }
+
+    enum PreviewShadingMode: String, Equatable, CaseIterable {
         case solidSmooth
         case solidFlat
         case unlit
@@ -14,16 +19,43 @@ final class MotionEditorToolState {
         case normalDebug
     }
 
-    enum FbxPreviewLightingPreset: String, Equatable, CaseIterable {
+    enum PreviewLightingPreset: String, Equatable, CaseIterable {
         case headlight
         case boostedHeadlight
         case threePointPreview
     }
 
-    enum PreviewSource: String, Equatable, CaseIterable {
-        case glb
-        case fbx
+    struct PreviewDisplayState: Equatable {
+        var scale: Float
+        var skinningEnabled: Bool
+        var shadingMode: PreviewShadingMode
+        var lightingPreset: PreviewLightingPreset
+        var backfaceCullingEnabled: Bool
+
+        static func `default`(for source: PreviewSource) -> PreviewDisplayState {
+            switch source {
+            case .glb:
+                return PreviewDisplayState(
+                    scale: 1.0,
+                    skinningEnabled: true,
+                    shadingMode: .solidSmooth,
+                    lightingPreset: .boostedHeadlight,
+                    backfaceCullingEnabled: true
+                )
+            case .fbx:
+                return PreviewDisplayState(
+                    scale: 1.0,
+                    skinningEnabled: false,
+                    shadingMode: .solidSmooth,
+                    lightingPreset: .boostedHeadlight,
+                    backfaceCullingEnabled: true
+                )
+            }
+        }
     }
+
+    typealias FbxPreviewShadingMode = PreviewShadingMode
+    typealias FbxPreviewLightingPreset = PreviewLightingPreset
 
     private let lock = NSLock()
     private var queue: [MotionEditorToolEvent] = []
@@ -52,20 +84,21 @@ final class MotionEditorToolState {
     private var activePreviewSource: PreviewSource = .glb
     private var glbPreviewState = PreviewPanelState()
     private var fbxPreviewState = PreviewPanelState()
+    private var previewDisplayStateBySource: [PreviewSource: PreviewDisplayState] = [
+        .glb: PreviewDisplayState.default(for: .glb),
+        .fbx: PreviewDisplayState.default(for: .fbx),
+    ]
 
     // MARK: - FBX preview parameters
 
-    private var fbxPreviewScale: Float = 1.0
-    private var fbxPreviewSkinnedEnabled: Bool = false
     private var fbxPreviewSkeletonEditableEnabled: Bool = true
     private var fbxPreviewAutoTestPoseEnabled: Bool = false
-    private var fbxPreviewShadingMode: FbxPreviewShadingMode = .solidSmooth
-    private var fbxPreviewLightingPreset: FbxPreviewLightingPreset = .boostedHeadlight
-    private var fbxPreviewBackfaceCullingEnabled: Bool = true
 
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
     var onSelectedJointChanged: ((Int?) -> Void)?
+    var onActivePreviewSourceChanged: ((PreviewSource) -> Void)?
+    var onPreviewDisplayStateChanged: ((PreviewSource, PreviewDisplayState) -> Void)?
     var onBonePickingStrategyChanged: ((MotionEditorBonePickingStrategy) -> Void)?
     var onGizmoFacingModeChanged: ((RenderGizmoFacingMode) -> Void)?
     var onGizmoFixedSizeEnabledChanged: ((Bool) -> Void)?
@@ -118,6 +151,57 @@ final class MotionEditorToolState {
         }
     }
 
+    private func previewDisplayStateUnlocked(for source: PreviewSource) -> PreviewDisplayState {
+        previewDisplayStateBySource[source] ?? PreviewDisplayState.default(for: source)
+    }
+
+    private func setPreviewDisplayStateUnlocked(_ state: PreviewDisplayState, for source: PreviewSource) {
+        previewDisplayStateBySource[source] = state
+    }
+
+    private func clampedPreviewScale(_ scale: Float, fallback: Float) -> Float {
+        let s = scale.isFinite ? scale : fallback
+        return min(10.0, max(0.01, s))
+    }
+
+    private func sanitizedPreviewDisplayState(
+        _ state: PreviewDisplayState,
+        fallback: PreviewDisplayState
+    ) -> PreviewDisplayState {
+        PreviewDisplayState(
+            scale: clampedPreviewScale(state.scale, fallback: fallback.scale),
+            skinningEnabled: state.skinningEnabled,
+            shadingMode: state.shadingMode,
+            lightingPreset: state.lightingPreset,
+            backfaceCullingEnabled: state.backfaceCullingEnabled
+        )
+    }
+
+    private func notifyPreviewDisplayStateChanged(
+        source: PreviewSource,
+        oldState: PreviewDisplayState,
+        newState: PreviewDisplayState
+    ) {
+        guard oldState != newState else { return }
+        onPreviewDisplayStateChanged?(source, newState)
+        guard source == .fbx else { return }
+        if abs(oldState.scale - newState.scale) >= 1e-4 {
+            onFbxPreviewScaleChanged?(newState.scale)
+        }
+        if oldState.skinningEnabled != newState.skinningEnabled {
+            onFbxPreviewSkinnedEnabledChanged?(newState.skinningEnabled)
+        }
+        if oldState.shadingMode != newState.shadingMode {
+            onFbxPreviewShadingModeChanged?(newState.shadingMode)
+        }
+        if oldState.lightingPreset != newState.lightingPreset {
+            onFbxPreviewLightingPresetChanged?(newState.lightingPreset)
+        }
+        if oldState.backfaceCullingEnabled != newState.backfaceCullingEnabled {
+            onFbxPreviewBackfaceCullingEnabledChanged?(newState.backfaceCullingEnabled)
+        }
+    }
+
     func getActivePreviewSource() -> PreviewSource {
         lock.lock(); defer { lock.unlock() }
         return activePreviewSource
@@ -132,6 +216,7 @@ final class MotionEditorToolState {
         }()
         guard changed else { return }
         onSelectedJointChanged?(activeSelectedJoint)
+        onActivePreviewSourceChanged?(source)
     }
 
     func getPreviewLogText(source: PreviewSource? = nil) -> String {
@@ -219,40 +304,21 @@ final class MotionEditorToolState {
     // MARK: - FBX preview scale
 
     func getFbxPreviewScale() -> Float {
-        lock.lock(); defer { lock.unlock() }
-        return fbxPreviewScale
+        getPreviewScale(source: .fbx)
     }
 
     func setFbxPreviewScale(_ scale: Float) {
-        let clamped: Float = {
-            let s = scale.isFinite ? scale : fbxPreviewScale
-            return min(10.0, max(0.01, s))
-        }()
-
-        let changed: Bool = {
-            lock.lock(); defer { lock.unlock() }
-            if abs(fbxPreviewScale - clamped) < 1e-4 { return false }
-            fbxPreviewScale = clamped
-            return true
-        }()
-        if changed { onFbxPreviewScaleChanged?(clamped) }
+        setPreviewScale(scale, source: .fbx)
     }
 
     // MARK: - FBX preview skinned rendering toggle
 
     func getFbxPreviewSkinnedEnabled() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return fbxPreviewSkinnedEnabled
+        getPreviewSkinningEnabled(source: .fbx)
     }
 
     func setFbxPreviewSkinnedEnabled(_ on: Bool) {
-        let changed: Bool = {
-            lock.lock(); defer { lock.unlock() }
-            if fbxPreviewSkinnedEnabled == on { return false }
-            fbxPreviewSkinnedEnabled = on
-            return true
-        }()
-        if changed { onFbxPreviewSkinnedEnabledChanged?(on) }
+        setPreviewSkinningEnabled(on, source: .fbx)
     }
 
     // MARK: - FBX preview skeleton edit toggle
@@ -292,52 +358,110 @@ final class MotionEditorToolState {
     // MARK: - FBX preview shading mode
 
     func getFbxPreviewShadingMode() -> FbxPreviewShadingMode {
-        lock.lock(); defer { lock.unlock() }
-        return fbxPreviewShadingMode
+        getPreviewShadingMode(source: .fbx)
     }
 
     func setFbxPreviewShadingMode(_ mode: FbxPreviewShadingMode) {
-        let changed: Bool = {
-            lock.lock(); defer { lock.unlock() }
-            if fbxPreviewShadingMode == mode { return false }
-            fbxPreviewShadingMode = mode
-            return true
-        }()
-        if changed { onFbxPreviewShadingModeChanged?(mode) }
+        setPreviewShadingMode(mode, source: .fbx)
     }
 
     // MARK: - FBX preview lighting preset
 
     func getFbxPreviewLightingPreset() -> FbxPreviewLightingPreset {
-        lock.lock(); defer { lock.unlock() }
-        return fbxPreviewLightingPreset
+        getPreviewLightingPreset(source: .fbx)
     }
 
     func setFbxPreviewLightingPreset(_ preset: FbxPreviewLightingPreset) {
-        let changed: Bool = {
-            lock.lock(); defer { lock.unlock() }
-            if fbxPreviewLightingPreset == preset { return false }
-            fbxPreviewLightingPreset = preset
-            return true
-        }()
-        if changed { onFbxPreviewLightingPresetChanged?(preset) }
+        setPreviewLightingPreset(preset, source: .fbx)
     }
 
     // MARK: - FBX preview backface culling
 
     func getFbxPreviewBackfaceCullingEnabled() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return fbxPreviewBackfaceCullingEnabled
+        getPreviewBackfaceCullingEnabled(source: .fbx)
     }
 
     func setFbxPreviewBackfaceCullingEnabled(_ on: Bool) {
-        let changed: Bool = {
+        setPreviewBackfaceCullingEnabled(on, source: .fbx)
+    }
+
+    // MARK: - Shared preview display state
+
+    func getPreviewDisplayState(source: PreviewSource? = nil) -> PreviewDisplayState {
+        lock.lock(); defer { lock.unlock() }
+        let resolved = source ?? activePreviewSource
+        return previewDisplayStateUnlocked(for: resolved)
+    }
+
+    func setPreviewDisplayState(_ state: PreviewDisplayState, source: PreviewSource? = nil) {
+        let (resolved, oldState, newState, changed): (PreviewSource, PreviewDisplayState, PreviewDisplayState, Bool) = {
             lock.lock(); defer { lock.unlock() }
-            if fbxPreviewBackfaceCullingEnabled == on { return false }
-            fbxPreviewBackfaceCullingEnabled = on
-            return true
+            let resolved = source ?? activePreviewSource
+            let oldState = previewDisplayStateUnlocked(for: resolved)
+            let newState = sanitizedPreviewDisplayState(state, fallback: oldState)
+            if oldState == newState {
+                return (resolved, oldState, oldState, false)
+            }
+            setPreviewDisplayStateUnlocked(newState, for: resolved)
+            return (resolved, oldState, newState, true)
         }()
-        if changed { onFbxPreviewBackfaceCullingEnabledChanged?(on) }
+        guard changed else { return }
+        notifyPreviewDisplayStateChanged(source: resolved, oldState: oldState, newState: newState)
+    }
+
+    func getPreviewScale(source: PreviewSource? = nil) -> Float {
+        getPreviewDisplayState(source: source).scale
+    }
+
+    func setPreviewScale(_ scale: Float, source: PreviewSource? = nil) {
+        let resolved = source ?? getActivePreviewSource()
+        var state = getPreviewDisplayState(source: resolved)
+        state.scale = scale
+        setPreviewDisplayState(state, source: resolved)
+    }
+
+    func getPreviewSkinningEnabled(source: PreviewSource? = nil) -> Bool {
+        getPreviewDisplayState(source: source).skinningEnabled
+    }
+
+    func setPreviewSkinningEnabled(_ on: Bool, source: PreviewSource? = nil) {
+        let resolved = source ?? getActivePreviewSource()
+        var state = getPreviewDisplayState(source: resolved)
+        state.skinningEnabled = on
+        setPreviewDisplayState(state, source: resolved)
+    }
+
+    func getPreviewShadingMode(source: PreviewSource? = nil) -> PreviewShadingMode {
+        getPreviewDisplayState(source: source).shadingMode
+    }
+
+    func setPreviewShadingMode(_ mode: PreviewShadingMode, source: PreviewSource? = nil) {
+        let resolved = source ?? getActivePreviewSource()
+        var state = getPreviewDisplayState(source: resolved)
+        state.shadingMode = mode
+        setPreviewDisplayState(state, source: resolved)
+    }
+
+    func getPreviewLightingPreset(source: PreviewSource? = nil) -> PreviewLightingPreset {
+        getPreviewDisplayState(source: source).lightingPreset
+    }
+
+    func setPreviewLightingPreset(_ preset: PreviewLightingPreset, source: PreviewSource? = nil) {
+        let resolved = source ?? getActivePreviewSource()
+        var state = getPreviewDisplayState(source: resolved)
+        state.lightingPreset = preset
+        setPreviewDisplayState(state, source: resolved)
+    }
+
+    func getPreviewBackfaceCullingEnabled(source: PreviewSource? = nil) -> Bool {
+        getPreviewDisplayState(source: source).backfaceCullingEnabled
+    }
+
+    func setPreviewBackfaceCullingEnabled(_ on: Bool, source: PreviewSource? = nil) {
+        let resolved = source ?? getActivePreviewSource()
+        var state = getPreviewDisplayState(source: resolved)
+        state.backfaceCullingEnabled = on
+        setPreviewDisplayState(state, source: resolved)
     }
 
     // MARK: - Shared preview mesh list + selection
@@ -426,14 +550,14 @@ final class MotionEditorToolState {
     }
 
     func setSelectedJointIndex(_ idx: Int?, source: PreviewSource? = nil) {
-        let (resolved, changed, shouldNotify): (PreviewSource, Bool, Bool) = {
+        let (changed, shouldNotify): (Bool, Bool) = {
             lock.lock(); defer { lock.unlock() }
             let resolved = source ?? activePreviewSource
             var state = previewStateUnlocked(for: resolved)
-            if state.selectedJointIndex == idx { return (resolved, false, false) }
+            if state.selectedJointIndex == idx { return (false, false) }
             state.selectedJointIndex = idx
             setPreviewStateUnlocked(state, for: resolved)
-            return (resolved, true, resolved == activePreviewSource)
+            return (true, resolved == activePreviewSource)
         }()
         guard changed else { return }
         if shouldNotify {

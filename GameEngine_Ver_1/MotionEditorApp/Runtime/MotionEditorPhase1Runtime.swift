@@ -34,14 +34,53 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var crossSourceJointDiagEnabled: Bool = true
     private var crossSourceJointDiagLastSummary: String? = nil
     private var fbxPoseControllerHydratedMeshResource: RenderMeshResource? = nil
-    private var fbxPreviewMeshScale: Float = 1.0
-    private var fbxPreviewSkinnedEnabled: Bool = false
+    private var previewDisplayStateBySource: [MotionEditorToolState.PreviewSource: MotionEditorToolState.PreviewDisplayState] = [
+        .glb: MotionEditorToolState.PreviewDisplayState.default(for: .glb),
+        .fbx: MotionEditorToolState.PreviewDisplayState.default(for: .fbx),
+    ]
     private var fbxPreviewSkeletonEditableEnabled: Bool = true
     private var fbxPreviewAutoTestPoseEnabled: Bool = false
-    private var fbxPreviewShadingMode: MotionEditorToolState.FbxPreviewShadingMode = .solidSmooth
-    private var fbxPreviewLightingPreset: MotionEditorToolState.FbxPreviewLightingPreset = .boostedHeadlight
-    private var fbxPreviewBackfaceCullingEnabled: Bool = true
     private var fbxPreviewSelectedMeshResource: RenderMeshResource? = nil
+    private var fbxPreviewMeshScale: Float {
+        get { previewDisplayState(for: .fbx).scale }
+        set {
+            var state = previewDisplayState(for: .fbx)
+            state.scale = newValue
+            setPreviewDisplayState(state, for: .fbx)
+        }
+    }
+    private var fbxPreviewSkinnedEnabled: Bool {
+        get { previewDisplayState(for: .fbx).skinningEnabled }
+        set {
+            var state = previewDisplayState(for: .fbx)
+            state.skinningEnabled = newValue
+            setPreviewDisplayState(state, for: .fbx)
+        }
+    }
+    private var fbxPreviewShadingMode: MotionEditorToolState.PreviewShadingMode {
+        get { previewDisplayState(for: .fbx).shadingMode }
+        set {
+            var state = previewDisplayState(for: .fbx)
+            state.shadingMode = newValue
+            setPreviewDisplayState(state, for: .fbx)
+        }
+    }
+    private var fbxPreviewLightingPreset: MotionEditorToolState.PreviewLightingPreset {
+        get { previewDisplayState(for: .fbx).lightingPreset }
+        set {
+            var state = previewDisplayState(for: .fbx)
+            state.lightingPreset = newValue
+            setPreviewDisplayState(state, for: .fbx)
+        }
+    }
+    private var fbxPreviewBackfaceCullingEnabled: Bool {
+        get { previewDisplayState(for: .fbx).backfaceCullingEnabled }
+        set {
+            var state = previewDisplayState(for: .fbx)
+            state.backfaceCullingEnabled = newValue
+            setPreviewDisplayState(state, for: .fbx)
+        }
+    }
     private struct PreviewJointDiagSnapshot {
         var selectedChild: Int?
         var gizmoJoint: Int?
@@ -775,40 +814,76 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return currentRuntimeSkeletalAsset(assets: assets)?.meshEntry(for: resource)
     }
 
-    private func activePreviewUniformScale() -> Float {
-        switch activePreviewSource {
-        case .glb:
-            return 1.0
-        case .fbx:
-            return fbxPreviewMeshScale
+    private func previewDisplayState(
+        for source: MotionEditorToolState.PreviewSource
+    ) -> MotionEditorToolState.PreviewDisplayState {
+        previewDisplayStateBySource[source] ?? MotionEditorToolState.PreviewDisplayState.default(for: source)
+    }
+
+    private func setPreviewDisplayState(
+        _ state: MotionEditorToolState.PreviewDisplayState,
+        for source: MotionEditorToolState.PreviewSource
+    ) {
+        previewDisplayStateBySource[source] = state
+    }
+
+    @discardableResult
+    private func refreshPreviewDisplayStateCache(
+        tools: MotionEditorToolState,
+        source: MotionEditorToolState.PreviewSource
+    ) -> (old: MotionEditorToolState.PreviewDisplayState, new: MotionEditorToolState.PreviewDisplayState, changed: Bool) {
+        let oldState = previewDisplayState(for: source)
+        let newState = tools.getPreviewDisplayState(source: source)
+        if oldState == newState {
+            return (oldState, oldState, false)
         }
+        setPreviewDisplayState(newState, for: source)
+        if source == .fbx, oldState.skinningEnabled != newState.skinningEnabled {
+            fbxPosePersistenceDiagLastSummary = nil
+        }
+        return (oldState, newState, true)
+    }
+
+    private func activePreviewDisplayState() -> MotionEditorToolState.PreviewDisplayState {
+        previewDisplayState(for: activePreviewSource)
+    }
+
+    private func activePreviewUniformScale() -> Float {
+        activePreviewDisplayState().scale
     }
 
     private func activePreviewShadingMode() -> MeshShadingMode {
-        switch activePreviewSource {
-        case .glb:
+        switch activePreviewDisplayState().shadingMode {
+        case .solidSmooth:
             return .litLambert
-        case .fbx:
-            return fbxPreviewMeshShadingMode()
+        case .solidFlat:
+            return .flatLambert
+        case .unlit:
+            return .unlitVertexColor
+        case .matcap:
+            return .matcap
+        case .normalDebug:
+            return .normalDebug
+        }
+    }
+
+    private func activePreviewLightingRig() -> RenderLightingRig {
+        switch activePreviewDisplayState().lightingPreset {
+        case .headlight:
+            return RenderLightingRig.headlightPoint()
+        case .boostedHeadlight:
+            return RenderLightingRig.boostedPreviewHeadlight()
+        case .threePointPreview:
+            return RenderLightingRig.threePointPreview()
         }
     }
 
     private func activePreviewBackfaceCullingEnabled() -> Bool {
-        switch activePreviewSource {
-        case .glb:
-            return true
-        case .fbx:
-            return fbxPreviewBackfaceCullingEnabled
-        }
+        activePreviewDisplayState().backfaceCullingEnabled
     }
 
     private func activePreviewMeshSkinningEnabled() -> Bool {
-        switch activePreviewSource {
-        case .glb:
-            return true
-        case .fbx:
-            return fbxPreviewSkinnedEnabled
-        }
+        activePreviewDisplayState().skinningEnabled
     }
 
     private func activePreviewSkeletonEditingEnabled() -> Bool {
@@ -1276,32 +1351,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return nil
     }
 
-    private func fbxPreviewMeshShadingMode() -> MeshShadingMode {
-        switch fbxPreviewShadingMode {
-        case .solidSmooth:
-            return .litLambert
-        case .solidFlat:
-            return .flatLambert
-        case .unlit:
-            return .unlitVertexColor
-        case .matcap:
-            return .matcap
-        case .normalDebug:
-            return .normalDebug
-        }
-    }
-
-    private func fbxPreviewLightingRig() -> RenderLightingRig {
-        switch fbxPreviewLightingPreset {
-        case .headlight:
-            return RenderLightingRig.headlightPoint()
-        case .boostedHeadlight:
-            return RenderLightingRig.boostedPreviewHeadlight()
-        case .threePointPreview:
-            return RenderLightingRig.threePointPreview()
-        }
-    }
-
     private struct PanelDragState {
         var jointIndex: Int
         var axis: MotionEditorGizmoAxis
@@ -1618,12 +1667,36 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             case .fbxImportRunA2_2A:
                 runFbxImportA2_2A(tools: ctx.tools, assets: ctx.assets)
 
+            case .previewDisplayStateCommit(let source):
+                let result = refreshPreviewDisplayStateCache(tools: ctx.tools, source: source)
+                guard result.changed else { break }
+                if result.old.shadingMode != result.new.shadingMode {
+                    appendPreviewDiagLine(
+                        "[PreviewDisplay] shading=\(result.new.shadingMode.rawValue)",
+                        source: source,
+                        tools: ctx.tools
+                    )
+                }
+                if result.old.lightingPreset != result.new.lightingPreset {
+                    appendPreviewDiagLine(
+                        "[PreviewDisplay] lighting=\(result.new.lightingPreset.rawValue)",
+                        source: source,
+                        tools: ctx.tools
+                    )
+                }
+                if result.old.backfaceCullingEnabled != result.new.backfaceCullingEnabled {
+                    appendPreviewDiagLine(
+                        "[PreviewDisplay] backfaceCulling=\(result.new.backfaceCullingEnabled)",
+                        source: source,
+                        tools: ctx.tools
+                    )
+                }
+
             case .fbxPreviewScaleCommit:
-                fbxPreviewMeshScale = ctx.tools.getFbxPreviewScale()
+                _ = refreshPreviewDisplayStateCache(tools: ctx.tools, source: .fbx)
 
             case .fbxPreviewSkinnedEnabledCommit:
-                fbxPreviewSkinnedEnabled = ctx.tools.getFbxPreviewSkinnedEnabled()
-                fbxPosePersistenceDiagLastSummary = nil
+                _ = refreshPreviewDisplayStateCache(tools: ctx.tools, source: .fbx)
 
             case .fbxPreviewSkeletonEditableEnabledCommit:
                 fbxPreviewSkeletonEditableEnabled = ctx.tools.getFbxPreviewSkeletonEditableEnabled()
@@ -1636,16 +1709,22 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 fbxPosePersistenceDiagLastSummary = nil
 
             case .fbxPreviewShadingModeCommit:
-                fbxPreviewShadingMode = ctx.tools.getFbxPreviewShadingMode()
-                ctx.tools.appendFbxImportLogLine("[FBXPreview] shading=\(fbxPreviewShadingMode.rawValue)")
+                let result = refreshPreviewDisplayStateCache(tools: ctx.tools, source: .fbx)
+                if result.old.shadingMode != result.new.shadingMode {
+                    ctx.tools.appendFbxImportLogLine("[FBXPreview] shading=\(result.new.shadingMode.rawValue)")
+                }
 
             case .fbxPreviewLightingPresetCommit:
-                fbxPreviewLightingPreset = ctx.tools.getFbxPreviewLightingPreset()
-                ctx.tools.appendFbxImportLogLine("[FBXPreview] lighting=\(fbxPreviewLightingPreset.rawValue)")
+                let result = refreshPreviewDisplayStateCache(tools: ctx.tools, source: .fbx)
+                if result.old.lightingPreset != result.new.lightingPreset {
+                    ctx.tools.appendFbxImportLogLine("[FBXPreview] lighting=\(result.new.lightingPreset.rawValue)")
+                }
 
             case .fbxPreviewBackfaceCullingCommit:
-                fbxPreviewBackfaceCullingEnabled = ctx.tools.getFbxPreviewBackfaceCullingEnabled()
-                ctx.tools.appendFbxImportLogLine("[FBXPreview] backfaceCulling=\(fbxPreviewBackfaceCullingEnabled)")
+                let result = refreshPreviewDisplayStateCache(tools: ctx.tools, source: .fbx)
+                if result.old.backfaceCullingEnabled != result.new.backfaceCullingEnabled {
+                    ctx.tools.appendFbxImportLogLine("[FBXPreview] backfaceCulling=\(result.new.backfaceCullingEnabled)")
+                }
 
             case .previewClearLog:
                 ctx.tools.clearPreviewLog()
@@ -1810,6 +1889,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     }
 
                 case .fbxImportRunA2_2A,
+                     .previewDisplayStateCommit,
                      .fbxPreviewScaleCommit,
                      .fbxPreviewSkinnedEnabledCommit,
                      .fbxPreviewSkeletonEditableEnabledCommit,
@@ -2182,7 +2262,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         _ = viewportLayout
 
         let cam = RenderCamera(viewMatrix: orbitRig.viewMatrix, lens: lens)
-        let lighting = fbxPreviewLightingRig()
+        let lighting = activePreviewLightingRig()
 
         let activeCharacterMeshEntries = currentActiveCharacterMeshEntries(assets: assets)
         let activePreviewSkeletonRenderActive: Bool = {

@@ -17,6 +17,10 @@ final class MotionEditorToolbarView_macOS: NSView {
         MotionEditorToolbarView_macOS.makeToolButton(title: "FBX", toolTip: "FBX")
     }()
 
+    private let meshButton: NSButton = {
+        MotionEditorToolbarView_macOS.makeToolButton(title: "Mesh", toolTip: "Mesh Display")
+    }()
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -31,6 +35,7 @@ final class MotionEditorToolbarView_macOS: NSView {
         gizmoButton.state = (tool == .gizmo) ? .on : .off
         glbButton.state = (tool == .glb) ? .on : .off
         fbxButton.state = (tool == .fbx) ? .on : .off
+        meshButton.state = (tool == .mesh) ? .on : .off
     }
 
     private func buildUI() {
@@ -78,6 +83,10 @@ final class MotionEditorToolbarView_macOS: NSView {
         glbButton.action = #selector(onGlbClicked(_:))
         stack.addArrangedSubview(glbButton)
 
+        meshButton.target = self
+        meshButton.action = #selector(onMeshClicked(_:))
+        stack.addArrangedSubview(meshButton)
+
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -8),
@@ -109,6 +118,11 @@ final class MotionEditorToolbarView_macOS: NSView {
     @objc private func onFbxClicked(_ sender: NSButton) {
         _ = sender
         onSelectTool?(.fbx)
+    }
+
+    @objc private func onMeshClicked(_ sender: NSButton) {
+        _ = sender
+        onSelectTool?(.mesh)
     }
 }
 
