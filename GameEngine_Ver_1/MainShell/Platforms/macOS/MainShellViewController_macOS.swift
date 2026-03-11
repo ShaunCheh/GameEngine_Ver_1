@@ -396,6 +396,7 @@ final class MainShellViewController_macOS: NSViewController {
     }
 
     private func ensureGlbPanelContainer(for engine: MotionEditorEngine) -> NSView {
+        engine.tools.setActivePreviewSource(.glb)
         if let existing = glbPanelContainer {
             return existing
         }
@@ -428,6 +429,7 @@ final class MainShellViewController_macOS: NSViewController {
     }
 
     private func ensureFbxPanelContainer(for engine: MotionEditorEngine) -> NSView {
+        engine.tools.setActivePreviewSource(.fbx)
         if let existing = fbxPanelContainer {
             return existing
         }
@@ -473,8 +475,10 @@ final class MainShellViewController_macOS: NSViewController {
         case .gizmo:
             break
         case .glb:
+            engine.tools.setActivePreviewSource(.glb)
             break
         case .fbx:
+            engine.tools.setActivePreviewSource(.fbx)
             engine.tools.appendFbxImportLogLine("[UI] tap FBX button")
             engine.tools.enqueue(.fbxImportRunA2_2A)
         }

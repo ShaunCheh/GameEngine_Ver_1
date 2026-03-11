@@ -20,6 +20,11 @@ final class MotionEditorToolState {
         case threePointPreview
     }
 
+    enum PreviewSource: String, Equatable, CaseIterable {
+        case glb
+        case fbx
+    }
+
     private let lock = NSLock()
     private var queue: [MotionEditorToolEvent] = []
     private var selectedJointIndex: Int? = nil
@@ -29,26 +34,27 @@ final class MotionEditorToolState {
     private var gizmoFixedDiameterPx: Float = 160.0
     private var skeletonStyleMode: SkeletonStyleMode = .legacyGreenRods
 
-    // MARK: - GLB preview logs (ring buffer)
-
-    private var glbPreviewLogLines: [String] = []
-    private var glbPreviewLogTextCache: String = ""
-    private var glbPreviewLogMaxLines: Int = 2000
-
-    // MARK: - FBX import logs (ring buffer)
-
-    private var fbxImportLogLines: [String] = []
-    private var fbxImportLogTextCache: String = ""
-    private var fbxImportLogMaxLines: Int = 2000
-
-    struct GlbPreviewMeshListItem: Equatable {
+    struct PreviewMeshListItem: Equatable {
         var index: Int
-        /// Stable runtime mesh identity for one GLB submesh.
         var meshResource: RenderMeshResource
-        /// Human-readable label shown in the panel.
         var displayName: String
         var triangleCount: Int
     }
+
+    typealias GlbPreviewMeshListItem = PreviewMeshListItem
+    typealias FbxPreviewMeshListItem = PreviewMeshListItem
+
+    private struct PreviewPanelState {
+        var logLines: [String] = []
+        var logTextCache: String = ""
+        var logMaxLines: Int = 2000
+        var meshList: [PreviewMeshListItem] = []
+        var selectedMeshResource: RenderMeshResource? = nil
+    }
+
+    private var activePreviewSource: PreviewSource = .glb
+    private var glbPreviewState = PreviewPanelState()
+    private var fbxPreviewState = PreviewPanelState()
 
     // MARK: - FBX preview parameters
 
@@ -59,21 +65,6 @@ final class MotionEditorToolState {
     private var fbxPreviewLightingPreset: FbxPreviewLightingPreset = .boostedHeadlight
     private var fbxPreviewBackfaceCullingEnabled: Bool = true
 
-    struct FbxPreviewMeshListItem: Equatable {
-        var index: Int
-        /// `RenderMeshResource.fbx(name:)` name.
-        var resourceName: String
-        /// Human-readable label shown in the panel (e.g. includes Model name).
-        var displayName: String
-        var triangleCount: Int
-    }
-
-    private var fbxPreviewMeshList: [FbxPreviewMeshListItem] = []
-    private var fbxPreviewSelectedMeshIndex: Int? = nil
-
-    private var glbPreviewMeshList: [GlbPreviewMeshListItem] = []
-    private var glbPreviewSelectedMeshResource: RenderMeshResource? = nil
-
     /// Optional observer hook for UI widgets.
     /// Keep this lightweight; it is invoked on the calling thread.
     var onSelectedJointChanged: ((Int?) -> Void)?
@@ -82,13 +73,17 @@ final class MotionEditorToolState {
     var onGizmoFixedSizeEnabledChanged: ((Bool) -> Void)?
     var onGizmoFixedDiameterPxChanged: ((Float) -> Void)?
     var onSkeletonStyleModeChanged: ((SkeletonStyleMode) -> Void)?
+    var onActivePreviewSourceChanged: ((PreviewSource) -> Void)?
+    var onPreviewLogTextChanged: ((String) -> Void)?
+    var onPreviewMeshListChanged: (([PreviewMeshListItem]) -> Void)?
+    var onPreviewSelectedMeshResourceChanged: ((RenderMeshResource?) -> Void)?
     var onGlbPreviewLogTextChanged: ((String) -> Void)?
-    var onGlbPreviewMeshListChanged: (([GlbPreviewMeshListItem]) -> Void)?
+    var onGlbPreviewMeshListChanged: (([PreviewMeshListItem]) -> Void)?
     var onGlbPreviewSelectedMeshResourceChanged: ((RenderMeshResource?) -> Void)?
     var onFbxImportLogTextChanged: ((String) -> Void)?
     var onFbxPreviewScaleChanged: ((Float) -> Void)?
-    var onFbxPreviewMeshListChanged: (([FbxPreviewMeshListItem]) -> Void)?
-    var onFbxPreviewSelectedMeshIndexChanged: ((Int?) -> Void)?
+    var onFbxPreviewMeshListChanged: (([PreviewMeshListItem]) -> Void)?
+    var onFbxPreviewSelectedMeshResourceChanged: ((RenderMeshResource?) -> Void)?
     var onFbxPreviewSkinnedEnabledChanged: ((Bool) -> Void)?
     var onFbxPreviewAutoTestPoseEnabledChanged: ((Bool) -> Void)?
     var onFbxPreviewShadingModeChanged: ((FbxPreviewShadingMode) -> Void)?
@@ -108,108 +103,151 @@ final class MotionEditorToolState {
         return out
     }
 
+    // MARK: - Shared preview state
+
+    private func previewStateUnlocked(for source: PreviewSource) -> PreviewPanelState {
+        switch source {
+        case .glb:
+            return glbPreviewState
+        case .fbx:
+            return fbxPreviewState
+        }
+    }
+
+    private func setPreviewStateUnlocked(_ state: PreviewPanelState, for source: PreviewSource) {
+        switch source {
+        case .glb:
+            glbPreviewState = state
+        case .fbx:
+            fbxPreviewState = state
+        }
+    }
+
+    func getActivePreviewSource() -> PreviewSource {
+        lock.lock(); defer { lock.unlock() }
+        return activePreviewSource
+    }
+
+    func setActivePreviewSource(_ source: PreviewSource) {
+        let stateToPublish: PreviewPanelState? = {
+            lock.lock(); defer { lock.unlock() }
+            if activePreviewSource == source { return nil }
+            activePreviewSource = source
+            return previewStateUnlocked(for: source)
+        }()
+        guard let stateToPublish else { return }
+        onActivePreviewSourceChanged?(source)
+        onPreviewLogTextChanged?(stateToPublish.logTextCache)
+        onPreviewMeshListChanged?(stateToPublish.meshList)
+        onPreviewSelectedMeshResourceChanged?(stateToPublish.selectedMeshResource)
+    }
+
+    func getPreviewLogText(source: PreviewSource? = nil) -> String {
+        lock.lock(); defer { lock.unlock() }
+        let resolved = source ?? activePreviewSource
+        return previewStateUnlocked(for: resolved).logTextCache
+    }
+
+    func clearPreviewLog(source: PreviewSource? = nil) {
+        let (resolved, changed, activeAfterClear): (PreviewSource, Bool, PreviewSource) = {
+            lock.lock(); defer { lock.unlock() }
+            let resolved = source ?? activePreviewSource
+            var state = previewStateUnlocked(for: resolved)
+            if state.logLines.isEmpty, state.logTextCache.isEmpty {
+                return (resolved, false, activePreviewSource)
+            }
+            state.logLines.removeAll(keepingCapacity: true)
+            state.logTextCache = ""
+            setPreviewStateUnlocked(state, for: resolved)
+            return (resolved, true, activePreviewSource)
+        }()
+        guard changed else { return }
+        if activeAfterClear == resolved {
+            onPreviewLogTextChanged?("")
+        }
+        switch resolved {
+        case .glb:
+            onGlbPreviewLogTextChanged?("")
+        case .fbx:
+            onFbxImportLogTextChanged?("")
+        }
+    }
+
+    func appendPreviewLogLine(_ line: String, source: PreviewSource? = nil) {
+        let (resolved, activeSource, newText): (PreviewSource, PreviewSource, String?) = {
+            lock.lock(); defer { lock.unlock() }
+            let resolved = source ?? activePreviewSource
+            var state = previewStateUnlocked(for: resolved)
+
+            let trimmed = line.trimmingCharacters(in: .newlines)
+            if trimmed.isEmpty {
+                return (resolved, activePreviewSource, nil)
+            }
+
+            let parts = trimmed.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+            if parts.isEmpty {
+                return (resolved, activePreviewSource, nil)
+            }
+
+            for p in parts {
+                state.logLines.append(p)
+            }
+
+            if state.logLines.count > state.logMaxLines {
+                let drop = state.logLines.count - state.logMaxLines
+                if drop > 0 {
+                    state.logLines.removeFirst(drop)
+                }
+                state.logTextCache = state.logLines.joined(separator: "\n")
+            } else if state.logTextCache.isEmpty {
+                state.logTextCache = parts.joined(separator: "\n")
+            } else {
+                state.logTextCache += "\n" + parts.joined(separator: "\n")
+            }
+
+            let text = state.logTextCache
+            setPreviewStateUnlocked(state, for: resolved)
+            return (resolved, activePreviewSource, text)
+        }()
+
+        guard let newText else { return }
+        if activeSource == resolved {
+            onPreviewLogTextChanged?(newText)
+        }
+        switch resolved {
+        case .glb:
+            onGlbPreviewLogTextChanged?(newText)
+        case .fbx:
+            onFbxImportLogTextChanged?(newText)
+        }
+    }
+
     // MARK: - GLB preview logs
 
     func getGlbPreviewLogText() -> String {
-        lock.lock(); defer { lock.unlock() }
-        return glbPreviewLogTextCache
+        getPreviewLogText(source: .glb)
     }
 
     func clearGlbPreviewLog() {
-        let changed: Bool = {
-            lock.lock(); defer { lock.unlock() }
-            if glbPreviewLogLines.isEmpty, glbPreviewLogTextCache.isEmpty { return false }
-            glbPreviewLogLines.removeAll(keepingCapacity: true)
-            glbPreviewLogTextCache = ""
-            return true
-        }()
-        if changed { onGlbPreviewLogTextChanged?("") }
+        clearPreviewLog(source: .glb)
     }
 
     func appendGlbPreviewLogLine(_ line: String) {
-        let newText: String? = {
-            lock.lock(); defer { lock.unlock() }
-
-            let trimmed = line.trimmingCharacters(in: .newlines)
-            if trimmed.isEmpty { return nil }
-
-            let parts = trimmed.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-            if parts.isEmpty { return nil }
-
-            for p in parts {
-                glbPreviewLogLines.append(p)
-            }
-
-            if glbPreviewLogLines.count > glbPreviewLogMaxLines {
-                let drop = glbPreviewLogLines.count - glbPreviewLogMaxLines
-                if drop > 0 {
-                    glbPreviewLogLines.removeFirst(drop)
-                }
-                glbPreviewLogTextCache = glbPreviewLogLines.joined(separator: "\n")
-                return glbPreviewLogTextCache
-            }
-
-            if glbPreviewLogTextCache.isEmpty {
-                glbPreviewLogTextCache = parts.joined(separator: "\n")
-            } else {
-                glbPreviewLogTextCache += "\n" + parts.joined(separator: "\n")
-            }
-            return glbPreviewLogTextCache
-        }()
-
-        if let newText { onGlbPreviewLogTextChanged?(newText) }
+        appendPreviewLogLine(line, source: .glb)
     }
 
     // MARK: - FBX import logs
 
     func getFbxImportLogText() -> String {
-        lock.lock(); defer { lock.unlock() }
-        return fbxImportLogTextCache
+        getPreviewLogText(source: .fbx)
     }
 
     func clearFbxImportLog() {
-        let changed: Bool = {
-            lock.lock(); defer { lock.unlock() }
-            if fbxImportLogLines.isEmpty, fbxImportLogTextCache.isEmpty { return false }
-            fbxImportLogLines.removeAll(keepingCapacity: true)
-            fbxImportLogTextCache = ""
-            return true
-        }()
-        if changed { onFbxImportLogTextChanged?("") }
+        clearPreviewLog(source: .fbx)
     }
 
     func appendFbxImportLogLine(_ line: String) {
-        let newText: String? = {
-            lock.lock(); defer { lock.unlock() }
-
-            let trimmed = line.trimmingCharacters(in: .newlines)
-            if trimmed.isEmpty { return nil }
-
-            let parts = trimmed.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-            if parts.isEmpty { return nil }
-
-            for p in parts {
-                fbxImportLogLines.append(p)
-            }
-
-            if fbxImportLogLines.count > fbxImportLogMaxLines {
-                let drop = fbxImportLogLines.count - fbxImportLogMaxLines
-                if drop > 0 {
-                    fbxImportLogLines.removeFirst(drop)
-                }
-                fbxImportLogTextCache = fbxImportLogLines.joined(separator: "\n")
-                return fbxImportLogTextCache
-            }
-
-            if fbxImportLogTextCache.isEmpty {
-                fbxImportLogTextCache = parts.joined(separator: "\n")
-            } else {
-                fbxImportLogTextCache += "\n" + parts.joined(separator: "\n")
-            }
-            return fbxImportLogTextCache
-        }()
-
-        if let newText { onFbxImportLogTextChanged?(newText) }
+        appendPreviewLogLine(line, source: .fbx)
     }
 
     // MARK: - FBX preview scale
@@ -319,99 +357,128 @@ final class MotionEditorToolState {
         if changed { onFbxPreviewBackfaceCullingEnabledChanged?(on) }
     }
 
+    // MARK: - Shared preview mesh list + selection
+
+    func getPreviewMeshList(source: PreviewSource? = nil) -> [PreviewMeshListItem] {
+        lock.lock(); defer { lock.unlock() }
+        let resolved = source ?? activePreviewSource
+        return previewStateUnlocked(for: resolved).meshList
+    }
+
+    func setPreviewMeshList(_ list: [PreviewMeshListItem], source: PreviewSource? = nil) {
+        let (resolved, activeSource, changed, selectionBecameInvalid): (PreviewSource, PreviewSource, Bool, Bool) = {
+            lock.lock(); defer { lock.unlock() }
+            let resolved = source ?? activePreviewSource
+            var state = previewStateUnlocked(for: resolved)
+            if state.meshList == list {
+                return (resolved, activePreviewSource, false, false)
+            }
+            var selectionBecameInvalid = false
+            state.meshList = list
+            if let selected = state.selectedMeshResource,
+               !state.meshList.contains(where: { $0.meshResource == selected }) {
+                state.selectedMeshResource = nil
+                selectionBecameInvalid = true
+            }
+            setPreviewStateUnlocked(state, for: resolved)
+            return (resolved, activePreviewSource, true, selectionBecameInvalid)
+        }()
+        guard changed else { return }
+        if activeSource == resolved {
+            onPreviewMeshListChanged?(list)
+        }
+        switch resolved {
+        case .glb:
+            onGlbPreviewMeshListChanged?(list)
+        case .fbx:
+            onFbxPreviewMeshListChanged?(list)
+        }
+        if selectionBecameInvalid {
+            if activeSource == resolved {
+                onPreviewSelectedMeshResourceChanged?(nil)
+            }
+            switch resolved {
+            case .glb:
+                onGlbPreviewSelectedMeshResourceChanged?(nil)
+            case .fbx:
+                onFbxPreviewSelectedMeshResourceChanged?(nil)
+            }
+        }
+    }
+
+    func getPreviewSelectedMeshResource(source: PreviewSource? = nil) -> RenderMeshResource? {
+        lock.lock(); defer { lock.unlock() }
+        let resolved = source ?? activePreviewSource
+        return previewStateUnlocked(for: resolved).selectedMeshResource
+    }
+
+    func setPreviewSelectedMeshResource(_ resource: RenderMeshResource?, source: PreviewSource? = nil) {
+        let (resolved, activeSource, changed, newValue): (PreviewSource, PreviewSource, Bool, RenderMeshResource?) = {
+            lock.lock(); defer { lock.unlock() }
+            let resolved = source ?? activePreviewSource
+            var state = previewStateUnlocked(for: resolved)
+            if resource == state.selectedMeshResource {
+                return (resolved, activePreviewSource, false, state.selectedMeshResource)
+            }
+            if let resource {
+                if !state.meshList.contains(where: { $0.meshResource == resource }) {
+                    return (resolved, activePreviewSource, false, state.selectedMeshResource)
+                }
+                state.selectedMeshResource = resource
+                setPreviewStateUnlocked(state, for: resolved)
+                return (resolved, activePreviewSource, true, resource)
+            } else {
+                state.selectedMeshResource = nil
+                setPreviewStateUnlocked(state, for: resolved)
+                return (resolved, activePreviewSource, true, nil)
+            }
+        }()
+        guard changed else { return }
+        if activeSource == resolved {
+            onPreviewSelectedMeshResourceChanged?(newValue)
+        }
+        switch resolved {
+        case .glb:
+            onGlbPreviewSelectedMeshResourceChanged?(newValue)
+        case .fbx:
+            onFbxPreviewSelectedMeshResourceChanged?(newValue)
+        }
+    }
+
     // MARK: - FBX preview mesh list + selection
 
     func getFbxPreviewMeshList() -> [FbxPreviewMeshListItem] {
-        lock.lock(); defer { lock.unlock() }
-        return fbxPreviewMeshList
+        getPreviewMeshList(source: .fbx)
     }
 
     func setFbxPreviewMeshList(_ list: [FbxPreviewMeshListItem]) {
-        var selectionBecameInvalid: Bool = false
-        let changed: Bool = {
-            lock.lock(); defer { lock.unlock() }
-            if fbxPreviewMeshList == list { return false }
-            fbxPreviewMeshList = list
-            // Clamp selection if the list shrank.
-            if let sel = fbxPreviewSelectedMeshIndex {
-                if sel < 0 || sel >= fbxPreviewMeshList.count {
-                    fbxPreviewSelectedMeshIndex = nil
-                    selectionBecameInvalid = true
-                }
-            }
-            return true
-        }()
-        if changed { onFbxPreviewMeshListChanged?(list) }
-        if selectionBecameInvalid { onFbxPreviewSelectedMeshIndexChanged?(nil) }
+        setPreviewMeshList(list, source: .fbx)
     }
 
-    func getFbxPreviewSelectedMeshIndex() -> Int? {
-        lock.lock(); defer { lock.unlock() }
-        return fbxPreviewSelectedMeshIndex
+    func getFbxPreviewSelectedMeshResource() -> RenderMeshResource? {
+        getPreviewSelectedMeshResource(source: .fbx)
     }
 
-    func setFbxPreviewSelectedMeshIndex(_ idx: Int?) {
-        let (changed, newValue): (Bool, Int?) = {
-            lock.lock(); defer { lock.unlock() }
-            if idx == fbxPreviewSelectedMeshIndex { return (false, fbxPreviewSelectedMeshIndex) }
-            if let idx {
-                if idx < 0 || idx >= fbxPreviewMeshList.count { return (false, fbxPreviewSelectedMeshIndex) }
-                fbxPreviewSelectedMeshIndex = idx
-                return (true, idx)
-            } else {
-                fbxPreviewSelectedMeshIndex = nil
-                return (true, nil)
-            }
-        }()
-        if changed { onFbxPreviewSelectedMeshIndexChanged?(newValue) }
+    func setFbxPreviewSelectedMeshResource(_ resource: RenderMeshResource?) {
+        setPreviewSelectedMeshResource(resource, source: .fbx)
     }
 
     // MARK: - GLB preview mesh list + selection
 
     func getGlbPreviewMeshList() -> [GlbPreviewMeshListItem] {
-        lock.lock(); defer { lock.unlock() }
-        return glbPreviewMeshList
+        getPreviewMeshList(source: .glb)
     }
 
     func setGlbPreviewMeshList(_ list: [GlbPreviewMeshListItem]) {
-        var selectionBecameInvalid: Bool = false
-        let changed: Bool = {
-            lock.lock(); defer { lock.unlock() }
-            if glbPreviewMeshList == list { return false }
-            glbPreviewMeshList = list
-            if let selected = glbPreviewSelectedMeshResource {
-                if !glbPreviewMeshList.contains(where: { $0.meshResource == selected }) {
-                    glbPreviewSelectedMeshResource = nil
-                    selectionBecameInvalid = true
-                }
-            }
-            return true
-        }()
-        if changed { onGlbPreviewMeshListChanged?(list) }
-        if selectionBecameInvalid { onGlbPreviewSelectedMeshResourceChanged?(nil) }
+        setPreviewMeshList(list, source: .glb)
     }
 
     func getGlbPreviewSelectedMeshResource() -> RenderMeshResource? {
-        lock.lock(); defer { lock.unlock() }
-        return glbPreviewSelectedMeshResource
+        getPreviewSelectedMeshResource(source: .glb)
     }
 
     func setGlbPreviewSelectedMeshResource(_ resource: RenderMeshResource?) {
-        let (changed, newValue): (Bool, RenderMeshResource?) = {
-            lock.lock(); defer { lock.unlock() }
-            if resource == glbPreviewSelectedMeshResource { return (false, glbPreviewSelectedMeshResource) }
-            if let resource {
-                if !glbPreviewMeshList.contains(where: { $0.meshResource == resource }) {
-                    return (false, glbPreviewSelectedMeshResource)
-                }
-                glbPreviewSelectedMeshResource = resource
-                return (true, resource)
-            } else {
-                glbPreviewSelectedMeshResource = nil
-                return (true, nil)
-            }
-        }()
-        if changed { onGlbPreviewSelectedMeshResourceChanged?(newValue) }
+        setPreviewSelectedMeshResource(resource, source: .glb)
     }
 
     func getSelectedJointIndex() -> Int? {

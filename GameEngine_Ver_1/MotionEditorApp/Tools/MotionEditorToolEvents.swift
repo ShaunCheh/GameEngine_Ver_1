@@ -24,8 +24,6 @@ enum MotionEditorToolEvent: Equatable {
     // FBX import (Phase 0 pipeline validation).
     /// Trigger parsing an FBX from Bundle source assets (e.g. `SharedHost/Assets/Models/Raw/A2/2A.fbx`).
     case fbxImportRunA2_2A
-    /// Clear the FBX import log buffer shown in the left panel.
-    case fbxImportClearLog
     /// Commit the current FBX preview scale from `MotionEditorToolState` to Runtime cache.
     case fbxPreviewScaleCommit
     /// Commit the current FBX preview skinned-rendering toggle from `MotionEditorToolState` to Runtime cache.
@@ -39,13 +37,10 @@ enum MotionEditorToolEvent: Equatable {
     /// Commit the current FBX preview backface-culling toggle from `MotionEditorToolState` to Runtime cache.
     case fbxPreviewBackfaceCullingCommit
 
-    /// Select a mesh entry in the FBX preview list by index.
-    case fbxPreviewSelectMesh(index: Int)
-
-    // GLB preview panel (pre-phase shell UI).
-    /// Clear the GLB preview log buffer shown in the left panel.
-    case glbPreviewClearLog
-    /// Select a mesh entry in the GLB preview list by stable mesh identity.
-    case glbPreviewSelectMesh(resource: RenderMeshResource)
+    // Shared preview panel interactions.
+    /// Clear the active preview log buffer, regardless of whether the source is `FBX` or `GLB`.
+    case previewClearLog
+    /// Select a mesh entry in the active preview by stable runtime mesh identity.
+    case previewSelectMesh(resource: RenderMeshResource)
 }
 

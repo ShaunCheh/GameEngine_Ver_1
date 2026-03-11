@@ -11,7 +11,7 @@ final class MotionEditorGlbPanelView_macOS: NSView, NSTableViewDataSource, NSTab
     private let scrollView = NSScrollView()
     private let meshTableView = NSTableView()
     private let meshScrollView = NSScrollView()
-    private var meshList: [MotionEditorToolState.GlbPreviewMeshListItem] = []
+    private var meshList: [MotionEditorToolState.PreviewMeshListItem] = []
     private var selectedMeshResource: RenderMeshResource? = nil
     private var lastScrollWidth: CGFloat = -1
 
@@ -40,9 +40,9 @@ final class MotionEditorGlbPanelView_macOS: NSView, NSTableViewDataSource, NSTab
             }
         }
 
-        setLogText(tools.getGlbPreviewLogText())
-        meshList = tools.getGlbPreviewMeshList()
-        selectedMeshResource = tools.getGlbPreviewSelectedMeshResource()
+        setLogText(tools.getPreviewLogText(source: .glb))
+        meshList = tools.getPreviewMeshList(source: .glb)
+        selectedMeshResource = tools.getPreviewSelectedMeshResource(source: .glb)
         meshTableView.reloadData()
         syncMeshSelectionUI()
         statusLabel.stringValue = "Default GLB overview."
@@ -195,7 +195,7 @@ final class MotionEditorGlbPanelView_macOS: NSView, NSTableViewDataSource, NSTab
     }
 
     @objc private func onClearClicked() {
-        tools.enqueue(.glbPreviewClearLog)
+        tools.enqueue(.previewClearLog)
         statusLabel.stringValue = "Cleared."
     }
 
@@ -236,8 +236,8 @@ final class MotionEditorGlbPanelView_macOS: NSView, NSTableViewDataSource, NSTab
         if row >= 0, row < meshList.count {
             let item = meshList[row]
             if selectedMeshResource == item.meshResource { return }
-            tools.setGlbPreviewSelectedMeshResource(item.meshResource)
-            tools.enqueue(.glbPreviewSelectMesh(resource: item.meshResource))
+            tools.setPreviewSelectedMeshResource(item.meshResource, source: .glb)
+            tools.enqueue(.previewSelectMesh(resource: item.meshResource))
             statusLabel.stringValue = "Selected mesh #\(item.index)"
         }
     }

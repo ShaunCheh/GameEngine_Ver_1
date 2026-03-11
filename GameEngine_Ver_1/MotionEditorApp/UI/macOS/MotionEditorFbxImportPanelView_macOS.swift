@@ -12,8 +12,8 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
     private let scrollView = NSScrollView()
     private let meshTableView = NSTableView()
     private let meshScrollView = NSScrollView()
-    private var meshList: [MotionEditorToolState.FbxPreviewMeshListItem] = []
-    private var selectedMeshIndex: Int? = nil
+    private var meshList: [MotionEditorToolState.PreviewMeshListItem] = []
+    private var selectedMeshResource: RenderMeshResource? = nil
     private var lastScrollWidth: CGFloat = -1
     private var lastScaleCommitTs: CFAbsoluteTime = 0
 
@@ -55,11 +55,12 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
             DispatchQueue.main.async {
                 self?.meshList = list
                 self?.meshTableView.reloadData()
+                self?.syncMeshSelectionUI()
             }
         }
-        tools.onFbxPreviewSelectedMeshIndexChanged = { [weak self] idx in
+        tools.onFbxPreviewSelectedMeshResourceChanged = { [weak self] resource in
             DispatchQueue.main.async {
-                self?.selectedMeshIndex = idx
+                self?.selectedMeshResource = resource
                 self?.syncMeshSelectionUI()
             }
         }
@@ -88,15 +89,15 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
                 self?.setBackfaceCullingUI(on: on)
             }
         }
-        setLogText(tools.getFbxImportLogText())
+        setLogText(tools.getPreviewLogText(source: .fbx))
         setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
         setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
         setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
         setShadingUI(mode: tools.getFbxPreviewShadingMode())
         setLightingUI(preset: tools.getFbxPreviewLightingPreset())
         setBackfaceCullingUI(on: tools.getFbxPreviewBackfaceCullingEnabled())
-        meshList = tools.getFbxPreviewMeshList()
-        selectedMeshIndex = tools.getFbxPreviewSelectedMeshIndex()
+        meshList = tools.getPreviewMeshList(source: .fbx)
+        selectedMeshResource = tools.getPreviewSelectedMeshResource(source: .fbx)
         meshTableView.reloadData()
         syncMeshSelectionUI()
     }
@@ -115,8 +116,8 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         if tools.onFbxPreviewMeshListChanged != nil {
             tools.onFbxPreviewMeshListChanged = nil
         }
-        if tools.onFbxPreviewSelectedMeshIndexChanged != nil {
-            tools.onFbxPreviewSelectedMeshIndexChanged = nil
+        if tools.onFbxPreviewSelectedMeshResourceChanged != nil {
+            tools.onFbxPreviewSelectedMeshResourceChanged = nil
         }
         if tools.onFbxPreviewSkinnedEnabledChanged != nil {
             tools.onFbxPreviewSkinnedEnabledChanged = nil
@@ -379,8 +380,7 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
     }
 
     @objc private func onClearClicked() {
-        tools.appendFbxImportLogLine("[UI] enqueue fbxImportClearLog")
-        tools.enqueue(.fbxImportClearLog)
+        tools.enqueue(.previewClearLog)
         statusLabel.stringValue = "Cleared."
     }
 
@@ -421,16 +421,17 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
     func tableViewSelectionDidChange(_ notification: Notification) {
         let row = meshTableView.selectedRow
         if row >= 0, row < meshList.count {
-            let idx = row
-            if selectedMeshIndex == idx { return }
-            tools.setFbxPreviewSelectedMeshIndex(idx)
-            tools.enqueue(.fbxPreviewSelectMesh(index: idx))
-            statusLabel.stringValue = "Selected mesh #\(idx)"
+            let item = meshList[row]
+            if selectedMeshResource == item.meshResource { return }
+            tools.setPreviewSelectedMeshResource(item.meshResource, source: .fbx)
+            tools.enqueue(.previewSelectMesh(resource: item.meshResource))
+            statusLabel.stringValue = "Selected mesh #\(item.index)"
         }
     }
 
     private func syncMeshSelectionUI() {
-        guard let idx = selectedMeshIndex, idx >= 0, idx < meshList.count else {
+        guard let selectedMeshResource,
+              let idx = meshList.firstIndex(where: { $0.meshResource == selectedMeshResource }) else {
             if meshTableView.selectedRow >= 0 {
                 meshTableView.deselectAll(nil)
             }
