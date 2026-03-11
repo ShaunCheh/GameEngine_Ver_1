@@ -88,6 +88,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var activePreviewSource: MotionEditorToolState.PreviewSource = .glb
     private var activePreviewMeshResource: RenderMeshResource? = nil
     private var activeCharacterAnchorMeshResource: RenderMeshResource? = nil
+    private var activeCharacterAnimatedGlobals: [simd_float4x4]? = nil
 
     private func isFinite3(_ v: SIMD3<Float>) -> Bool {
         v.x.isFinite && v.y.isFinite && v.z.isFinite
@@ -728,6 +729,65 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return assets.getOrLoadRuntimeSkeletalAsset(for: resource)
     }
 
+    private func currentActiveCharacterMeshEntries(assets: AssetManager) -> [RuntimeSkeletalAssetMeshEntry] {
+        currentRuntimeSkeletalAsset(assets: assets)?.meshEntries ?? []
+    }
+
+    private func currentActiveMeshEntry(assets: AssetManager) -> RuntimeSkeletalAssetMeshEntry? {
+        guard let resource = activePreviewMeshResource else { return nil }
+        return currentRuntimeSkeletalAsset(assets: assets)?.meshEntry(for: resource)
+    }
+
+    private func activePreviewUniformScale() -> Float {
+        switch activePreviewSource {
+        case .glb:
+            return 1.0
+        case .fbx:
+            return fbxPreviewMeshScale
+        }
+    }
+
+    private func activePreviewShadingMode() -> MeshShadingMode {
+        switch activePreviewSource {
+        case .glb:
+            return .litLambert
+        case .fbx:
+            return fbxPreviewMeshShadingMode()
+        }
+    }
+
+    private func activePreviewBackfaceCullingEnabled() -> Bool {
+        switch activePreviewSource {
+        case .glb:
+            return true
+        case .fbx:
+            return fbxPreviewBackfaceCullingEnabled
+        }
+    }
+
+    private func activePreviewSkinningEnabled() -> Bool {
+        switch activePreviewSource {
+        case .glb:
+            return true
+        case .fbx:
+            return fbxPreviewSkinnedEnabled
+        }
+    }
+
+    private func activeMeshPoseController() -> MotionEditorSkeletonGizmoController {
+        switch activePreviewSource {
+        case .glb:
+            return gizmoController
+        case .fbx:
+            return fbxGizmoController
+        }
+    }
+
+    private func currentActiveMeshModelMatrix(assets: AssetManager) -> simd_float4x4 {
+        let modelGlobal = currentActiveMeshEntry(assets: assets)?.modelGlobal ?? matrix_identity_float4x4
+        return modelGlobal * simd_float4x4.scaleUniform(activePreviewUniformScale())
+    }
+
     private func runtimeMeshSkinning(
         for resource: RenderMeshResource,
         assets: AssetManager
@@ -768,14 +828,14 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private func currentSelectedImportedPreviewPaletteModel(assets: AssetManager) -> [simd_float4x4]? {
         guard let selected = currentSelectedImportedPreviewContext(),
               let globalsAnimated = fbxGlobalTestPoseGlobals else { return nil }
-        return importedPaletteForMesh(
+        return runtimePaletteForMesh(
             resource: selected.resource,
             assets: assets,
             globalsAnimated: globalsAnimated
         )
     }
 
-    private func importedAnimatedGlobalsFromMeshPalette(
+    private func runtimeAnimatedGlobalsFromMeshPalette(
         paletteMesh: [simd_float4x4],
         sourceSkin: RuntimeMeshSkinningFacts
     ) -> [simd_float4x4]? {
@@ -792,7 +852,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return globalsAnimated
     }
 
-    private func importedPaletteForMesh(
+    private func runtimePaletteForMesh(
         resource: RenderMeshResource,
         assets: AssetManager,
         globalsAnimated: [simd_float4x4]?
@@ -993,19 +1053,6 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return CGRect(x: 0, y: 0, width: sz.width, height: sz.height)
         }()
 
-        _ = gizmoController.ensureSkeletonLoadedIfNeeded(
-            assets: ctx.assets,
-            resource: .glb(name: defaultCharacterGlbName)
-        )
-        _ = gizmoController.ensureSkeletonLinesLoadedIfNeeded(
-            assets: ctx.assets,
-            resource: .glb(name: defaultCharacterGlbName)
-        )
-        gizmoController.ensureEditPoseCaches()
-        if gizmoController.paletteJointMatricesModel == nil {
-            _ = gizmoController.rebuildPalette()
-        }
-
         // Scheme A:
         // - Test Pose is defined in a single asset-level skeleton space (shared across all meshes).
         // - For the selected mesh, we convert that asset pose into a per-mesh palette for GPU skinning.
@@ -1014,35 +1061,37 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             guard let selected = selectedImportedPreviewContext else { return nil }
             return runtimeMeshSkinning(for: selected.resource, assets: ctx.assets)
         }()
-        let importedPreviewEditActive: Bool = {
-            guard activePreviewSource == .fbx,
-                  fbxPreviewSkinnedEnabled,
-                  selectedImportedSkin != nil,
-                  let selected = selectedImportedPreviewContext,
-                  fbxGizmoController.ensureSkeletonLoadedIfNeeded(
+        let activeSelectedSkin: RuntimeMeshSkinningFacts? = {
+            guard let resource = activePreviewMeshResource else { return nil }
+            return runtimeMeshSkinning(for: resource, assets: ctx.assets)
+        }()
+        let activeGizmoController = activeMeshPoseController()
+        let activePreviewEditActive: Bool = {
+            guard activePreviewSkinningEnabled(),
+                  let resource = activePreviewMeshResource,
+                  activeSelectedSkin != nil,
+                  activeGizmoController.ensureSkeletonLoadedIfNeeded(
                     assets: ctx.assets,
-                    resource: selected.resource
+                    resource: resource
                   ) != nil
             else {
-                fbxGizmoController.clearLoadedSkeletonCache()
+                activeGizmoController.clearLoadedSkeletonCache()
                 return false
             }
-            _ = fbxGizmoController.ensureSkeletonLinesLoadedIfNeeded(
+            _ = activeGizmoController.ensureSkeletonLinesLoadedIfNeeded(
                 assets: ctx.assets,
-                resource: selected.resource
+                resource: resource
             )
-            fbxGizmoController.ensureEditPoseCaches()
-            if fbxGizmoController.paletteJointMatricesModel == nil {
-                _ = fbxGizmoController.rebuildPalette()
+            activeGizmoController.ensureEditPoseCaches()
+            if activeGizmoController.paletteJointMatricesModel == nil {
+                _ = activeGizmoController.rebuildPalette()
             }
             return true
         }()
-        let activeGizmoController = importedPreviewEditActive ? fbxGizmoController : gizmoController
-        let activeGizmoModelMatrix = importedPreviewEditActive
-            ? (selectedImportedPreviewContext?.modelMatrix ?? matrix_identity_float4x4)
-            : matrix_identity_float4x4
+        let importedPreviewEditActive = (activePreviewSource == .fbx && activePreviewEditActive)
+        let activeGizmoModelMatrix = currentActiveMeshModelMatrix(assets: ctx.assets)
         fbxGlobalTestPoseGlobals = nil
-        var importedAnimatedGlobals: [simd_float4x4]? = nil
+        activeCharacterAnimatedGlobals = nil
 
         if activePreviewSource == .fbx,
            fbxPreviewSkinnedEnabled,
@@ -1084,10 +1133,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             if let paletteGlobal = fbxGlobalPoseController.paletteJointMatricesModel,
                paletteGlobal.count == globalDbg.inverseBindMatrices.count,
                !paletteGlobal.isEmpty {
-                importedAnimatedGlobals = zip(paletteGlobal, globalDbg.inverseBindMatrices).map { palette, invBind in
+                activeCharacterAnimatedGlobals = zip(paletteGlobal, globalDbg.inverseBindMatrices).map { palette, invBind in
                     palette * simd_inverse(invBind)
                 }
-                fbxGlobalTestPoseGlobals = importedAnimatedGlobals
+                fbxGlobalTestPoseGlobals = activeCharacterAnimatedGlobals
             }
             let selectedTestPosePaletteModel = currentSelectedImportedPreviewPaletteModel(assets: ctx.assets)
 
@@ -1174,14 +1223,16 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     vtx.append(RenderLineVertex(positionWorld: wj, color: col))
                 }
             }
-        } else if importedPreviewEditActive,
-                  let selectedSkin = selectedImportedSkin,
-                  let selectedPalette = fbxGizmoController.paletteJointMatricesModel {
-            importedAnimatedGlobals = importedAnimatedGlobalsFromMeshPalette(
+        } else if activePreviewEditActive,
+                  let selectedSkin = activeSelectedSkin,
+                  let selectedPalette = activeGizmoController.paletteJointMatricesModel {
+            activeCharacterAnimatedGlobals = runtimeAnimatedGlobalsFromMeshPalette(
                 paletteMesh: selectedPalette,
                 sourceSkin: selectedSkin
             )
-            fbxGlobalTestPoseGlobals = importedAnimatedGlobals
+            if activePreviewSource == .fbx {
+                fbxGlobalTestPoseGlobals = activeCharacterAnimatedGlobals
+            }
         }
 
         // Defaults (align with Nier2B viewer), but freeze the interaction config while dragging.
@@ -1702,19 +1753,18 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let cam = RenderCamera(viewMatrix: orbitRig.viewMatrix, lens: lens)
         let lighting = fbxPreviewLightingRig()
 
-        let selectedPreviewContext = currentSelectedImportedPreviewContext()
-        let importedPreviewSkeletonRenderActive: Bool = {
-            guard activePreviewSource == .fbx,
-                  let selected = selectedPreviewContext,
-                  runtimeMeshSkinning(for: selected.resource, assets: assets) != nil else { return false }
+        let activeCharacterMeshEntries = currentActiveCharacterMeshEntries(assets: assets)
+        let activePreviewSkeletonRenderActive: Bool = {
+            guard activePreviewSkinningEnabled(),
+                  let selected = activePreviewMeshResource,
+                  runtimeMeshSkinning(for: selected, assets: assets) != nil else { return false }
             return true
         }()
-        let importedPreviewRenderActive = importedPreviewSkeletonRenderActive
-        let importedPreviewSourceActive = (activePreviewSource == .fbx && !fbxPreviewMeshes.isEmpty)
+        let activeCharacterRenderActive = !activeCharacterMeshEntries.isEmpty
         let selectedChild = selectedChildJointIndex
         let hoveredChild = hoveredChildJointIndex
-        let gizmoOwnerController = importedPreviewRenderActive ? fbxGizmoController : gizmoController
-        let gizmoJoint = selectedChild.map { gizmoOwnerController.resolveGizmoJointIndex(selectedChild: $0) }
+        let activeGizmoController = activeMeshPoseController()
+        let gizmoJoint = selectedChild.map { activeGizmoController.resolveGizmoJointIndex(selectedChild: $0) }
 
         let activeAxis: RenderGizmoAxis? = {
             if let st = panelDragState {
@@ -1759,103 +1809,81 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let importedPreviewBaseColor = SIMD3<Float>(0.95, 0.95, 0.95)
         let importedPreviewHoverColor = SIMD3<Float>(0.10, 0.80, 1.0)
         let importedPreviewSelectedColor = SIMD3<Float>(1.0, 0.92, 0.10)
+        let (activeItemSkeletonStyle, activeItemBaseColor, activeItemHoverColor, activeItemSelectedColor): (RenderDebugSkeletonStyle, SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) = {
+            if activePreviewSource == .fbx {
+                return (
+                    importedPreviewSkeletonStyle(),
+                    importedPreviewBaseColor,
+                    importedPreviewHoverColor,
+                    importedPreviewSelectedColor
+                )
+            }
+            return (skelStyle, baseColor, hoverColor, selectedColor)
+        }()
 
-        let item = RenderItem(
-            mesh: .glb(name: defaultCharacterGlbName),
-            shading: .litLambert,
-            modelMatrix: matrix_identity_float4x4,
-            backfaceCullingEnabled: true,
-            skinningMode: .restPose,
-            jointMatricesModel: gizmoController.paletteJointMatricesModel,
-            debugDrawAxes: false,
-            debugDrawSkeleton: true,
-            debugSkeletonStyle: skelStyle,
-            debugSkeletonDepthMode: .overlay,
-            debugSkeletonPickable: false,
-            debugSelectedSkeletonBone: importedPreviewRenderActive ? nil : selectedChild,
-            debugSkeletonGizmoJointIndex: importedPreviewRenderActive ? nil : gizmoJoint,
-            debugSkeletonGizmoFacingMode: gizmoController.facingMode,
-            debugSkeletonGizmoFixedSizeEnabled: gizmoController.fixedSizeEnabled,
-            debugSkeletonGizmoFixedDiameterPx: gizmoController.fixedDiameterPx,
-            debugSkeletonGizmoFixedWorldRadiusEnabled: gizmoController.fixedWorldRadiusEnabled,
-            debugSkeletonGizmoFixedWorldRadius: gizmoController.fixedWorldRadius,
-            debugHoveredSkeletonBone: importedPreviewRenderActive ? nil : hoveredChild,
-            debugSkeletonBaseColor: baseColor,
-            debugSkeletonHoverColor: hoverColor,
-            debugSkeletonSelectedColor: selectedColor,
-            debugShowSkeletonRotationGizmo: (!importedPreviewRenderActive && selectedChild != nil),
-            debugGizmoHotAxis: hotAxis,
-            debugGizmoActiveAxis: activeAxis
-        )
-
-        // Optional imported FBX mesh preview (rigid, no skeleton overlay).
         var outline: RenderOutlineRequest? = nil
-        let previewItems: [RenderItem] = {
-            guard !fbxPreviewMeshes.isEmpty else { return [] }
+        let activeCharacterItems: [RenderItem] = {
+            guard activeCharacterRenderActive else { return [] }
 
             var items: [RenderItem] = []
-            items.reserveCapacity(fbxPreviewMeshes.count)
+            items.reserveCapacity(activeCharacterMeshEntries.count)
 
-            for (i, e) in fbxPreviewMeshes.enumerated() {
-                // Place meshes using FBX's original Model transforms (global), not the debug grid layout.
-                // Keep the UI scale slider as an additional uniform scale (default 1.0).
-                let s = simd_float4x4.scaleUniform(fbxPreviewMeshScale)
-                let m = e.modelGlobal * s
-                let resource = fbxPreviewResource(for: e)
-                let importedPreviewSkelStyle = importedPreviewSkeletonStyle()
-                if fbxPreviewSelectedMeshResource == resource {
+            let scale = simd_float4x4.scaleUniform(activePreviewUniformScale())
+            let shading = activePreviewShadingMode()
+            let backfaceCullingEnabled = activePreviewBackfaceCullingEnabled()
+            let skinningEnabled = activePreviewSkinningEnabled()
+
+            for (i, entry) in activeCharacterMeshEntries.enumerated() {
+                let resource = entry.meshResource
+                let modelMatrix = entry.modelGlobal * scale
+                let isSelected = (activePreviewMeshResource == resource)
+                if isSelected {
                     outline = RenderOutlineRequest(
                         mesh: resource,
-                        modelMatrix: m,
+                        modelMatrix: modelMatrix,
                         color: SIMD3<Float>(1, 0, 0),
                         thicknessPx: 2
                     )
                 }
 
-                // Phase 2:
-                // - When skinning preview is enabled, all meshes that have extracted skinning facts should render
-                //   via the skinned pipeline.
-                // - Phase 3 removes the old "selected mesh only" limit by deriving a palette for
-                //   every mesh from one asset-level animated pose.
                 let palette: [simd_float4x4]? = {
-                    guard fbxPreviewSkinnedEnabled else { return nil }
-                    return importedPaletteForMesh(
+                    guard skinningEnabled else { return nil }
+                    return runtimePaletteForMesh(
                         resource: resource,
                         assets: assets,
-                        globalsAnimated: fbxGlobalTestPoseGlobals
+                        globalsAnimated: activeCharacterAnimatedGlobals
                     )
                 }()
-                let hasImportedSkinning = runtimeMeshSkinning(for: resource, assets: assets) != nil
+                let hasSkinning = runtimeMeshSkinning(for: resource, assets: assets) != nil
+                let skeletonOnItem = activePreviewSkeletonRenderActive && isSelected
 
                 items.append(
                     RenderItem(
                         mesh: resource,
-                        // Preview shading is user-selectable so we can compare pure geometry,
-                        // lit form, and normal orientation without touching importer state.
-                        shading: fbxPreviewMeshShadingMode(),
-                        modelMatrix: m,
-                        backfaceCullingEnabled: fbxPreviewBackfaceCullingEnabled,
-                        skinningMode: (fbxPreviewSkinnedEnabled && hasImportedSkinning) ? .restPose : .none,
+                        shading: shading,
+                        modelMatrix: modelMatrix,
+                        backfaceCullingEnabled: backfaceCullingEnabled,
+                        skinningMode: (skinningEnabled && hasSkinning) ? .restPose : .none,
                         jointMatricesModel: palette,
-                        debugDrawAxes: (i == 0),
-                        debugDrawSkeleton: importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i,
-                        debugSkeletonStyle: importedPreviewSkelStyle,
+                        debugDrawAxes: (activePreviewSource == .fbx && i == 0),
+                        debugDrawSkeleton: skeletonOnItem,
+                        debugSkeletonStyle: activeItemSkeletonStyle,
                         debugSkeletonDepthMode: .overlay,
                         debugSkeletonPickable: false,
-                        debugSelectedSkeletonBone: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? selectedChild : nil,
-                        debugSkeletonGizmoJointIndex: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? gizmoJoint : nil,
-                        debugSkeletonGizmoFacingMode: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.facingMode : .screen,
-                        debugSkeletonGizmoFixedSizeEnabled: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedSizeEnabled : false,
-                        debugSkeletonGizmoFixedDiameterPx: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedDiameterPx : 160,
-                        debugSkeletonGizmoFixedWorldRadiusEnabled: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedWorldRadiusEnabled : false,
-                        debugSkeletonGizmoFixedWorldRadius: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? fbxGizmoController.fixedWorldRadius : 0.12,
-                        debugHoveredSkeletonBone: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? hoveredChild : nil,
-                        debugSkeletonBaseColor: importedPreviewBaseColor,
-                        debugSkeletonHoverColor: importedPreviewHoverColor,
-                        debugSkeletonSelectedColor: importedPreviewSelectedColor,
-                        debugShowSkeletonRotationGizmo: importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i && (selectedChild != nil),
-                        debugGizmoHotAxis: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? hotAxis : nil,
-                        debugGizmoActiveAxis: (importedPreviewSkeletonRenderActive && selectedPreviewContext?.index == i) ? activeAxis : nil
+                        debugSelectedSkeletonBone: skeletonOnItem ? selectedChild : nil,
+                        debugSkeletonGizmoJointIndex: skeletonOnItem ? gizmoJoint : nil,
+                        debugSkeletonGizmoFacingMode: skeletonOnItem ? activeGizmoController.facingMode : .screen,
+                        debugSkeletonGizmoFixedSizeEnabled: skeletonOnItem ? activeGizmoController.fixedSizeEnabled : false,
+                        debugSkeletonGizmoFixedDiameterPx: skeletonOnItem ? activeGizmoController.fixedDiameterPx : 160,
+                        debugSkeletonGizmoFixedWorldRadiusEnabled: skeletonOnItem ? activeGizmoController.fixedWorldRadiusEnabled : false,
+                        debugSkeletonGizmoFixedWorldRadius: skeletonOnItem ? activeGizmoController.fixedWorldRadius : 0.12,
+                        debugHoveredSkeletonBone: skeletonOnItem ? hoveredChild : nil,
+                        debugSkeletonBaseColor: activeItemBaseColor,
+                        debugSkeletonHoverColor: activeItemHoverColor,
+                        debugSkeletonSelectedColor: activeItemSelectedColor,
+                        debugShowSkeletonRotationGizmo: skeletonOnItem && (selectedChild != nil),
+                        debugGizmoHotAxis: skeletonOnItem ? hotAxis : nil,
+                        debugGizmoActiveAxis: skeletonOnItem ? activeAxis : nil
                     )
                 )
             }
@@ -1863,18 +1891,16 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return items
         }()
 
-        let importedSkeletonLinesModel = importedPreviewSourceActive ? runtimeSkeletonLines(assets: assets) : nil
-        let importedSkeletonRestGlobalsModel = importedPreviewSourceActive ? runtimeSkeletonRestGlobals(assets: assets) : []
+        let activeSkeletonLinesModel = activeCharacterRenderActive ? runtimeSkeletonLines(assets: assets) : nil
+        let activeSkeletonRestGlobalsModel = activeCharacterRenderActive ? runtimeSkeletonRestGlobals(assets: assets) : []
 
-        let fbxGlobalSkeletonLinesWorld: [RenderLineVertex] = {
-            guard importedPreviewSourceActive else { return [] }
-            guard let skel = importedSkeletonLinesModel else { return [] }
+        let activeCharacterSkeletonLinesWorld: [RenderLineVertex] = {
+            guard activeCharacterRenderActive else { return [] }
+            guard let skel = activeSkeletonLinesModel else { return [] }
             guard !skel.jointParents.isEmpty, skel.jointParents.count == skel.jointPositionsModel.count else { return [] }
             let col = SIMD3<Float>(0.15, 0.95, 0.35)
 
-            // Keep the global skeleton stable across mesh selection.
-            // Apply the same preview scale so it remains aligned with the scaled mesh preview.
-            let s = fbxPreviewMeshScale
+            let s = activePreviewUniformScale()
             let posW: [SIMD3<Float>] = skel.jointPositionsModel.map { $0 * s }
 
             var vtx: [RenderLineVertex] = []
@@ -1890,15 +1916,16 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         let fbxTestPoseAxisHighlightWorld: [RenderLineVertex] = {
             // Highlight the axis used by Test Pose rotation: local Y axis at joint #1.
-            guard importedPreviewSourceActive,
+            guard activePreviewSource == .fbx,
+                  activeCharacterRenderActive,
                   fbxPreviewSkinnedEnabled,
                   fbxPreviewAutoTestPoseEnabled else { return [] }
-            guard let skel = importedSkeletonLinesModel else { return [] }
+            guard let skel = activeSkeletonLinesModel else { return [] }
             let j = 1
             guard j >= 0,
                   j < skel.jointParents.count,
                   j < skel.jointPositionsModel.count,
-                  j < importedSkeletonRestGlobalsModel.count else { return [] }
+                  j < activeSkeletonRestGlobalsModel.count else { return [] }
 
             let s = fbxPreviewMeshScale
             let origin: SIMD3<Float> = {
@@ -1911,7 +1938,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
             let gm: simd_float4x4 = {
                 if let g = fbxGlobalTestPoseGlobals, g.indices.contains(j) { return g[j] }
-                return importedSkeletonRestGlobalsModel[j]
+                return activeSkeletonRestGlobalsModel[j]
             }()
             var axis = SIMD3<Float>(gm.columns.1.x, gm.columns.1.y, gm.columns.1.z)
             let len2 = simd_length_squared(axis)
@@ -2020,7 +2047,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         let fbxTestPoseRotationArmWorld: [RenderLineVertex] = {
             // Draw a "rotation arm" from joint #1 to the selected mesh center (WORLD space).
-            guard importedPreviewSourceActive,
+            guard activePreviewSource == .fbx,
+                  activeCharacterRenderActive,
                   fbxPreviewSkinnedEnabled,
                   fbxPreviewAutoTestPoseEnabled else { return [] }
             guard let selected = currentSelectedImportedPreviewContext() else { return [] }
@@ -2034,7 +2062,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     let p = SIMD3<Float>(g[j].columns.3.x, g[j].columns.3.y, g[j].columns.3.z)
                     return p * s
                 }
-                guard let skel = importedSkeletonLinesModel, j >= 0, j < skel.jointPositionsModel.count else { return .zero }
+                guard let skel = activeSkeletonLinesModel, j >= 0, j < skel.jointPositionsModel.count else { return .zero }
                 return skel.jointPositionsModel[j] * s
             }()
 
@@ -2047,7 +2075,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     let centerModel = (e.boundsMin + e.boundsMax) * 0.5
                     return fbxMulPoint(modelMatrix, centerModel)
                 }
-                let palette = importedPaletteForMesh(
+                let palette = runtimePaletteForMesh(
                     resource: resource,
                     assets: assets,
                     globalsAnimated: fbxGlobalTestPoseGlobals
@@ -2125,11 +2153,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return out
         }()
 
-        let skeletonPrimaryWorld = importedPreviewSkeletonRenderActive ? [] : fbxGlobalSkeletonLinesWorld
+        let skeletonPrimaryWorld = activePreviewSkeletonRenderActive ? [] : activeCharacterSkeletonLinesWorld
         return RenderFrame(
             camera: cam,
             lighting: lighting,
-            items: [item] + previewItems,
+            items: activeCharacterItems,
             outline: outline,
             debugLineBatches: (skeletonPrimaryWorld.isEmpty && fbxTestPoseAxisHighlightWorld.isEmpty && fbxTestPoseRotationArmWorld.isEmpty)
                 ? []
