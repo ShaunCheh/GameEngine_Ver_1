@@ -471,16 +471,31 @@ final class MainShellViewController_macOS: NSViewController {
         engine.layoutState.activateSidebarTool(tool)
         configureEditorShell(for: engine, animated: false)
 
+        let previewSourceBefore = engine.tools.getActivePreviewSource()
+        let selectedMeshBefore = engine.tools.getPreviewSelectedMeshResource(source: previewSourceBefore)?.debugIdentityLabel ?? "nil"
+        let selectedJointBefore = engine.tools.getSelectedJointIndex().map(String.init) ?? "nil"
+
         switch tool {
         case .gizmo:
+            engine.tools.appendPreviewLogLine(
+                "[UIToolbarDiag] select=G sourceBefore=\(previewSourceBefore.rawValue) selectedMeshBefore=\(selectedMeshBefore) selectedJointBefore=\(selectedJointBefore)",
+                source: previewSourceBefore
+            )
             break
         case .glb:
+            engine.tools.appendPreviewLogLine(
+                "[UIToolbarDiag] select=GLB sourceBefore=\(previewSourceBefore.rawValue) selectedMeshBefore=\(selectedMeshBefore) selectedJointBefore=\(selectedJointBefore)",
+                source: .glb
+            )
             engine.tools.setActivePreviewSource(.glb)
             break
         case .fbx:
+            engine.tools.appendPreviewLogLine(
+                "[UIToolbarDiag] select=FBX sourceBefore=\(previewSourceBefore.rawValue) selectedMeshBefore=\(selectedMeshBefore) selectedJointBefore=\(selectedJointBefore) action=switchPanelOnly",
+                source: .fbx
+            )
             engine.tools.setActivePreviewSource(.fbx)
-            engine.tools.appendFbxImportLogLine("[UI] tap FBX button")
-            engine.tools.enqueue(.fbxImportRunA2_2A)
+            engine.tools.appendFbxImportLogLine("[UI] tap FBX button (switch panel only)")
         }
     }
 }

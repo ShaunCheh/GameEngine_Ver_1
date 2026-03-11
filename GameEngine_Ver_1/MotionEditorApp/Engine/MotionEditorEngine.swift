@@ -240,8 +240,8 @@ final class MotionEditorEngine: ShellEngine {
 
     @objc private func onFbxButtonTapped_iOS() {
         fbxPanel?.isHidden = false
-        tools.appendFbxImportLogLine("[UI] tap FBX button")
-        tools.enqueue(.fbxImportRunA2_2A)
+        tools.setActivePreviewSource(.fbx)
+        tools.appendFbxImportLogLine("[UI] tap FBX button (switch panel only)")
     }
 #elseif os(macOS)
     func bind(view: NSView, window: NSWindow) {

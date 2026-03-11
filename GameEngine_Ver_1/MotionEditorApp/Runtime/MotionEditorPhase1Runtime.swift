@@ -29,6 +29,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxImportDiagEnabled: Bool = false
     private var fbxPosePersistenceDiagEnabled: Bool = true
     private var fbxPosePersistenceDiagLastSummary: String? = nil
+    private var previewOwnerDiagEnabled: Bool = true
+    private var previewOwnerDiagLastSummary: String? = nil
     private var fbxPoseControllerHydratedMeshResource: RenderMeshResource? = nil
     private var fbxPreviewMeshScale: Float = 1.0
     private var fbxPreviewSkinnedEnabled: Bool = false
@@ -875,6 +877,79 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return paletteMesh
     }
 
+    private func appendPreviewDiagLine(
+        _ line: String,
+        source: MotionEditorToolState.PreviewSource,
+        tools: MotionEditorToolState
+    ) {
+        switch source {
+        case .glb:
+            tools.appendGlbPreviewLogLine(line)
+        case .fbx:
+            tools.appendFbxImportLogLine(line)
+        }
+    }
+
+    private func logPreviewOwnerDiagIfNeeded(
+        tools: MotionEditorToolState,
+        assets: AssetManager,
+        reason: String? = nil,
+        force: Bool = false
+    ) {
+        guard previewOwnerDiagEnabled else { return }
+        let source = activePreviewSource
+        let controller = activeMeshPoseController()
+        let selectedChild = selectedChildJointIndex
+        let gizmoJoint = selectedChild.map { controller.resolveGizmoJointIndex(selectedChild: $0) }
+        let globalsSummary: String = {
+            guard let globals = activeCharacterAnimatedGlobals else { return "nil" }
+            return "count=\(globals.count)"
+        }()
+        let summary =
+            "source=\(source.rawValue) activeMesh=\(activePreviewMeshResource?.debugIdentityLabel ?? "nil") " +
+            "anchor=\(activeCharacterAnchorMeshResource?.debugIdentityLabel ?? "nil") " +
+            "handle=\(currentRuntimeSkeletalAsset(assets: assets)?.handle.rawValue ?? "nil") " +
+            "selectedChild=\(selectedChild.map(String.init) ?? "nil") " +
+            "gizmoJoint=\(gizmoJoint.map(String.init) ?? "nil") target=\(controller.targetJoint.rawValue) " +
+            "skinned=\(activePreviewSkinningEnabled()) testPose=\(source == .fbx ? fbxPreviewAutoTestPoseEnabled : false) " +
+            "panelDrag=\(panelDragState.map { $0.axis.rawValue } ?? "nil") ringDrag=\(ringDragState != nil) " +
+            "globals=\(globalsSummary) controller{\(controller.debugCacheStateSummary())}"
+        guard force || summary != previewOwnerDiagLastSummary else { return }
+        let prefix = reason.map { "[PreviewOwnerDiag][\($0)] " } ?? "[PreviewOwnerDiag] "
+        appendPreviewDiagLine(prefix + summary, source: source, tools: tools)
+        previewOwnerDiagLastSummary = summary
+    }
+
+    private func clearActiveSkeletonInteractionState(
+        tools: MotionEditorToolState,
+        reason: String
+    ) {
+        let oldSelectedChild = selectedChildJointIndex.map(String.init) ?? "nil"
+        let oldHoveredChild = hoveredChildJointIndex.map(String.init) ?? "nil"
+        let hadPanelDrag = (panelDragState != nil)
+        let hadRingDrag = (ringDragState != nil)
+
+        selectedChildJointIndex = nil
+        hoveredChildJointIndex = nil
+        panelDragState = nil
+        ringDragState = nil
+        ringHotAxis = nil
+        suppressPickOneFrame = false
+        tools.setSelectedJointIndex(nil)
+
+#if DEBUG
+        gizmoController.debugRingDragActive = false
+        fbxGizmoController.debugRingDragActive = false
+#endif
+
+        if previewOwnerDiagEnabled {
+            tools.appendFbxImportLogLine(
+                "[FBXPanelSwitchDiag][clearInteraction] reason=\(reason) oldSelectedChild=\(oldSelectedChild) oldHoveredChild=\(oldHoveredChild) " +
+                "hadPanelDrag=\(hadPanelDrag) hadRingDrag=\(hadRingDrag)"
+            )
+        }
+    }
+
     private func fbxPoseDiagHandleLabel(
         for resource: RenderMeshResource?,
         assets: AssetManager
@@ -1508,6 +1583,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         axisLocal: axisLocal,
                         appliedAngleRad: 0
                     )
+                    logPreviewOwnerDiagIfNeeded(
+                        tools: ctx.tools,
+                        assets: ctx.assets,
+                        reason: "gizmoPanelBegin axis=\(axis.rawValue)",
+                        force: true
+                    )
 
                 case .gizmoSliderChanged(let axis, let valueDeg):
                     guard var st = panelDragState, st.axis == axis else { break }
@@ -1527,6 +1608,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     if let st = panelDragState, st.axis == axis {
                         panelDragState = nil
                         suppressPickOneFrame = true
+                        logPreviewOwnerDiagIfNeeded(
+                            tools: ctx.tools,
+                            assets: ctx.assets,
+                            reason: "gizmoPanelEnd axis=\(axis.rawValue)",
+                            force: true
+                        )
                     }
 
                 case .fbxImportRunA2_2A,
@@ -1841,6 +1928,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         if suppressPickOneFrame {
             suppressPickOneFrame = false
         }
+
+        logPreviewOwnerDiagIfNeeded(
+            tools: ctx.tools,
+            assets: ctx.assets
+        )
 
         // When editing via panel sliders, suppress orbit camera input to avoid interaction conflicts.
         if panelDragState == nil, ringDragState == nil {
@@ -2304,6 +2396,19 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let watchGeoId: Int64 = 3092681403568 // 0-Body-0
         let previousImportedAssetHandles = currentFbxPreviewImportedAssetHandles(assets: assets)
 
+        if previewOwnerDiagEnabled {
+            let cachedHandles = characterAnimatedGlobalsByHandle.keys.map(\.rawValue).sorted().joined(separator: ",")
+            let selectedChild = selectedChildJointIndex.map(String.init) ?? "nil"
+            let gizmoJoint = selectedChildJointIndex.map { String(fbxGizmoController.resolveGizmoJointIndex(selectedChild: $0)) } ?? "nil"
+            tools.appendFbxImportLogLine(
+                "[FBXPanelSwitchDiag][beforeImportReset] source=\(activePreviewSource.rawValue) activeMesh=\(activePreviewMeshResource?.debugIdentityLabel ?? "nil") " +
+                "anchor=\(activeCharacterAnchorMeshResource?.debugIdentityLabel ?? "nil") selectedChild=\(selectedChild) " +
+                "gizmoJoint=\(gizmoJoint) target=\(fbxGizmoController.targetJoint.rawValue) " +
+                "cachedHandleCount=\(characterAnimatedGlobalsByHandle.count) cachedHandles=[\(cachedHandles)] " +
+                "fbxController{\(fbxGizmoController.debugCacheStateSummary())}"
+            )
+        }
+
         // Reset selection/UI list immediately so the panel reflects the new run.
         tools.setActivePreviewSource(.fbx)
         tools.setPreviewMeshList([], source: .fbx)
@@ -2323,9 +2428,25 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         fbxGlobalTestPoseGlobals = nil
         activeCharacterAnimatedGlobals = nil
         fbxPosePersistenceDiagLastSummary = nil
+        previewOwnerDiagLastSummary = nil
         fbxPoseControllerHydratedMeshResource = nil
         fbxGizmoController.clearLoadedSkeletonCache()
         fbxGlobalPoseController.clearLoadedSkeletonCache()
+        clearActiveSkeletonInteractionState(
+            tools: tools,
+            reason: "fbxImportReset"
+        )
+
+        if previewOwnerDiagEnabled {
+            let selectedChild = selectedChildJointIndex.map(String.init) ?? "nil"
+            let gizmoJoint = selectedChildJointIndex.map { String(fbxGizmoController.resolveGizmoJointIndex(selectedChild: $0)) } ?? "nil"
+            tools.appendFbxImportLogLine(
+                "[FBXPanelSwitchDiag][afterImportReset] source=\(activePreviewSource.rawValue) activeMesh=\(activePreviewMeshResource?.debugIdentityLabel ?? "nil") " +
+                "anchor=\(activeCharacterAnchorMeshResource?.debugIdentityLabel ?? "nil") selectedChild=\(selectedChild) " +
+                "gizmoJoint=\(gizmoJoint) target=\(fbxGizmoController.targetJoint.rawValue) " +
+                "fbxController{\(fbxGizmoController.debugCacheStateSummary())}"
+            )
+        }
 
         tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
         tools.appendFbxImportLogLine("[FBXImport] runId=\(runId)")
