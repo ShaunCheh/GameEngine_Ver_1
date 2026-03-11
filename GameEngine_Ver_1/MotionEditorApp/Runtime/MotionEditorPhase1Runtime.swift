@@ -31,6 +31,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPosePersistenceDiagLastSummary: String? = nil
     private var previewOwnerDiagEnabled: Bool = true
     private var previewOwnerDiagLastSummary: String? = nil
+    private var crossSourceJointDiagEnabled: Bool = true
+    private var crossSourceJointDiagLastSummary: String? = nil
     private var fbxPoseControllerHydratedMeshResource: RenderMeshResource? = nil
     private var fbxPreviewMeshScale: Float = 1.0
     private var fbxPreviewSkinnedEnabled: Bool = false
@@ -39,6 +41,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPreviewLightingPreset: MotionEditorToolState.FbxPreviewLightingPreset = .boostedHeadlight
     private var fbxPreviewBackfaceCullingEnabled: Bool = true
     private var fbxPreviewSelectedMeshResource: RenderMeshResource? = nil
+    private struct PreviewJointDiagSnapshot {
+        var selectedChild: Int?
+        var gizmoJoint: Int?
+        var activeMeshLabel: String
+        var handleLabel: String
+        var toolSelectedJoint: Int?
+    }
+    private var glbJointDiagSnapshot: PreviewJointDiagSnapshot? = nil
+    private var fbxJointDiagSnapshot: PreviewJointDiagSnapshot? = nil
     private struct FbxPreviewMeshEntry {
         var name: String
         var boundsMin: SIMD3<Float>
@@ -216,8 +227,24 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         return nil
     }
 
+    private func syncActiveSelectedJointState(
+        tools: MotionEditorToolState,
+        clearInteractionOnSourceSwitch: Bool
+    ) {
+        let selected = tools.getSelectedJointIndex(source: activePreviewSource)
+        selectedChildJointIndex = selected
+        if clearInteractionOnSourceSwitch {
+            hoveredChildJointIndex = nil
+            panelDragState = nil
+            ringDragState = nil
+            ringHotAxis = nil
+            suppressPickOneFrame = false
+        }
+    }
+
     private func syncActivePreviewState(tools: MotionEditorToolState) {
         let source = tools.getActivePreviewSource()
+        let previousSource = activePreviewSource
         activePreviewSource = source
 
         switch source {
@@ -247,6 +274,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 tools.setPreviewSelectedMeshResource(resolved, source: .fbx)
             }
         }
+
+        syncActiveSelectedJointState(
+            tools: tools,
+            clearInteractionOnSourceSwitch: previousSource != source
+        )
     }
 
     private func appendGlbPreviewSelectionLog(
@@ -890,6 +922,113 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }
     }
 
+    private func previewDiagHandleLabel(
+        for resource: RenderMeshResource?,
+        assets: AssetManager
+    ) -> String {
+        guard let resource else { return "nil" }
+        return assets.getOrLoadRuntimeSkeletalAsset(for: resource)?.handle.rawValue ?? "nil"
+    }
+
+    private func previewSelectedMeshResource(
+        for source: MotionEditorToolState.PreviewSource
+    ) -> RenderMeshResource? {
+        switch source {
+        case .glb:
+            return glbPreviewSelectedMeshResource
+        case .fbx:
+            return fbxPreviewSelectedMeshResource
+        }
+    }
+
+    private func previewJointDiagSnapshot(
+        for source: MotionEditorToolState.PreviewSource
+    ) -> PreviewJointDiagSnapshot? {
+        switch source {
+        case .glb:
+            return glbJointDiagSnapshot
+        case .fbx:
+            return fbxJointDiagSnapshot
+        }
+    }
+
+    private func setPreviewJointDiagSnapshot(
+        _ snapshot: PreviewJointDiagSnapshot?,
+        for source: MotionEditorToolState.PreviewSource
+    ) {
+        switch source {
+        case .glb:
+            glbJointDiagSnapshot = snapshot
+        case .fbx:
+            fbxJointDiagSnapshot = snapshot
+        }
+    }
+
+    private func previewJointDiagSnapshotSummary(
+        _ snapshot: PreviewJointDiagSnapshot?
+    ) -> String {
+        guard let snapshot else { return "nil" }
+        return
+            "mesh=\(snapshot.activeMeshLabel) handle=\(snapshot.handleLabel) " +
+            "toolSelected=\(snapshot.toolSelectedJoint.map(String.init) ?? "nil") " +
+            "selectedChild=\(snapshot.selectedChild.map(String.init) ?? "nil") " +
+            "gizmoJoint=\(snapshot.gizmoJoint.map(String.init) ?? "nil")"
+    }
+
+    private func rememberCurrentJointSelectionDiagForActiveSource(
+        tools: MotionEditorToolState,
+        assets: AssetManager,
+        reason: String
+    ) {
+        guard crossSourceJointDiagEnabled else { return }
+        let source = activePreviewSource
+        let controller = activeMeshPoseController()
+        let selectedChild = selectedChildJointIndex
+        let gizmoJoint = selectedChild.map { controller.resolveGizmoJointIndex(selectedChild: $0) }
+        let resource = previewSelectedMeshResource(for: source) ?? activePreviewMeshResource
+        let snapshot = PreviewJointDiagSnapshot(
+            selectedChild: selectedChild,
+            gizmoJoint: gizmoJoint,
+            activeMeshLabel: resource?.debugIdentityLabel ?? "nil",
+            handleLabel: previewDiagHandleLabel(for: resource, assets: assets),
+            toolSelectedJoint: tools.getSelectedJointIndex()
+        )
+        setPreviewJointDiagSnapshot(snapshot, for: source)
+        appendPreviewDiagLine(
+            "[CrossSourceJointDiag][remember \(reason)] source=\(source.rawValue) \(previewJointDiagSnapshotSummary(snapshot)) controller{\(controller.debugCacheStateSummary())}",
+            source: source,
+            tools: tools
+        )
+        crossSourceJointDiagLastSummary = nil
+    }
+
+    private func logCrossSourceJointDiagIfNeeded(
+        tools: MotionEditorToolState,
+        assets: AssetManager,
+        reason: String? = nil,
+        force: Bool = false
+    ) {
+        guard crossSourceJointDiagEnabled else { return }
+        let source = activePreviewSource
+        let controller = activeMeshPoseController()
+        let selectedChild = selectedChildJointIndex
+        let gizmoJoint = selectedChild.map { controller.resolveGizmoJointIndex(selectedChild: $0) }
+        let toolSelected = tools.getSelectedJointIndex()
+        let summary =
+            "activeSource=\(source.rawValue) activeMesh=\(activePreviewMeshResource?.debugIdentityLabel ?? "nil") " +
+            "handle=\(previewDiagHandleLabel(for: activePreviewMeshResource, assets: assets)) " +
+            "toolSelected=\(toolSelected.map(String.init) ?? "nil") " +
+            "selectedChild=\(selectedChild.map(String.init) ?? "nil") " +
+            "gizmoJoint=\(gizmoJoint.map(String.init) ?? "nil") " +
+            "glbSaved{\(previewJointDiagSnapshotSummary(previewJointDiagSnapshot(for: .glb)))} " +
+            "fbxSaved{\(previewJointDiagSnapshotSummary(previewJointDiagSnapshot(for: .fbx)))} " +
+            "controller{\(controller.debugCacheStateSummary())}"
+        guard force || summary != crossSourceJointDiagLastSummary else { return }
+        let prefix = reason.map { "[CrossSourceJointDiag][\($0)] " } ?? "[CrossSourceJointDiag] "
+        appendPreviewDiagLine(prefix + summary, source: source, tools: tools)
+        crossSourceJointDiagLastSummary = summary
+    }
+
     private func logPreviewOwnerDiagIfNeeded(
         tools: MotionEditorToolState,
         assets: AssetManager,
@@ -924,6 +1063,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         tools: MotionEditorToolState,
         reason: String
     ) {
+        let source = activePreviewSource
         let oldSelectedChild = selectedChildJointIndex.map(String.init) ?? "nil"
         let oldHoveredChild = hoveredChildJointIndex.map(String.init) ?? "nil"
         let hadPanelDrag = (panelDragState != nil)
@@ -935,7 +1075,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         ringDragState = nil
         ringHotAxis = nil
         suppressPickOneFrame = false
-        tools.setSelectedJointIndex(nil)
+        tools.setSelectedJointIndex(nil, source: source)
 
 #if DEBUG
         gizmoController.debugRingDragActive = false
@@ -944,7 +1084,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         if previewOwnerDiagEnabled {
             tools.appendFbxImportLogLine(
-                "[FBXPanelSwitchDiag][clearInteraction] reason=\(reason) oldSelectedChild=\(oldSelectedChild) oldHoveredChild=\(oldHoveredChild) " +
+                "[FBXPanelSwitchDiag][clearInteraction] source=\(source.rawValue) reason=\(reason) oldSelectedChild=\(oldSelectedChild) oldHoveredChild=\(oldHoveredChild) " +
                 "hadPanelDrag=\(hadPanelDrag) hadRingDrag=\(hadRingDrag)"
             )
         }
@@ -954,8 +1094,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         for resource: RenderMeshResource?,
         assets: AssetManager
     ) -> String {
-        guard let resource else { return "nil" }
-        return assets.getOrLoadRuntimeSkeletalAsset(for: resource)?.handle.rawValue ?? "nil"
+        previewDiagHandleLabel(for: resource, assets: assets)
     }
 
     private func cachedCharacterAnimatedGlobals(
@@ -1211,6 +1350,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         syncActivePreviewState(tools: ctx.tools)
         let hasToolEvents = !toolEvents.isEmpty
         if ctx.rawInput.serial == lastConsumedInputSerial, !hasToolEvents {
+            logCrossSourceJointDiagIfNeeded(
+                tools: ctx.tools,
+                assets: ctx.assets,
+                reason: "earlyReturn"
+            )
             return makeFrame(viewportLayout: ctx.viewportLayout, skeletonStyleMode: ctx.tools.getSkeletonStyleMode(), assets: ctx.assets)
         }
         if ctx.rawInput.serial != lastConsumedInputSerial {
@@ -1589,6 +1733,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         reason: "gizmoPanelBegin axis=\(axis.rawValue)",
                         force: true
                     )
+                    logCrossSourceJointDiagIfNeeded(
+                        tools: ctx.tools,
+                        assets: ctx.assets,
+                        reason: "gizmoPanelBegin axis=\(axis.rawValue)",
+                        force: true
+                    )
 
                 case .gizmoSliderChanged(let axis, let valueDeg):
                     guard var st = panelDragState, st.axis == axis else { break }
@@ -1609,6 +1759,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         panelDragState = nil
                         suppressPickOneFrame = true
                         logPreviewOwnerDiagIfNeeded(
+                            tools: ctx.tools,
+                            assets: ctx.assets,
+                            reason: "gizmoPanelEnd axis=\(axis.rawValue)",
+                            force: true
+                        )
+                        logCrossSourceJointDiagIfNeeded(
                             tools: ctx.tools,
                             assets: ctx.assets,
                             reason: "gizmoPanelEnd axis=\(axis.rawValue)",
@@ -1885,7 +2041,18 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 )
                 if let j = pick.hit {
                     selectedChildJointIndex = j
-                    ctx.tools.setSelectedJointIndex(j)
+                    ctx.tools.setSelectedJointIndex(j, source: activePreviewSource)
+                    rememberCurrentJointSelectionDiagForActiveSource(
+                        tools: ctx.tools,
+                        assets: ctx.assets,
+                        reason: "pick hit=\(j)"
+                    )
+                    logCrossSourceJointDiagIfNeeded(
+                        tools: ctx.tools,
+                        assets: ctx.assets,
+                        reason: "pick hit=\(j)",
+                        force: true
+                    )
                 } else {
 #if DEBUG
                     if let cj = pick.diag.closestJointIndex,
@@ -1930,6 +2097,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }
 
         logPreviewOwnerDiagIfNeeded(
+            tools: ctx.tools,
+            assets: ctx.assets
+        )
+        logCrossSourceJointDiagIfNeeded(
             tools: ctx.tools,
             assets: ctx.assets
         )
@@ -2429,6 +2600,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         activeCharacterAnimatedGlobals = nil
         fbxPosePersistenceDiagLastSummary = nil
         previewOwnerDiagLastSummary = nil
+        crossSourceJointDiagLastSummary = nil
+        fbxJointDiagSnapshot = nil
         fbxPoseControllerHydratedMeshResource = nil
         fbxGizmoController.clearLoadedSkeletonCache()
         fbxGlobalPoseController.clearLoadedSkeletonCache()

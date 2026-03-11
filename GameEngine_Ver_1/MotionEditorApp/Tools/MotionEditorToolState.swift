@@ -27,7 +27,6 @@ final class MotionEditorToolState {
 
     private let lock = NSLock()
     private var queue: [MotionEditorToolEvent] = []
-    private var selectedJointIndex: Int? = nil
     private var bonePickingStrategy: MotionEditorBonePickingStrategy = .rayCappedCylinderA1
     private var gizmoFacingMode: RenderGizmoFacingMode = .screen
     private var gizmoFixedSizeEnabled: Bool = false
@@ -47,6 +46,7 @@ final class MotionEditorToolState {
         var logMaxLines: Int = 2000
         var meshList: [PreviewMeshListItem] = []
         var selectedMeshResource: RenderMeshResource? = nil
+        var selectedJointIndex: Int? = nil
     }
 
     private var activePreviewSource: PreviewSource = .glb
@@ -122,9 +122,14 @@ final class MotionEditorToolState {
     }
 
     func setActivePreviewSource(_ source: PreviewSource) {
-        lock.lock(); defer { lock.unlock() }
-        if activePreviewSource == source { return }
-        activePreviewSource = source
+        let (changed, activeSelectedJoint): (Bool, Int?) = {
+            lock.lock(); defer { lock.unlock() }
+            if activePreviewSource == source { return (false, previewStateUnlocked(for: source).selectedJointIndex) }
+            activePreviewSource = source
+            return (true, previewStateUnlocked(for: source).selectedJointIndex)
+        }()
+        guard changed else { return }
+        onSelectedJointChanged?(activeSelectedJoint)
     }
 
     func getPreviewLogText(source: PreviewSource? = nil) -> String {
@@ -395,19 +400,26 @@ final class MotionEditorToolState {
         }
     }
 
-    func getSelectedJointIndex() -> Int? {
+    func getSelectedJointIndex(source: PreviewSource? = nil) -> Int? {
         lock.lock(); defer { lock.unlock() }
-        return selectedJointIndex
+        let resolved = source ?? activePreviewSource
+        return previewStateUnlocked(for: resolved).selectedJointIndex
     }
 
-    func setSelectedJointIndex(_ idx: Int?) {
-        let changed: Bool = {
+    func setSelectedJointIndex(_ idx: Int?, source: PreviewSource? = nil) {
+        let (resolved, changed, shouldNotify): (PreviewSource, Bool, Bool) = {
             lock.lock(); defer { lock.unlock() }
-            if selectedJointIndex == idx { return false }
-            selectedJointIndex = idx
-            return true
+            let resolved = source ?? activePreviewSource
+            var state = previewStateUnlocked(for: resolved)
+            if state.selectedJointIndex == idx { return (resolved, false, false) }
+            state.selectedJointIndex = idx
+            setPreviewStateUnlocked(state, for: resolved)
+            return (resolved, true, resolved == activePreviewSource)
         }()
-        if changed { onSelectedJointChanged?(idx) }
+        guard changed else { return }
+        if shouldNotify {
+            onSelectedJointChanged?(idx)
+        }
     }
 
     func getBonePickingStrategy() -> MotionEditorBonePickingStrategy {
