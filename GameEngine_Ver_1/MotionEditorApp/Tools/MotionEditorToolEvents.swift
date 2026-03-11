@@ -28,6 +28,8 @@ enum MotionEditorToolEvent: Equatable {
     case fbxPreviewScaleCommit
     /// Commit the current FBX preview skinned-rendering toggle from `MotionEditorToolState` to Runtime cache.
     case fbxPreviewSkinnedEnabledCommit
+    /// Commit the current FBX preview skeleton-edit toggle from `MotionEditorToolState` to Runtime cache.
+    case fbxPreviewSkeletonEditableEnabledCommit
     /// Commit the current FBX preview test-pose toggle from `MotionEditorToolState` to Runtime cache.
     case fbxPreviewAutoTestPoseEnabledCommit
     /// Commit the current FBX preview shading mode from `MotionEditorToolState` to Runtime cache.

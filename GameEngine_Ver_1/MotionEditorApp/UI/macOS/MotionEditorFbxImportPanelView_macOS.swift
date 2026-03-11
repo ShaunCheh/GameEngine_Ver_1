@@ -18,6 +18,7 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
     private var lastScaleCommitTs: CFAbsoluteTime = 0
 
     private let skinnedCheck = NSButton(checkboxWithTitle: "Skinned Preview", target: nil, action: nil)
+    private let skeletonEditableCheck = NSButton(checkboxWithTitle: "Skeleton Editable", target: nil, action: nil)
     private let testPoseCheck = NSButton(checkboxWithTitle: "Test Pose (auto rotate)", target: nil, action: nil)
     private let cullingCheck = NSButton(checkboxWithTitle: "Backface Culling", target: nil, action: nil)
     private let shadingLabel = NSTextField(labelWithString: "Shading")
@@ -69,6 +70,11 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
                 self?.setSkinnedUI(on: on)
             }
         }
+        tools.onFbxPreviewSkeletonEditableEnabledChanged = { [weak self] on in
+            DispatchQueue.main.async {
+                self?.setSkeletonEditableUI(on: on)
+            }
+        }
         tools.onFbxPreviewAutoTestPoseEnabledChanged = { [weak self] on in
             DispatchQueue.main.async {
                 self?.setTestPoseUI(on: on)
@@ -92,6 +98,7 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         setLogText(tools.getPreviewLogText(source: .fbx))
         setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
         setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
+        setSkeletonEditableUI(on: tools.getFbxPreviewSkeletonEditableEnabled())
         setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
         setShadingUI(mode: tools.getFbxPreviewShadingMode())
         setLightingUI(preset: tools.getFbxPreviewLightingPreset())
@@ -121,6 +128,9 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         }
         if tools.onFbxPreviewSkinnedEnabledChanged != nil {
             tools.onFbxPreviewSkinnedEnabledChanged = nil
+        }
+        if tools.onFbxPreviewSkeletonEditableEnabledChanged != nil {
+            tools.onFbxPreviewSkeletonEditableEnabledChanged = nil
         }
         if tools.onFbxPreviewAutoTestPoseEnabledChanged != nil {
             tools.onFbxPreviewAutoTestPoseEnabledChanged = nil
@@ -184,16 +194,29 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         let row = NSStackView(views: [btnRun, btnClear, btnCopy, btnClose])
         skinnedCheck.target = self
         skinnedCheck.action = #selector(onSkinnedToggled)
+        skeletonEditableCheck.target = self
+        skeletonEditableCheck.action = #selector(onSkeletonEditableToggled)
         testPoseCheck.target = self
         testPoseCheck.action = #selector(onTestPoseToggled)
         cullingCheck.target = self
         cullingCheck.action = #selector(onBackfaceCullingToggled)
 
-        let togglesRow = NSStackView(views: [skinnedCheck, testPoseCheck, cullingCheck])
-        togglesRow.orientation = .horizontal
-        togglesRow.spacing = 12
-        togglesRow.distribution = .fill
-        togglesRow.alignment = .centerY
+        let previewToggleRow = NSStackView(views: [skinnedCheck, skeletonEditableCheck])
+        previewToggleRow.orientation = .horizontal
+        previewToggleRow.spacing = 12
+        previewToggleRow.distribution = .fill
+        previewToggleRow.alignment = .centerY
+
+        let behaviorToggleRow = NSStackView(views: [testPoseCheck, cullingCheck])
+        behaviorToggleRow.orientation = .horizontal
+        behaviorToggleRow.spacing = 12
+        behaviorToggleRow.distribution = .fill
+        behaviorToggleRow.alignment = .centerY
+
+        let togglesStack = NSStackView(views: [previewToggleRow, behaviorToggleRow])
+        togglesStack.orientation = .vertical
+        togglesStack.spacing = 6
+        togglesStack.alignment = .leading
 
         shadingLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         shadingPopup.target = self
@@ -277,7 +300,7 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         stack.addArrangedSubview(title)
         stack.addArrangedSubview(row)
         stack.addArrangedSubview(scaleRow)
-        stack.addArrangedSubview(togglesRow)
+        stack.addArrangedSubview(togglesStack)
         stack.addArrangedSubview(shadingRow)
         stack.addArrangedSubview(lightingRow)
         stack.addArrangedSubview(statusLabel)
@@ -335,6 +358,13 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         tools.setFbxPreviewSkinnedEnabled(on)
         tools.enqueue(.fbxPreviewSkinnedEnabledCommit)
         statusLabel.stringValue = on ? "Skinned preview enabled." : "Skinned preview disabled."
+    }
+
+    @objc private func onSkeletonEditableToggled() {
+        let on = (skeletonEditableCheck.state == .on)
+        tools.setFbxPreviewSkeletonEditableEnabled(on)
+        tools.enqueue(.fbxPreviewSkeletonEditableEnabledCommit)
+        statusLabel.stringValue = on ? "Skeleton editing enabled." : "Skeleton editing disabled."
     }
 
     @objc private func onTestPoseToggled() {
@@ -469,6 +499,10 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
 
     private func setSkinnedUI(on: Bool) {
         skinnedCheck.state = on ? .on : .off
+    }
+
+    private func setSkeletonEditableUI(on: Bool) {
+        skeletonEditableCheck.state = on ? .on : .off
     }
 
     private func setTestPoseUI(on: Bool) {

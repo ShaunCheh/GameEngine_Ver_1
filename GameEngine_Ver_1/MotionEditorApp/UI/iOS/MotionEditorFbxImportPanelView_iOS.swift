@@ -12,6 +12,8 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
     private let scaleSlider = UISlider()
     private let skinnedLabel = UILabel()
     private let skinnedSwitch = UISwitch()
+    private let skeletonEditableLabel = UILabel()
+    private let skeletonEditableSwitch = UISwitch()
     private let testPoseLabel = UILabel()
     private let testPoseSwitch = UISwitch()
     private let cullingLabel = UILabel()
@@ -59,6 +61,11 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
                 self?.setSkinnedUI(on: on)
             }
         }
+        tools.onFbxPreviewSkeletonEditableEnabledChanged = { [weak self] on in
+            DispatchQueue.main.async {
+                self?.setSkeletonEditableUI(on: on)
+            }
+        }
         tools.onFbxPreviewAutoTestPoseEnabledChanged = { [weak self] on in
             DispatchQueue.main.async {
                 self?.setTestPoseUI(on: on)
@@ -82,6 +89,7 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         setLogText(tools.getPreviewLogText(source: .fbx))
         setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
         setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
+        setSkeletonEditableUI(on: tools.getFbxPreviewSkeletonEditableEnabled())
         setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
         setShadingUI(mode: tools.getFbxPreviewShadingMode())
         setLightingUI(preset: tools.getFbxPreviewLightingPreset())
@@ -111,6 +119,9 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         }
         if tools.onFbxPreviewSkinnedEnabledChanged != nil {
             tools.onFbxPreviewSkinnedEnabledChanged = nil
+        }
+        if tools.onFbxPreviewSkeletonEditableEnabledChanged != nil {
+            tools.onFbxPreviewSkeletonEditableEnabledChanged = nil
         }
         if tools.onFbxPreviewAutoTestPoseEnabledChanged != nil {
             tools.onFbxPreviewAutoTestPoseEnabledChanged = nil
@@ -207,6 +218,10 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         skinnedLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         skinnedSwitch.addTarget(self, action: #selector(onSkinnedToggled), for: .valueChanged)
 
+        skeletonEditableLabel.text = "Skeleton Editable"
+        skeletonEditableLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        skeletonEditableSwitch.addTarget(self, action: #selector(onSkeletonEditableToggled), for: .valueChanged)
+
         testPoseLabel.text = "Test Pose"
         testPoseLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         testPoseSwitch.addTarget(self, action: #selector(onTestPoseToggled), for: .valueChanged)
@@ -230,6 +245,12 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         skinnedRow.spacing = 10
         skinnedRow.alignment = .center
         skinnedLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        let skeletonEditableRow = UIStackView(arrangedSubviews: [skeletonEditableLabel, skeletonEditableSwitch])
+        skeletonEditableRow.axis = .horizontal
+        skeletonEditableRow.spacing = 10
+        skeletonEditableRow.alignment = .center
+        skeletonEditableLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         let testPoseRow = UIStackView(arrangedSubviews: [testPoseLabel, testPoseSwitch])
         testPoseRow.axis = .horizontal
@@ -263,10 +284,11 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
 
         // Insert toggles between scale and status.
         stack.insertArrangedSubview(skinnedRow, at: 3)
-        stack.insertArrangedSubview(testPoseRow, at: 4)
-        stack.insertArrangedSubview(cullingRow, at: 5)
-        stack.insertArrangedSubview(shadingRow, at: 6)
-        stack.insertArrangedSubview(lightingRow, at: 7)
+        stack.insertArrangedSubview(skeletonEditableRow, at: 4)
+        stack.insertArrangedSubview(testPoseRow, at: 5)
+        stack.insertArrangedSubview(cullingRow, at: 6)
+        stack.insertArrangedSubview(shadingRow, at: 7)
+        stack.insertArrangedSubview(lightingRow, at: 8)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: blur.contentView.leadingAnchor, constant: 12),
@@ -322,6 +344,13 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
         tools.setFbxPreviewSkinnedEnabled(on)
         tools.enqueue(.fbxPreviewSkinnedEnabledCommit)
         statusLabel.text = on ? "Skinned preview enabled." : "Skinned preview disabled."
+    }
+
+    @objc private func onSkeletonEditableToggled() {
+        let on = skeletonEditableSwitch.isOn
+        tools.setFbxPreviewSkeletonEditableEnabled(on)
+        tools.enqueue(.fbxPreviewSkeletonEditableEnabledCommit)
+        statusLabel.text = on ? "Skeleton editing enabled." : "Skeleton editing disabled."
     }
 
     @objc private func onTestPoseToggled() {
@@ -436,6 +465,10 @@ final class MotionEditorFbxImportPanelView_iOS: UIView, UITableViewDataSource, U
 
     private func setSkinnedUI(on: Bool) {
         skinnedSwitch.isOn = on
+    }
+
+    private func setSkeletonEditableUI(on: Bool) {
+        skeletonEditableSwitch.isOn = on
     }
 
     private func setTestPoseUI(on: Bool) {

@@ -57,6 +57,7 @@ final class MotionEditorToolState {
 
     private var fbxPreviewScale: Float = 1.0
     private var fbxPreviewSkinnedEnabled: Bool = false
+    private var fbxPreviewSkeletonEditableEnabled: Bool = true
     private var fbxPreviewAutoTestPoseEnabled: Bool = false
     private var fbxPreviewShadingMode: FbxPreviewShadingMode = .solidSmooth
     private var fbxPreviewLightingPreset: FbxPreviewLightingPreset = .boostedHeadlight
@@ -78,6 +79,7 @@ final class MotionEditorToolState {
     var onFbxPreviewMeshListChanged: (([PreviewMeshListItem]) -> Void)?
     var onFbxPreviewSelectedMeshResourceChanged: ((RenderMeshResource?) -> Void)?
     var onFbxPreviewSkinnedEnabledChanged: ((Bool) -> Void)?
+    var onFbxPreviewSkeletonEditableEnabledChanged: ((Bool) -> Void)?
     var onFbxPreviewAutoTestPoseEnabledChanged: ((Bool) -> Void)?
     var onFbxPreviewShadingModeChanged: ((FbxPreviewShadingMode) -> Void)?
     var onFbxPreviewLightingPresetChanged: ((FbxPreviewLightingPreset) -> Void)?
@@ -251,6 +253,23 @@ final class MotionEditorToolState {
             return true
         }()
         if changed { onFbxPreviewSkinnedEnabledChanged?(on) }
+    }
+
+    // MARK: - FBX preview skeleton edit toggle
+
+    func getFbxPreviewSkeletonEditableEnabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return fbxPreviewSkeletonEditableEnabled
+    }
+
+    func setFbxPreviewSkeletonEditableEnabled(_ on: Bool) {
+        let changed: Bool = {
+            lock.lock(); defer { lock.unlock() }
+            if fbxPreviewSkeletonEditableEnabled == on { return false }
+            fbxPreviewSkeletonEditableEnabled = on
+            return true
+        }()
+        if changed { onFbxPreviewSkeletonEditableEnabledChanged?(on) }
     }
 
     // MARK: - FBX preview test pose toggle (validation only)

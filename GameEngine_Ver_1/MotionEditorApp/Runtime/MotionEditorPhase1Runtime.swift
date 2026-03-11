@@ -36,6 +36,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
     private var fbxPoseControllerHydratedMeshResource: RenderMeshResource? = nil
     private var fbxPreviewMeshScale: Float = 1.0
     private var fbxPreviewSkinnedEnabled: Bool = false
+    private var fbxPreviewSkeletonEditableEnabled: Bool = true
     private var fbxPreviewAutoTestPoseEnabled: Bool = false
     private var fbxPreviewShadingMode: MotionEditorToolState.FbxPreviewShadingMode = .solidSmooth
     private var fbxPreviewLightingPreset: MotionEditorToolState.FbxPreviewLightingPreset = .boostedHeadlight
@@ -801,12 +802,21 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }
     }
 
-    private func activePreviewSkinningEnabled() -> Bool {
+    private func activePreviewMeshSkinningEnabled() -> Bool {
         switch activePreviewSource {
         case .glb:
             return true
         case .fbx:
             return fbxPreviewSkinnedEnabled
+        }
+    }
+
+    private func activePreviewSkeletonEditingEnabled() -> Bool {
+        switch activePreviewSource {
+        case .glb:
+            return true
+        case .fbx:
+            return fbxPreviewSkeletonEditableEnabled
         }
     }
 
@@ -1050,7 +1060,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             "handle=\(currentRuntimeSkeletalAsset(assets: assets)?.handle.rawValue ?? "nil") " +
             "selectedChild=\(selectedChild.map(String.init) ?? "nil") " +
             "gizmoJoint=\(gizmoJoint.map(String.init) ?? "nil") target=\(controller.targetJoint.rawValue) " +
-            "skinned=\(activePreviewSkinningEnabled()) testPose=\(source == .fbx ? fbxPreviewAutoTestPoseEnabled : false) " +
+            "meshSkinned=\(activePreviewMeshSkinningEnabled()) skeletonEditable=\(activePreviewSkeletonEditingEnabled()) " +
+            "testPose=\(source == .fbx ? fbxPreviewAutoTestPoseEnabled : false) " +
             "panelDrag=\(panelDragState.map { $0.axis.rawValue } ?? "nil") ringDrag=\(ringDragState != nil) " +
             "globals=\(globalsSummary) controller{\(controller.debugCacheStateSummary())}"
         guard force || summary != previewOwnerDiagLastSummary else { return }
@@ -1125,7 +1136,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         previousCharacterAnimatedGlobals: [simd_float4x4]?
     ) {
         guard activePreviewSource == .fbx,
-              fbxPreviewSkinnedEnabled,
+              fbxPreviewSkeletonEditableEnabled,
               !fbxPreviewAutoTestPoseEnabled,
               let resource = activePreviewMeshResource,
               activeSelectedSkin != nil else {
@@ -1159,7 +1170,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         activeSelectedSkin: RuntimeMeshSkinningFacts?
     ) {
         guard fbxPosePersistenceDiagEnabled else { return }
-        guard activePreviewSource == .fbx, fbxPreviewSkinnedEnabled else {
+        guard activePreviewSource == .fbx, fbxPreviewSkeletonEditableEnabled else {
             fbxPosePersistenceDiagLastSummary = nil
             return
         }
@@ -1175,7 +1186,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         let skinJointCount = activeSelectedSkin?.jointParents.count ?? -1
         let summary =
             "selected=\(selectedLabel) active=\(activeLabel) selectedHandle=\(selectedHandle) activeHandle=\(activeHandle) " +
-            "editActive=\(activePreviewEditActive) testPose=\(fbxPreviewAutoTestPoseEnabled) ringDrag=\(ringDragState != nil) " +
+            "editActive=\(activePreviewEditActive) meshSkinned=\(fbxPreviewSkinnedEnabled) " +
+            "skeletonEditable=\(fbxPreviewSkeletonEditableEnabled) testPose=\(fbxPreviewAutoTestPoseEnabled) ringDrag=\(ringDragState != nil) " +
             "skinJoints=\(skinJointCount) globals=\(globalsSummary) controller{\(fbxGizmoController.debugCacheStateSummary())}"
 
         if summary != fbxPosePersistenceDiagLastSummary {
@@ -1387,7 +1399,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }()
         let activeGizmoController = activeMeshPoseController()
         let activePreviewEditActive: Bool = {
-            guard activePreviewSkinningEnabled(),
+            guard activePreviewSkeletonEditingEnabled(),
                   let resource = activePreviewMeshResource,
                   activeSelectedSkin != nil,
                   activeGizmoController.ensureSkeletonLoadedIfNeeded(
@@ -1410,6 +1422,15 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         }()
         let importedPreviewEditActive = (activePreviewSource == .fbx && activePreviewEditActive)
         let activeGizmoModelMatrix = currentActiveMeshModelMatrix(assets: ctx.assets)
+        if !activePreviewEditActive {
+            hoveredChildJointIndex = nil
+            panelDragState = nil
+            ringDragState = nil
+            ringHotAxis = nil
+#if DEBUG
+            activeGizmoController.debugRingDragActive = false
+#endif
+        }
         fbxGlobalTestPoseGlobals = nil
         syncFbxPoseControllerFromCharacterGlobalsIfNeeded(
             tools: ctx.tools,
@@ -1421,7 +1442,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         )
 
         if activePreviewSource == .fbx,
-           fbxPreviewSkinnedEnabled,
+           fbxPreviewSkeletonEditableEnabled,
            fbxPreviewAutoTestPoseEnabled,
            let selectedImportedContext = selectedImportedPreviewContext,
            let skin = selectedImportedSkin,
@@ -1604,6 +1625,12 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 fbxPreviewSkinnedEnabled = ctx.tools.getFbxPreviewSkinnedEnabled()
                 fbxPosePersistenceDiagLastSummary = nil
 
+            case .fbxPreviewSkeletonEditableEnabledCommit:
+                fbxPreviewSkeletonEditableEnabled = ctx.tools.getFbxPreviewSkeletonEditableEnabled()
+                fbxPosePersistenceDiagLastSummary = nil
+                previewOwnerDiagLastSummary = nil
+                crossSourceJointDiagLastSummary = nil
+
             case .fbxPreviewAutoTestPoseEnabledCommit:
                 fbxPreviewAutoTestPoseEnabled = ctx.tools.getFbxPreviewAutoTestPoseEnabled()
                 fbxPosePersistenceDiagLastSummary = nil
@@ -1643,7 +1670,8 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                         ctx.tools.appendFbxImportLogLine(
                             "[FBXPoseSwitchDiag][select] oldSelected=\(previousSelected?.debugIdentityLabel ?? "nil") oldHandle=\(fbxPoseDiagHandleLabel(for: previousSelected, assets: ctx.assets)) " +
                             "newSelected=\(selected?.debugIdentityLabel ?? "nil") newHandle=\(fbxPoseDiagHandleLabel(for: selected, assets: ctx.assets)) " +
-                            "skinned=\(fbxPreviewSkinnedEnabled) testPose=\(fbxPreviewAutoTestPoseEnabled) controllerBefore{\(fbxGizmoController.debugCacheStateSummary())}"
+                            "meshSkinned=\(fbxPreviewSkinnedEnabled) skeletonEditable=\(fbxPreviewSkeletonEditableEnabled) " +
+                            "testPose=\(fbxPreviewAutoTestPoseEnabled) controllerBefore{\(fbxGizmoController.debugCacheStateSummary())}"
                         )
                         fbxPosePersistenceDiagLastSummary = nil
                     }
@@ -1713,6 +1741,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             for e in toolEvents {
                 switch e {
                 case .gizmoSliderBegan(let axis):
+                    guard activePreviewEditActive else { break }
                     guard let selectedChildJointIndex else { break }
                     let gizmoJoint = activeGizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
                     let axisLocal = activeGizmoController.axisLocalForStart(
@@ -1741,6 +1770,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     )
 
                 case .gizmoSliderChanged(let axis, let valueDeg):
+                    guard activePreviewEditActive else {
+                        panelDragState = nil
+                        break
+                    }
                     guard var st = panelDragState, st.axis == axis else { break }
                     let targetRad = valueDeg * (Float.pi / 180)
                     let deltaApply = targetRad - st.appliedAngleRad
@@ -1755,6 +1788,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                     }
 
                 case .gizmoSliderEnded(let axis):
+                    guard activePreviewEditActive else {
+                        panelDragState = nil
+                        break
+                    }
                     if let st = panelDragState, st.axis == axis {
                         panelDragState = nil
                         suppressPickOneFrame = true
@@ -1775,6 +1812,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
                 case .fbxImportRunA2_2A,
                      .fbxPreviewScaleCommit,
                      .fbxPreviewSkinnedEnabledCommit,
+                     .fbxPreviewSkeletonEditableEnabledCommit,
                      .fbxPreviewAutoTestPoseEnabledCommit,
                      .fbxPreviewShadingModeCommit,
                      .fbxPreviewLightingPresetCommit,
@@ -1914,7 +1952,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         } else {
             // Hover axis (only when a joint is selected and not editing via panel).
             ringHotAxis = nil
-            if panelDragState == nil, let selectedChildJointIndex, hasPointer {
+            if activePreviewEditActive, panelDragState == nil, let selectedChildJointIndex, hasPointer {
                 let gizmoJoint = activeGizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
                 ringHotAxis = activeGizmoController.gizmoHitTestAxis(
                     positionPxTopLeft: pointerPx,
@@ -1927,7 +1965,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             }
 
             // Hover bone (only when not interacting with panel/rings).
-            if panelDragState == nil, !suppressPickOneFrame, hasPointer, ringHotAxis == nil {
+            if activePreviewEditActive, panelDragState == nil, !suppressPickOneFrame, hasPointer, ringHotAxis == nil {
                 let pickStyle = skeletonPickStyle(
                     skeletonStyleMode: ctx.tools.getSkeletonStyleMode(),
                     importedPreviewActive: importedPreviewEditActive
@@ -1960,7 +1998,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 #endif
 
             // Press edge: try to start ring drag first.
-            if leftPressedEdge, panelDragState == nil, let selectedChildJointIndex, let axis = ringHotAxis, hasPointer {
+            if activePreviewEditActive, leftPressedEdge, panelDragState == nil, let selectedChildJointIndex, let axis = ringHotAxis, hasPointer {
                 let gizmoJoint = activeGizmoController.resolveGizmoJointIndex(selectedChild: selectedChildJointIndex)
                 if let frame = activeGizmoController.gizmoFrameForJoint(
                     gizmoJoint,
@@ -2023,7 +2061,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 #endif
                     }
                 }
-            } else if leftPressedEdge, panelDragState == nil, !suppressPickOneFrame, hasPointer {
+            } else if activePreviewEditActive, leftPressedEdge, panelDragState == nil, !suppressPickOneFrame, hasPointer {
                 // Bone pick on press edge when not starting a gizmo drag.
                 let pickStyle = skeletonPickStyle(
                     skeletonStyleMode: ctx.tools.getSkeletonStyleMode(),
@@ -2148,7 +2186,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
 
         let activeCharacterMeshEntries = currentActiveCharacterMeshEntries(assets: assets)
         let activePreviewSkeletonRenderActive: Bool = {
-            guard activePreviewSkinningEnabled(),
+            guard activePreviewSkeletonEditingEnabled(),
                   let selected = activePreviewMeshResource,
                   runtimeMeshSkinning(for: selected, assets: assets) != nil else { return false }
             return true
@@ -2224,7 +2262,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             let scale = simd_float4x4.scaleUniform(activePreviewUniformScale())
             let shading = activePreviewShadingMode()
             let backfaceCullingEnabled = activePreviewBackfaceCullingEnabled()
-            let skinningEnabled = activePreviewSkinningEnabled()
+            let skinningEnabled = activePreviewMeshSkinningEnabled()
 
             for (i, entry) in activeCharacterMeshEntries.enumerated() {
                 let resource = entry.meshResource
@@ -2311,7 +2349,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             // Highlight the axis used by Test Pose rotation: local Y axis at joint #1.
             guard activePreviewSource == .fbx,
                   activeCharacterRenderActive,
-                  fbxPreviewSkinnedEnabled,
+                  fbxPreviewSkeletonEditableEnabled,
                   fbxPreviewAutoTestPoseEnabled else { return [] }
             guard let skel = activeSkeletonLinesModel else { return [] }
             let j = 1
@@ -2442,6 +2480,7 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             // Draw a "rotation arm" from joint #1 to the selected mesh center (WORLD space).
             guard activePreviewSource == .fbx,
                   activeCharacterRenderActive,
+                  fbxPreviewSkeletonEditableEnabled,
                   fbxPreviewSkinnedEnabled,
                   fbxPreviewAutoTestPoseEnabled else { return [] }
             guard let selected = currentSelectedImportedPreviewContext() else { return [] }
@@ -2546,7 +2585,10 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
             return out
         }()
 
-        let skeletonPrimaryWorld = activePreviewSkeletonRenderActive ? [] : activeCharacterSkeletonLinesWorld
+        let skeletonPrimaryWorld =
+            (activePreviewSkeletonEditingEnabled() && !activePreviewSkeletonRenderActive)
+            ? activeCharacterSkeletonLinesWorld
+            : []
         return RenderFrame(
             camera: cam,
             lighting: lighting,
@@ -2624,7 +2666,11 @@ final class MotionEditorPhase1Runtime: MotionEditorRuntime {
         tools.appendFbxImportLogLine("=== FBX Import: \(debugName) ===")
         tools.appendFbxImportLogLine("[FBXImport] runId=\(runId)")
         tools.appendFbxImportLogLine("[FBXImport] features: zlibArrays=enabled")
-        tools.appendFbxImportLogLine("[FBXPreview] shading=\(fbxPreviewShadingMode.rawValue) lighting=\(fbxPreviewLightingPreset.rawValue) backfaceCulling=\(fbxPreviewBackfaceCullingEnabled) skinned=\(fbxPreviewSkinnedEnabled) testPose=\(fbxPreviewAutoTestPoseEnabled)")
+        tools.appendFbxImportLogLine(
+            "[FBXPreview] shading=\(fbxPreviewShadingMode.rawValue) lighting=\(fbxPreviewLightingPreset.rawValue) " +
+            "backfaceCulling=\(fbxPreviewBackfaceCullingEnabled) skinned=\(fbxPreviewSkinnedEnabled) " +
+            "skeletonEditable=\(fbxPreviewSkeletonEditableEnabled) testPose=\(fbxPreviewAutoTestPoseEnabled)"
+        )
 
         let candidates: [String?] = [
             nil,
