@@ -304,39 +304,58 @@ final class AssetManager {
 
     private func buildRuntimeSkeletalAssetFactsForGlb(name: String) -> RuntimeSkeletalAssetFacts? {
         guard let skeletonDebug = getOrLoadSkeletonDebugData(resourceName: name),
-              let skinning = getOrLoadSkinningData(resourceName: name) else {
+              let skinning = getOrLoadSkinningData(resourceName: name),
+              let glb = getOrLoadGlbChunks(resourceName: name),
+              let catalog = GltfSubmeshCatalog.load(
+                glb: glb,
+                assetName: name,
+                debugName: "\(name).glb"
+              ) else {
             return nil
         }
         let jointCount = skeletonDebug.jointParents.count
         guard jointCount > 0,
               skeletonDebug.jointBindGlobalsModel.count == jointCount,
               skinning.inverseBindMatrices.count == jointCount,
-              skinning.jointMatricesRestPose.count == jointCount else {
+              skinning.jointMatricesRestPose.count == jointCount,
+              !catalog.entries.isEmpty else {
             return nil
         }
 
-        let resource: RenderMeshResource = .glb(name: name)
+        let legacyMergedResource: RenderMeshResource = .glb(name: name)
         let handle = runtimeSkeletalAssetHandleForGlb(name: name)
+        let meshEntries: [RuntimeSkeletalAssetMeshEntry] = catalog.entries.map { entry in
+            RuntimeSkeletalAssetMeshEntry(
+                meshName: entry.displayName,
+                meshResource: entry.meshResource,
+                modelGlobal: entry.modelGlobal
+            )
+        }
+        var skinningByMeshResource: [RenderMeshResource: RuntimeMeshSkinningFacts] = [:]
+        skinningByMeshResource.reserveCapacity(catalog.entries.count + 1)
+
+        // Keep the legacy merged GLB alias alive until MotionEditor Phase 4 removes the old path.
+        skinningByMeshResource[legacyMergedResource] = RuntimeMeshSkinningFacts(
+            gltfSkinning: skinning,
+            skeletonDebug: skeletonDebug
+        )
+        for entry in catalog.entries {
+            skinningByMeshResource[entry.meshResource] = RuntimeMeshSkinningFacts(
+                gltfSkinning: skinning,
+                skeletonDebug: skeletonDebug,
+                meshModelGlobal: entry.modelGlobal
+            )
+        }
+
         return RuntimeSkeletalAssetFacts(
             handle: handle,
             skeleton: RuntimeSkeletonFacts(debugFacts: skeletonDebug),
-            // Phase 0 compatibility:
-            // - current MotionEditor GLB path still consumes one merged mesh resource per GLB
-            // - stable `.glbSubmesh(...)` identities are introduced first and are wired to real
-            //   multi-entry facts in Phase 2
-            meshEntries: [
-                RuntimeSkeletalAssetMeshEntry(
-                    meshName: name,
-                    meshResource: resource,
-                    modelGlobal: matrix_identity_float4x4
-                )
-            ],
-            skinningByMeshResource: [
-                resource: RuntimeMeshSkinningFacts(
-                    gltfSkinning: skinning,
-                    skeletonDebug: skeletonDebug
-                )
-            ]
+            // Phase 2:
+            // - asset-level skeleton truth stays singular
+            // - each GLB submesh gets its own runtime mesh entry + mesh-space skinning facts
+            // - the old `.glb(name:)` identity remains as a compatibility alias in `skinningByMeshResource`
+            meshEntries: meshEntries,
+            skinningByMeshResource: skinningByMeshResource
         )
     }
 
@@ -397,7 +416,7 @@ final class AssetManager {
 
     func getOrLoadRuntimeSkeletonDebugFactsAdaptedToMesh(for meshResource: RenderMeshResource) -> ImportedSkeletonDebugFacts? {
         guard let asset = getOrLoadRuntimeSkeletalAsset(for: meshResource),
-              let skin = runtimeGlbSkinningFacts(in: asset, for: meshResource) ?? asset.skinningFacts(for: meshResource) else {
+              let skin = runtimeGlbSkinningFacts(in: asset, for: meshResource) else {
             return nil
         }
         return makeRuntimeSkeletonDebugFactsAdaptedToMesh(
@@ -408,7 +427,7 @@ final class AssetManager {
 
     func getOrLoadRuntimeMeshSkinningFacts(for meshResource: RenderMeshResource) -> RuntimeMeshSkinningFacts? {
         guard let asset = getOrLoadRuntimeSkeletalAsset(for: meshResource) else { return nil }
-        return runtimeGlbSkinningFacts(in: asset, for: meshResource) ?? asset.skinningFacts(for: meshResource)
+        return runtimeGlbSkinningFacts(in: asset, for: meshResource)
     }
 
     /// Load a raw asset blob (Data) via locator + IO and cache it.

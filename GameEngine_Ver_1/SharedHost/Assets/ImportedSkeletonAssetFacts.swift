@@ -39,8 +39,10 @@ struct RuntimeSkeletonFacts: Equatable {
 /// - `assetToMeshBindTransform` converts an asset-level bind/global joint transform into the
 ///   current mesh MODEL bind space.
 /// - For current FBX extraction this is exactly `meshInvBindGlobal`.
-/// - For current GLB assets the expected value is identity because skeleton and mesh already
-///   share the same MODEL space.
+/// - For legacy merged GLB assets the expected value is identity because skeleton and mesh
+///   already share the same MODEL space.
+/// - For exact `.glbSubmesh(...)` assets this may be `inverse(modelGlobal)` so the same
+///   asset-level skeleton can be adapted into one submesh-local MODEL space.
 /// - `jointBindGlobalsModel`, `inverseBindMatrices`, and `jointMatricesRestPose` are all in
 ///   the mesh MODEL space that the GPU skinning path consumes.
 struct RuntimeMeshSkinningFacts: Equatable {
@@ -207,6 +209,39 @@ extension RuntimeMeshSkinningFacts {
         self.jointBindGlobalsModel = skeletonDebug.jointBindGlobalsModel
         self.inverseBindMatrices = gltfSkinning.inverseBindMatrices
         self.jointMatricesRestPose = gltfSkinning.jointMatricesRestPose
+    }
+
+    init(
+        gltfSkinning: GltfSkinningLoader.SkinningData,
+        skeletonDebug: GltfSkeletonDebugLoader.SkeletonDebugData,
+        meshModelGlobal: simd_float4x4
+    ) {
+        self.jointParents = skeletonDebug.jointParents
+
+        let assetToMeshBindTransform: simd_float4x4 = {
+            let inv = simd_inverse(meshModelGlobal)
+            let values = [
+                inv.columns.0.x, inv.columns.0.y, inv.columns.0.z, inv.columns.0.w,
+                inv.columns.1.x, inv.columns.1.y, inv.columns.1.z, inv.columns.1.w,
+                inv.columns.2.x, inv.columns.2.y, inv.columns.2.z, inv.columns.2.w,
+                inv.columns.3.x, inv.columns.3.y, inv.columns.3.z, inv.columns.3.w,
+            ]
+            return values.allSatisfy(\.isFinite) ? inv : matrix_identity_float4x4
+        }()
+
+        self.assetToMeshBindTransform = assetToMeshBindTransform
+        self.jointBindGlobalsModel = skeletonDebug.jointBindGlobalsModel.map { bindGlobal in
+            assetToMeshBindTransform * bindGlobal
+        }
+        self.inverseBindMatrices = gltfSkinning.inverseBindMatrices.map { inverseBind in
+            inverseBind * meshModelGlobal
+        }
+        self.jointMatricesRestPose = zip(
+            self.jointBindGlobalsModel,
+            self.inverseBindMatrices
+        ).map { bindGlobalMesh, inverseBindMesh in
+            bindGlobalMesh * inverseBindMesh
+        }
     }
 }
 
