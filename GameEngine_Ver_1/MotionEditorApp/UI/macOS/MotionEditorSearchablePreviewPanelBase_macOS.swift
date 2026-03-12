@@ -1,13 +1,15 @@
 #if os(macOS)
 import AppKit
 
-class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSource, NSTableViewDelegate {
+class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSSearchFieldDelegate {
     let tools: MotionEditorToolState
     let previewSource: MotionEditorToolState.PreviewSource
 
     var onRequestClose: (() -> Void)?
 
     let statusLabel = NSTextField(labelWithString: "")
+    let searchField = NSSearchField()
+    let matchCountLabel = NSTextField(labelWithString: "0 matches")
     let textView = NSTextView()
     let scrollView = NSScrollView()
     let meshTableView = NSTableView()
@@ -16,11 +18,22 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
 
     private let effectView = NSVisualEffectView()
     private let contentStack = NSStackView()
+    private let logContainerView = NSView()
+    private let logStackView = NSStackView()
     private var meshList: [MotionEditorToolState.PreviewMeshListItem] = []
     private var selectedMeshResource: RenderMeshResource? = nil
     private var lastScrollWidth: CGFloat = -1
     private var didInstallCommonUI = false
     private var didBindSharedObservers = false
+    private var logText: String = ""
+    private var searchQuery: String = ""
+    private var matchRanges: [NSRange] = []
+
+    private enum LogScrollMode {
+        case scrollToEnd
+        case preservePosition
+        case scrollToFirstMatch
+    }
 
     init(
         tools: MotionEditorToolState,
@@ -68,11 +81,9 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
     }
 
     final func setLogText(_ text: String) {
-        textView.string = text
-        if let container = textView.textContainer, let layoutManager = textView.layoutManager {
-            layoutManager.ensureLayout(for: container)
-        }
-        textView.scrollToEndOfDocument(nil)
+        logText = text
+        let scrollMode: LogScrollMode = searchQuery.isEmpty ? .scrollToEnd : .preservePosition
+        refreshLogPresentation(scrollMode: scrollMode)
     }
 
     override func layout() {
@@ -162,8 +173,10 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         statusLabel.textColor = .secondaryLabelColor
 
         configureTextView()
+        configureSearchUI()
         configureMeshTableView()
         configureScrollViews()
+        configureLogContainer()
         configureSplitView()
 
         contentStack.orientation = .vertical
@@ -221,6 +234,23 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         textView.textContainer?.containerSize = NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude)
     }
 
+    private func configureSearchUI() {
+        searchField.placeholderString = "Search logs"
+        searchField.delegate = self
+        searchField.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        searchField.sendsWholeSearchString = false
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.setContentHuggingPriority(NSLayoutConstraint.Priority.defaultLow, for: .horizontal)
+        searchField.setContentCompressionResistancePriority(NSLayoutConstraint.Priority.defaultLow, for: .horizontal)
+
+        matchCountLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        matchCountLabel.textColor = .secondaryLabelColor
+        matchCountLabel.alignment = .right
+        matchCountLabel.translatesAutoresizingMaskIntoConstraints = false
+        matchCountLabel.setContentHuggingPriority(.required, for: .horizontal)
+        matchCountLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
     private func configureMeshTableView() {
         let columnIdentifier = NSUserInterfaceItemIdentifier("PreviewMeshCol_\(previewSource.rawValue)")
         let column = NSTableColumn(identifier: columnIdentifier)
@@ -248,13 +278,44 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         scrollView.translatesAutoresizingMaskIntoConstraints = false
     }
 
+    private func configureLogContainer() {
+        let searchRow = NSStackView(views: [searchField, matchCountLabel])
+        searchRow.orientation = .horizontal
+        searchRow.spacing = 8
+        searchRow.alignment = .centerY
+        searchRow.translatesAutoresizingMaskIntoConstraints = false
+
+        logStackView.orientation = .vertical
+        logStackView.alignment = .leading
+        logStackView.spacing = 8
+        logStackView.translatesAutoresizingMaskIntoConstraints = false
+
+        logContainerView.translatesAutoresizingMaskIntoConstraints = false
+        logContainerView.addSubview(logStackView)
+
+        logStackView.addArrangedSubview(searchRow)
+        logStackView.addArrangedSubview(scrollView)
+
+        NSLayoutConstraint.activate([
+            logStackView.leadingAnchor.constraint(equalTo: logContainerView.leadingAnchor),
+            logStackView.trailingAnchor.constraint(equalTo: logContainerView.trailingAnchor),
+            logStackView.topAnchor.constraint(equalTo: logContainerView.topAnchor),
+            logStackView.bottomAnchor.constraint(equalTo: logContainerView.bottomAnchor),
+        ])
+
+        for view in logStackView.arrangedSubviews {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.widthAnchor.constraint(equalTo: logStackView.widthAnchor).isActive = true
+        }
+    }
+
     private func configureSplitView() {
         splitView.translatesAutoresizingMaskIntoConstraints = false
         splitView.minTopSizePt = 120
         splitView.minBottomSizePt = 200
         splitView.topRatio = 0.40
         splitView.setTopContentView(meshScrollView)
-        splitView.setBottomContentView(scrollView)
+        splitView.setBottomContentView(logContainerView)
         splitView.setContentHuggingPriority(NSLayoutConstraint.Priority.defaultLow, for: .vertical)
         splitView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority.defaultLow, for: .vertical)
     }
@@ -339,6 +400,88 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         selectedMeshResource = tools.getPreviewSelectedMeshResource(source: previewSource)
         meshTableView.reloadData()
         syncMeshSelectionUI()
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard obj.object as AnyObject? === searchField else { return }
+        searchQuery = searchField.stringValue
+        let scrollMode: LogScrollMode = searchQuery.isEmpty ? .scrollToEnd : .scrollToFirstMatch
+        refreshLogPresentation(scrollMode: scrollMode)
+    }
+
+    private func refreshLogPresentation(scrollMode: LogScrollMode) {
+        let attributed = NSMutableAttributedString(
+            string: logText,
+            attributes: baseLogAttributes()
+        )
+        matchRanges = matchRanges(in: logText, query: searchQuery)
+        for range in matchRanges {
+            attributed.addAttributes(searchHighlightAttributes(), range: range)
+        }
+
+        if let textStorage = textView.textStorage {
+            textStorage.setAttributedString(attributed)
+        } else {
+            textView.string = logText
+        }
+        updateMatchCountLabel()
+
+        if let container = textView.textContainer, let layoutManager = textView.layoutManager {
+            layoutManager.ensureLayout(for: container)
+        }
+
+        switch scrollMode {
+        case .scrollToEnd:
+            textView.scrollToEndOfDocument(nil)
+        case .preservePosition:
+            break
+        case .scrollToFirstMatch:
+            if let firstMatch = matchRanges.first {
+                textView.scrollRangeToVisible(firstMatch)
+            }
+        }
+    }
+
+    private func baseLogAttributes() -> [NSAttributedString.Key: Any] {
+        [
+            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: NSColor.labelColor,
+        ]
+    }
+
+    private func searchHighlightAttributes() -> [NSAttributedString.Key: Any] {
+        [
+            .backgroundColor: NSColor.systemYellow.withAlphaComponent(0.35),
+        ]
+    }
+
+    private func matchRanges(in text: String, query: String) -> [NSRange] {
+        guard !query.isEmpty else { return [] }
+
+        let nsText = text as NSString
+        var searchRange = NSRange(location: 0, length: nsText.length)
+        var ranges: [NSRange] = []
+
+        while searchRange.length > 0 {
+            let found = nsText.range(
+                of: query,
+                options: [.caseInsensitive, .literal],
+                range: searchRange
+            )
+            if found.location == NSNotFound { break }
+            ranges.append(found)
+
+            let nextLocation = found.location + max(found.length, 1)
+            if nextLocation >= nsText.length { break }
+            searchRange = NSRange(location: nextLocation, length: nsText.length - nextLocation)
+        }
+
+        return ranges
+    }
+
+    private func updateMatchCountLabel() {
+        let count = matchRanges.count
+        matchCountLabel.stringValue = count == 1 ? "1 match" : "\(count) matches"
     }
 
     private func syncMeshSelectionUI() {
