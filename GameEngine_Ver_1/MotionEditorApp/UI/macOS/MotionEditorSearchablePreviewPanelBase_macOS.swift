@@ -83,9 +83,24 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
     }
 
     final func setLogText(_ text: String) {
+        let oldMatchRanges = matchRanges
+        let oldActiveMatchIndex = activeMatchIndex
         logText = text
-        let scrollMode: LogScrollMode = searchQuery.isEmpty ? .scrollToEnd : .preservePosition
-        refreshLogPresentation(scrollMode: scrollMode)
+        if searchQuery.isEmpty {
+            refreshLogPresentation(scrollMode: .scrollToEnd)
+            return
+        }
+
+        let newMatchRanges = matchRanges(in: logText, query: searchQuery)
+        activeMatchIndex = remapActiveMatchIndexAfterLogUpdate(
+            oldMatchRanges: oldMatchRanges,
+            oldActiveMatchIndex: oldActiveMatchIndex,
+            newMatchRanges: newMatchRanges
+        )
+        refreshLogPresentation(
+            scrollMode: .preservePosition,
+            precomputedMatchRanges: newMatchRanges
+        )
     }
 
     override func layout() {
@@ -433,12 +448,15 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         }
     }
 
-    private func refreshLogPresentation(scrollMode: LogScrollMode) {
+    private func refreshLogPresentation(
+        scrollMode: LogScrollMode,
+        precomputedMatchRanges: [NSRange]? = nil
+    ) {
         let attributed = NSMutableAttributedString(
             string: logText,
             attributes: baseLogAttributes()
         )
-        matchRanges = matchRanges(in: logText, query: searchQuery)
+        matchRanges = precomputedMatchRanges ?? matchRanges(in: logText, query: searchQuery)
         normalizeActiveMatchIndex()
         for range in matchRanges {
             attributed.addAttributes(searchHighlightAttributes(), range: range)
@@ -563,6 +581,78 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
               activeMatchIndex < (matchRanges.count - 1) else { return }
         self.activeMatchIndex = activeMatchIndex + 1
         refreshLogPresentation(scrollMode: .scrollToActiveMatch)
+    }
+
+    // Log updates are append-only with optional head trimming, so we can
+    // preserve the active match by aligning the old match suffix with the
+    // new match prefix and remapping the active index through that overlap.
+    private func remapActiveMatchIndexAfterLogUpdate(
+        oldMatchRanges: [NSRange],
+        oldActiveMatchIndex: Int?,
+        newMatchRanges: [NSRange]
+    ) -> Int? {
+        guard !newMatchRanges.isEmpty else { return nil }
+        guard let oldActiveMatchIndex,
+              oldMatchRanges.indices.contains(oldActiveMatchIndex) else {
+            return nil
+        }
+        guard let removedPrefixMatchCount = removedPrefixMatchCountAfterLogUpdate(
+            oldMatchRanges: oldMatchRanges,
+            newMatchRanges: newMatchRanges
+        ) else {
+            return min(max(oldActiveMatchIndex, 0), newMatchRanges.count - 1)
+        }
+
+        if oldActiveMatchIndex < removedPrefixMatchCount {
+            return 0
+        }
+
+        let remappedIndex = oldActiveMatchIndex - removedPrefixMatchCount
+        if newMatchRanges.indices.contains(remappedIndex) {
+            return remappedIndex
+        }
+        return min(max(remappedIndex, 0), newMatchRanges.count - 1)
+    }
+
+    private func removedPrefixMatchCountAfterLogUpdate(
+        oldMatchRanges: [NSRange],
+        newMatchRanges: [NSRange]
+    ) -> Int? {
+        guard !oldMatchRanges.isEmpty else { return 0 }
+
+        var bestRemovedCount: Int? = nil
+        var bestOverlapCount: Int = -1
+
+        for removedCount in 0...oldMatchRanges.count {
+            let overlapCount = oldMatchRanges.count - removedCount
+            if overlapCount == 0 {
+                if bestRemovedCount == nil {
+                    bestRemovedCount = removedCount
+                    bestOverlapCount = 0
+                }
+                continue
+            }
+            guard overlapCount <= newMatchRanges.count else { continue }
+
+            let delta = newMatchRanges[0].location - oldMatchRanges[removedCount].location
+            var isValidOverlap = true
+            for offset in 0..<overlapCount {
+                let oldRange = oldMatchRanges[removedCount + offset]
+                let newRange = newMatchRanges[offset]
+                if oldRange.length != newRange.length ||
+                    (oldRange.location + delta) != newRange.location {
+                    isValidOverlap = false
+                    break
+                }
+            }
+
+            if isValidOverlap && overlapCount > bestOverlapCount {
+                bestRemovedCount = removedCount
+                bestOverlapCount = overlapCount
+            }
+        }
+
+        return bestRemovedCount
     }
 
     private func syncMeshSelectionUI() {
