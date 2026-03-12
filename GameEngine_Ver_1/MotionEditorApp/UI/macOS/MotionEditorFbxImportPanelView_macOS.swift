@@ -1,20 +1,8 @@
 #if os(macOS)
 import AppKit
 
-final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource, NSTableViewDelegate {
-    private let tools: MotionEditorToolState
-
-    var onRequestClose: (() -> Void)?
-
-    private let statusLabel = NSTextField(labelWithString: "")
+final class MotionEditorFbxImportPanelView_macOS: MotionEditorSearchablePreviewPanelBase_macOS {
     private let scaleLabel = NSTextField(labelWithString: "")
-    private let textView = NSTextView()
-    private let scrollView = NSScrollView()
-    private let meshTableView = NSTableView()
-    private let meshScrollView = NSScrollView()
-    private var meshList: [MotionEditorToolState.PreviewMeshListItem] = []
-    private var selectedMeshResource: RenderMeshResource? = nil
-    private var lastScrollWidth: CGFloat = -1
     private var lastScaleCommitTs: CFAbsoluteTime = 0
 
     private let skinnedCheck = NSButton(checkboxWithTitle: "Skinned Preview", target: nil, action: nil)
@@ -32,32 +20,68 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
     private let scaleSlider = FbxScaleSlider(value: 0.0, minValue: 0.0, maxValue: 1.0, target: nil, action: nil)
 
     init(tools: MotionEditorToolState) {
-        self.tools = tools
-        super.init(frame: .zero)
-        wantsLayer = true
-        buildUI()
+        super.init(tools: tools, previewSource: .fbx)
+        configureControls()
+        installCommonUI(
+            title: "FBX Import",
+            actionButtonPrefixViews: [
+                makeActionButton(title: "Run (2A.fbx)", action: #selector(onRunClicked))
+            ],
+            contentViewsBeforeStatus: [
+                makeScaleRow(),
+                makeToggleStack(),
+                makeDisplayHintLabel(),
+            ]
+        )
+        bindFbxSpecificObservers()
+        setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
+        setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
+        setSkeletonEditableUI(on: tools.getFbxPreviewSkeletonEditableEnabled())
+        setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
+    }
 
-        tools.onFbxImportLogTextChanged = { [weak self] text in
-            DispatchQueue.main.async {
-                self?.setLogText(text)
-            }
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if tools.onFbxPreviewScaleChanged != nil {
+            tools.onFbxPreviewScaleChanged = nil
         }
+        if tools.onFbxPreviewSkinnedEnabledChanged != nil {
+            tools.onFbxPreviewSkinnedEnabledChanged = nil
+        }
+        if tools.onFbxPreviewSkeletonEditableEnabledChanged != nil {
+            tools.onFbxPreviewSkeletonEditableEnabledChanged = nil
+        }
+        if tools.onFbxPreviewAutoTestPoseEnabledChanged != nil {
+            tools.onFbxPreviewAutoTestPoseEnabledChanged = nil
+        }
+    }
+
+    private func configureControls() {
+        scaleLabel.stringValue = "Scale: 1.00x"
+        scaleLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+        scaleSlider.isContinuous = true
+        scaleSlider.target = self
+        scaleSlider.action = #selector(onScaleChanged)
+        scaleSlider.onMouseUp = { [weak self] in
+            self?.commitScale(force: true)
+        }
+
+        skinnedCheck.target = self
+        skinnedCheck.action = #selector(onSkinnedToggled)
+        skeletonEditableCheck.target = self
+        skeletonEditableCheck.action = #selector(onSkeletonEditableToggled)
+        testPoseCheck.target = self
+        testPoseCheck.action = #selector(onTestPoseToggled)
+    }
+
+    private func bindFbxSpecificObservers() {
         tools.onFbxPreviewScaleChanged = { [weak self] scale in
             DispatchQueue.main.async {
                 self?.setScaleUI(scale: scale, setSlider: true)
-            }
-        }
-        tools.onFbxPreviewMeshListChanged = { [weak self] list in
-            DispatchQueue.main.async {
-                self?.meshList = list
-                self?.meshTableView.reloadData()
-                self?.syncMeshSelectionUI()
-            }
-        }
-        tools.onFbxPreviewSelectedMeshResourceChanged = { [weak self] resource in
-            DispatchQueue.main.async {
-                self?.selectedMeshResource = resource
-                self?.syncMeshSelectionUI()
             }
         }
         tools.onFbxPreviewSkinnedEnabledChanged = { [weak self] on in
@@ -73,225 +97,6 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         tools.onFbxPreviewAutoTestPoseEnabledChanged = { [weak self] on in
             DispatchQueue.main.async {
                 self?.setTestPoseUI(on: on)
-            }
-        }
-        setLogText(tools.getPreviewLogText(source: .fbx))
-        setScaleUI(scale: tools.getFbxPreviewScale(), setSlider: true)
-        setSkinnedUI(on: tools.getFbxPreviewSkinnedEnabled())
-        setSkeletonEditableUI(on: tools.getFbxPreviewSkeletonEditableEnabled())
-        setTestPoseUI(on: tools.getFbxPreviewAutoTestPoseEnabled())
-        meshList = tools.getPreviewMeshList(source: .fbx)
-        selectedMeshResource = tools.getPreviewSelectedMeshResource(source: .fbx)
-        meshTableView.reloadData()
-        syncMeshSelectionUI()
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    deinit {
-        if tools.onFbxImportLogTextChanged != nil {
-            tools.onFbxImportLogTextChanged = nil
-        }
-        if tools.onFbxPreviewScaleChanged != nil {
-            tools.onFbxPreviewScaleChanged = nil
-        }
-        if tools.onFbxPreviewMeshListChanged != nil {
-            tools.onFbxPreviewMeshListChanged = nil
-        }
-        if tools.onFbxPreviewSelectedMeshResourceChanged != nil {
-            tools.onFbxPreviewSelectedMeshResourceChanged = nil
-        }
-        if tools.onFbxPreviewSkinnedEnabledChanged != nil {
-            tools.onFbxPreviewSkinnedEnabledChanged = nil
-        }
-        if tools.onFbxPreviewSkeletonEditableEnabledChanged != nil {
-            tools.onFbxPreviewSkeletonEditableEnabledChanged = nil
-        }
-        if tools.onFbxPreviewAutoTestPoseEnabledChanged != nil {
-            tools.onFbxPreviewAutoTestPoseEnabledChanged = nil
-        }
-    }
-
-    private func buildUI() {
-        let effect = NSVisualEffectView()
-        effect.material = .hudWindow
-        effect.blendingMode = .withinWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 12
-        effect.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(effect)
-
-        NSLayoutConstraint.activate([
-            effect.leadingAnchor.constraint(equalTo: leadingAnchor),
-            effect.trailingAnchor.constraint(equalTo: trailingAnchor),
-            effect.topAnchor.constraint(equalTo: topAnchor),
-            effect.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-
-        let title = NSTextField(labelWithString: "FBX Import")
-        title.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-
-        statusLabel.stringValue = " "
-        statusLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        statusLabel.textColor = .secondaryLabelColor
-
-        scaleLabel.stringValue = "Scale: 1.00x"
-        scaleLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-
-        scaleSlider.isContinuous = true
-        scaleSlider.target = self
-        scaleSlider.action = #selector(onScaleChanged)
-        scaleSlider.onMouseUp = { [weak self] in
-            self?.commitScale(force: true)
-        }
-
-        let scaleRow = NSStackView(views: [scaleLabel, scaleSlider])
-        scaleRow.orientation = .horizontal
-        scaleRow.spacing = 10
-        scaleRow.distribution = .fill
-        scaleRow.alignment = .centerY
-
-        let btnRun = makeButton(title: "Run (2A.fbx)", action: #selector(onRunClicked))
-        let btnClear = makeButton(title: "Clear", action: #selector(onClearClicked))
-        let btnCopy = makeButton(title: "Copy All", action: #selector(onCopyClicked))
-        let btnClose = makeButton(title: "Close", action: #selector(onCloseClicked))
-
-        let row = NSStackView(views: [btnRun, btnClear, btnCopy, btnClose])
-        skinnedCheck.target = self
-        skinnedCheck.action = #selector(onSkinnedToggled)
-        skeletonEditableCheck.target = self
-        skeletonEditableCheck.action = #selector(onSkeletonEditableToggled)
-        testPoseCheck.target = self
-        testPoseCheck.action = #selector(onTestPoseToggled)
-
-        let previewToggleRow = NSStackView(views: [skinnedCheck, skeletonEditableCheck])
-        previewToggleRow.orientation = .horizontal
-        previewToggleRow.spacing = 12
-        previewToggleRow.distribution = .fill
-        previewToggleRow.alignment = .centerY
-
-        let behaviorToggleRow = NSStackView(views: [testPoseCheck])
-        behaviorToggleRow.orientation = .horizontal
-        behaviorToggleRow.spacing = 12
-        behaviorToggleRow.distribution = .fill
-        behaviorToggleRow.alignment = .centerY
-
-        let togglesStack = NSStackView(views: [previewToggleRow, behaviorToggleRow])
-        togglesStack.orientation = .vertical
-        togglesStack.spacing = 6
-        togglesStack.alignment = .leading
-
-        let displayHintLabel = NSTextField(labelWithString: "Display controls moved to the Mesh panel.")
-        displayHintLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        displayHintLabel.textColor = .secondaryLabelColor
-        displayHintLabel.lineBreakMode = .byWordWrapping
-        displayHintLabel.maximumNumberOfLines = 2
-
-        row.orientation = .horizontal
-        row.spacing = 8
-        row.distribution = .fillEqually
-        row.alignment = .centerY
-
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.isRichText = false
-        textView.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        textView.drawsBackground = false
-        textView.textColor = .labelColor
-        textView.textContainerInset = NSSize(width: 10, height: 10)
-        textView.isHorizontallyResizable = false
-        textView.isVerticallyResizable = true
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(width: 1, height: CGFloat.greatestFiniteMagnitude)
-
-        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("MeshCol"))
-        col.title = "Meshes"
-        col.resizingMask = .autoresizingMask
-        meshTableView.addTableColumn(col)
-        meshTableView.headerView = nil
-        meshTableView.dataSource = self
-        meshTableView.delegate = self
-        meshTableView.allowsTypeSelect = false
-        meshTableView.allowsEmptySelection = true
-        meshTableView.rowHeight = 18
-        meshTableView.intercellSpacing = NSSize(width: 6, height: 2)
-
-        meshScrollView.documentView = meshTableView
-        meshScrollView.hasVerticalScroller = true
-        meshScrollView.drawsBackground = false
-        meshScrollView.translatesAutoresizingMaskIntoConstraints = false
-
-        scrollView.documentView = textView
-        scrollView.hasVerticalScroller = true
-        scrollView.drawsBackground = false
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-
-        let split = VerticalSplitContainerView_macOS()
-        split.translatesAutoresizingMaskIntoConstraints = false
-        split.minTopSizePt = 120
-        split.minBottomSizePt = 200
-        split.topRatio = 0.40
-        split.setTopContentView(meshScrollView)
-        split.setBottomContentView(scrollView)
-        split.setContentHuggingPriority(NSLayoutConstraint.Priority.defaultLow, for: .vertical)
-        split.setContentCompressionResistancePriority(NSLayoutConstraint.Priority.defaultLow, for: .vertical)
-
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        effect.addSubview(stack)
-
-        stack.addArrangedSubview(title)
-        stack.addArrangedSubview(row)
-        stack.addArrangedSubview(scaleRow)
-        stack.addArrangedSubview(togglesStack)
-        stack.addArrangedSubview(displayHintLabel)
-        stack.addArrangedSubview(statusLabel)
-        stack.addArrangedSubview(split)
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -12),
-            stack.topAnchor.constraint(equalTo: effect.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -12),
-        ])
-
-        // Force arranged subviews to fill available width.
-        for v in stack.arrangedSubviews {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-    }
-
-    private func makeButton(title: String, action: Selector) -> NSButton {
-        let b = NSButton(title: title, target: self, action: action)
-        b.bezelStyle = .texturedRounded
-        b.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        return b
-    }
-
-    private func setLogText(_ text: String) {
-        textView.string = text
-        // Ensure layout before scrolling.
-        if let c = textView.textContainer, let lm = textView.layoutManager {
-            lm.ensureLayout(for: c)
-        }
-        textView.scrollToEndOfDocument(nil)
-    }
-
-    override func layout() {
-        super.layout()
-        let w = scrollView.contentSize.width
-        if w.isFinite, w > 1, abs(w - lastScrollWidth) > 0.5 {
-            lastScrollWidth = w
-            if let tc = textView.textContainer {
-                tc.containerSize = NSSize(width: w, height: CGFloat.greatestFiniteMagnitude)
             }
         }
     }
@@ -321,70 +126,6 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
         tools.setFbxPreviewAutoTestPoseEnabled(on)
         tools.enqueue(.fbxPreviewAutoTestPoseEnabledCommit)
         statusLabel.stringValue = on ? "Test pose enabled." : "Test pose disabled."
-    }
-
-    @objc private func onClearClicked() {
-        tools.enqueue(.previewClearLog)
-        statusLabel.stringValue = "Cleared."
-    }
-
-    @objc private func onCopyClicked() {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(textView.string, forType: .string)
-        statusLabel.stringValue = "Copied."
-    }
-
-    @objc private func onCloseClicked() {
-        onRequestClose?()
-    }
-
-    // MARK: - Mesh list (NSTableView)
-
-    func numberOfRows(in tableView: NSTableView) -> Int {
-        meshList.count
-    }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let id = NSUserInterfaceItemIdentifier("MeshCell")
-        let v: NSTextField
-        if let existing = tableView.makeView(withIdentifier: id, owner: self) as? NSTextField {
-            v = existing
-        } else {
-            v = NSTextField(labelWithString: "")
-            v.identifier = id
-            v.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-            v.textColor = .labelColor
-            v.lineBreakMode = .byTruncatingMiddle
-        }
-        let it = meshList[row]
-        v.stringValue = "\(it.index): \(it.displayName)  tris=\(it.triangleCount)"
-        return v
-    }
-
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        let row = meshTableView.selectedRow
-        if row >= 0, row < meshList.count {
-            let item = meshList[row]
-            if selectedMeshResource == item.meshResource { return }
-            tools.setPreviewSelectedMeshResource(item.meshResource, source: .fbx)
-            tools.enqueue(.previewSelectMesh(resource: item.meshResource))
-            statusLabel.stringValue = "Selected mesh #\(item.index)"
-        }
-    }
-
-    private func syncMeshSelectionUI() {
-        guard let selectedMeshResource,
-              let idx = meshList.firstIndex(where: { $0.meshResource == selectedMeshResource }) else {
-            if meshTableView.selectedRow >= 0 {
-                meshTableView.deselectAll(nil)
-            }
-            return
-        }
-        if meshTableView.selectedRow != idx {
-            meshTableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
-            meshTableView.scrollRowToVisible(idx)
-        }
     }
 
     // MARK: - Scale UI
@@ -421,6 +162,44 @@ final class MotionEditorFbxImportPanelView_macOS: NSView, NSTableViewDataSource,
 
     private func setTestPoseUI(on: Bool) {
         testPoseCheck.state = on ? .on : .off
+    }
+
+    private func makeScaleRow() -> NSStackView {
+        let row = NSStackView(views: [scaleLabel, scaleSlider])
+        row.orientation = .horizontal
+        row.spacing = 10
+        row.distribution = .fill
+        row.alignment = .centerY
+        return row
+    }
+
+    private func makeToggleStack() -> NSStackView {
+        let previewToggleRow = NSStackView(views: [skinnedCheck, skeletonEditableCheck])
+        previewToggleRow.orientation = .horizontal
+        previewToggleRow.spacing = 12
+        previewToggleRow.distribution = .fill
+        previewToggleRow.alignment = .centerY
+
+        let behaviorToggleRow = NSStackView(views: [testPoseCheck])
+        behaviorToggleRow.orientation = .horizontal
+        behaviorToggleRow.spacing = 12
+        behaviorToggleRow.distribution = .fill
+        behaviorToggleRow.alignment = .centerY
+
+        let stack = NSStackView(views: [previewToggleRow, behaviorToggleRow])
+        stack.orientation = .vertical
+        stack.spacing = 6
+        stack.alignment = .leading
+        return stack
+    }
+
+    private func makeDisplayHintLabel() -> NSTextField {
+        let label = NSTextField(labelWithString: "Display controls moved to the Mesh panel.")
+        label.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        label.textColor = .secondaryLabelColor
+        label.lineBreakMode = .byWordWrapping
+        label.maximumNumberOfLines = 2
+        return label
     }
 
     private func sliderTToScale(_ t: Float) -> Float {
