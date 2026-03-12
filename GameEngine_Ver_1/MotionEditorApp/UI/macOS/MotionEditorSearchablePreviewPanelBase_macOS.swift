@@ -29,6 +29,7 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
     private var meshList: [MotionEditorToolState.PreviewMeshListItem] = []
     private var selectedMeshResource: RenderMeshResource? = nil
     private var lastScrollWidth: CGFloat = -1
+    private var lastLayoutDiagnosticsSignature: String = ""
     private var didInstallCommonUI = false
     private var didBindSharedObservers = false
     private let searchNavigator = MotionEditorLogSearchNavigator_macOS()
@@ -79,6 +80,8 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         bindSharedPreviewObservers()
         reloadSharedPreviewState()
         statusLabel.stringValue = initialStatusText
+        layoutSubtreeIfNeeded()
+        logAutomaticLayoutDiagnostics(reason: "installCommonUI", force: true)
     }
 
     final func makeActionButton(title: String, action: Selector) -> NSButton {
@@ -103,6 +106,13 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
                 textContainer.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
             }
         }
+        logAutomaticLayoutDiagnostics(reason: "layout", force: false)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        layoutSubtreeIfNeeded()
+        logAutomaticLayoutDiagnostics(reason: "viewDidMoveToWindow", force: true)
     }
 
     @objc private func onClearClicked() {
@@ -507,7 +517,8 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
     }
 
     private func toggleSectionLayout(isMeshSection: Bool) {
-        var state = layoutState.getPreviewPanelLayout(source: previewSource)
+        let beforeState = layoutState.getPreviewPanelLayout(source: previewSource)
+        var state = beforeState
         if isMeshSection {
             let next = !state.isMeshSectionExpanded
             state.isMeshSectionExpanded = next
@@ -517,6 +528,11 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
                 expanded: next,
                 expandedText: "Meshes expanded.",
                 collapsedText: "Meshes collapsed."
+            )
+            logSectionToggleDiagnostics(
+                sectionName: "mesh",
+                beforeState: beforeState,
+                requestedState: state
             )
             return
         }
@@ -530,6 +546,11 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
             expandedText: "Logs expanded.",
             collapsedText: "Logs collapsed."
         )
+        logSectionToggleDiagnostics(
+            sectionName: "log",
+            beforeState: beforeState,
+            requestedState: state
+        )
     }
 
     private func panelSectionStatusText(
@@ -542,6 +563,79 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
             return "All sections collapsed."
         }
         return expanded ? expandedText : collapsedText
+    }
+
+    private func logSectionToggleDiagnostics(
+        sectionName: String,
+        beforeState: MotionEditorLayoutState.PreviewPanelLayoutState,
+        requestedState: MotionEditorLayoutState.PreviewPanelLayoutState
+    ) {
+        layoutSubtreeIfNeeded()
+        let appliedState = layoutState.getPreviewPanelLayout(source: previewSource)
+        tools.appendPreviewLogLine(
+            """
+            [PreviewSectionToggleDiag] source=\(previewSource.rawValue) section=\(sectionName) before{mesh=\(beforeState.isMeshSectionExpanded) log=\(beforeState.isLogSectionExpanded) ratio=\(fmtScalar(beforeState.expandedTopRatio))} requested{mesh=\(requestedState.isMeshSectionExpanded) log=\(requestedState.isLogSectionExpanded) ratio=\(fmtScalar(requestedState.expandedTopRatio))} applied{mesh=\(appliedState.isMeshSectionExpanded) log=\(appliedState.isLogSectionExpanded) ratio=\(fmtScalar(appliedState.expandedTopRatio))}
+            \(layoutDiagnosticsLines(reason: "toggle:\(sectionName)"))
+            """,
+            source: previewSource
+        )
+    }
+
+    private func logAutomaticLayoutDiagnostics(reason: String, force: Bool) {
+        guard didInstallCommonUI else { return }
+        let signature = layoutDiagnosticsSignature()
+        if !force, signature == lastLayoutDiagnosticsSignature {
+            return
+        }
+        lastLayoutDiagnosticsSignature = signature
+        tools.appendPreviewLogLine(
+            """
+            [PreviewSectionAutoLayoutDiag] source=\(previewSource.rawValue) reason=\(reason)
+            \(layoutDiagnosticsLines(reason: reason))
+            """,
+            source: previewSource
+        )
+    }
+
+    private func layoutDiagnosticsLines(reason: String) -> String {
+        """
+        [PreviewSectionLayoutDiag] source=\(previewSource.rawValue) reason=\(reason) panelBounds=\(fmtRect(bounds)) effect=\(fmtRect(effectView.frame)) contentStack=\(fmtRect(contentStack.frame)) split=\(fmtRect(splitView.frame)) splitState{\(splitView.debugLayoutSummary())}
+        [PreviewSectionLayoutDiag] source=\(previewSource.rawValue) reason=\(reason) splitTopHost.panel=\(fmtRectInSelf(splitView.topHostView)) splitBottomHost.panel=\(fmtRectInSelf(splitView.bottomHostView))
+        [PreviewSectionLayoutDiag] source=\(previewSource.rawValue) reason=\(reason) meshHeader.title=\"\(meshSectionHeaderButton.title)\" hidden=\(meshSectionHeaderButton.isHidden) alpha=\(fmtScalar(meshSectionHeaderButton.alphaValue)) panel=\(fmtRectInSelf(meshSectionHeaderButton)) meshSection.panel=\(fmtRectInSelf(meshSectionView)) meshHidden=\(meshScrollView.isHidden) meshBody.panel=\(fmtRectInSelf(meshScrollView))
+        [PreviewSectionLayoutDiag] source=\(previewSource.rawValue) reason=\(reason) logHeader.title=\"\(logSectionHeaderButton.title)\" hidden=\(logSectionHeaderButton.isHidden) alpha=\(fmtScalar(logSectionHeaderButton.alphaValue)) panel=\(fmtRectInSelf(logSectionHeaderButton)) logSection.panel=\(fmtRectInSelf(logSectionView)) logHidden=\(logContainerView.isHidden) logBody.panel=\(fmtRectInSelf(logContainerView))
+        """
+    }
+
+    private func layoutDiagnosticsSignature() -> String {
+        [
+            fmtRect(bounds),
+            fmtRect(effectView.frame),
+            fmtRect(contentStack.frame),
+            fmtRect(splitView.frame),
+            fmtRectInSelf(splitView.topHostView),
+            fmtRectInSelf(splitView.bottomHostView),
+            fmtRectInSelf(meshSectionHeaderButton),
+            fmtRectInSelf(logSectionHeaderButton),
+            fmtRectInSelf(meshScrollView),
+            fmtRectInSelf(logContainerView),
+            meshSectionHeaderButton.title,
+            logSectionHeaderButton.title,
+            String(meshScrollView.isHidden),
+            String(logContainerView.isHidden),
+            splitView.debugLayoutSummary(),
+        ].joined(separator: "|")
+    }
+
+    private func fmtRect(_ rect: CGRect) -> String {
+        "{x=\(fmtScalar(rect.origin.x)) y=\(fmtScalar(rect.origin.y)) w=\(fmtScalar(rect.size.width)) h=\(fmtScalar(rect.size.height))}"
+    }
+
+    private func fmtRectInSelf(_ view: NSView) -> String {
+        fmtRect(convert(view.bounds, from: view))
+    }
+
+    private func fmtScalar(_ value: CGFloat) -> String {
+        String(format: "%.1f", Double(value))
     }
 
     func controlTextDidChange(_ obj: Notification) {

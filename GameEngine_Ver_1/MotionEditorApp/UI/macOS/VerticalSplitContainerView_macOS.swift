@@ -81,6 +81,16 @@ final class VerticalSplitContainerView_macOS: NSView {
         invalidateSplitLayout()
     }
 
+    func debugLayoutSummary() -> String {
+        let topHeight = topHeightConstraint?.constant ?? -1
+        let bottomHeight = bottomHeightConstraint?.constant ?? -1
+        let dividerHeight = dividerThicknessConstraint?.constant ?? -1
+        let dividerVisible = !dividerView.isHidden
+        let bottomToBottomActive = bottomToBottomConstraint?.isActive ?? false
+        let bottomHeightActive = bottomHeightConstraint?.isActive ?? false
+        return "bounds=\(fmtRect(bounds)) topHost=\(fmtRect(topHostView.frame)) bottomHost=\(fmtRect(bottomHostView.frame)) divider=\(fmtRect(dividerView.frame)) topCollapsed=\(isTopCollapsed) bottomCollapsed=\(isBottomCollapsed) dividerVisible=\(dividerVisible) topH=\(fmtScalar(topHeight)) bottomH=\(fmtScalar(bottomHeight)) dividerH=\(fmtScalar(dividerHeight)) bottomToBottomActive=\(bottomToBottomActive) bottomHeightActive=\(bottomHeightActive) storedRatio=\(fmtScalar(storedExpandedTopRatio))"
+    }
+
     func setTopContentView(_ v: NSView?) {
         topHostView.subviews.forEach { $0.removeFromSuperview() }
         guard let v else { return }
@@ -291,6 +301,14 @@ final class VerticalSplitContainerView_macOS: NSView {
     private func invalidateSplitLayout() {
         updateDividerVisibility()
         needsLayout = true
+    }
+
+    private func fmtRect(_ rect: CGRect) -> String {
+        "{x=\(fmtScalar(rect.origin.x)) y=\(fmtScalar(rect.origin.y)) w=\(fmtScalar(rect.size.width)) h=\(fmtScalar(rect.size.height))}"
+    }
+
+    private func fmtScalar(_ value: CGFloat) -> String {
+        String(format: "%.1f", Double(value))
     }
 
     private final class DividerView: NSView {
