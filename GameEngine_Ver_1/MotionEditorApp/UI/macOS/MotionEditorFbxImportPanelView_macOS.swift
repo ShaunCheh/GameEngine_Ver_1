@@ -19,8 +19,8 @@ final class MotionEditorFbxImportPanelView_macOS: MotionEditorSearchablePreviewP
 
     private let scaleSlider = FbxScaleSlider(value: 0.0, minValue: 0.0, maxValue: 1.0, target: nil, action: nil)
 
-    init(tools: MotionEditorToolState) {
-        super.init(tools: tools, previewSource: .fbx)
+    init(tools: MotionEditorToolState, layoutState: MotionEditorLayoutState) {
+        super.init(tools: tools, layoutState: layoutState, previewSource: .fbx)
         configureControls()
         installCommonUI(
             title: "FBX Import",

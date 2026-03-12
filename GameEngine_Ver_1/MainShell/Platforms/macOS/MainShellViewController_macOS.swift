@@ -408,7 +408,10 @@ final class MainShellViewController_macOS: NSViewController {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
 
-        let panel = MotionEditorGlbPanelView_macOS(tools: engine.tools)
+        let panel = MotionEditorGlbPanelView_macOS(
+            tools: engine.tools,
+            layoutState: engine.layoutState
+        )
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.onRequestClose = { [weak self, weak engine] in
             guard let self, let engine else { return }
@@ -441,7 +444,10 @@ final class MainShellViewController_macOS: NSViewController {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
 
-        let panel = MotionEditorFbxImportPanelView_macOS(tools: engine.tools)
+        let panel = MotionEditorFbxImportPanelView_macOS(
+            tools: engine.tools,
+            layoutState: engine.layoutState
+        )
         panel.translatesAutoresizingMaskIntoConstraints = false
         panel.onRequestClose = { [weak self, weak engine] in
             guard let self, let engine else { return }

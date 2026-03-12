@@ -7,28 +7,44 @@ import AppKit
 /// - bottom content
 ///
 /// Uses an internal height constraint for the top host and updates it via pan gesture.
+/// Can also collapse either pane while remembering the last expanded split ratio.
 final class VerticalSplitContainerView_macOS: NSView {
     let topHostView = NSView()
     let bottomHostView = NSView()
 
-    var minTopSizePt: CGFloat = 120
-    var minBottomSizePt: CGFloat = 200
+    var minTopSizePt: CGFloat = 120 {
+        didSet { invalidateSplitLayout() }
+    }
+    var minBottomSizePt: CGFloat = 200 {
+        didSet { invalidateSplitLayout() }
+    }
+
+    /// Height kept for the top pane while collapsed.
+    var collapsedTopSizePt: CGFloat = 0 {
+        didSet { invalidateSplitLayout() }
+    }
+
+    /// Height kept for the bottom pane while collapsed.
+    var collapsedBottomSizePt: CGFloat = 0 {
+        didSet { invalidateSplitLayout() }
+    }
 
     /// Thickness of the interactive divider area.
     var dividerThickness: CGFloat = 10 {
-        didSet { dividerThicknessConstraint?.constant = dividerThickness }
+        didSet { invalidateSplitLayout() }
     }
 
     /// Ratio of top height over available split height (excluding divider).
-    /// Value is clamped into [0.05, 0.95] when applied.
-    var topRatio: CGFloat = 0.40 {
-        didSet {
-            topRatio = min(0.95, max(0.05, topRatio))
-            if !isDraggingDivider {
-                needsLayout = true
-            }
-        }
+    /// Value is clamped into [0.05, 0.95] and only applies while both panes are expanded.
+    var topRatio: CGFloat {
+        get { storedExpandedTopRatio }
+        set { setExpandedTopRatio(newValue, notify: true) }
     }
+
+    var onExpandedTopRatioChanged: ((CGFloat) -> Void)?
+
+    private(set) var isTopCollapsed: Bool = false
+    private(set) var isBottomCollapsed: Bool = false
 
     private let dividerView = DividerView()
     private let dividerLine = NSView()
@@ -37,8 +53,8 @@ final class VerticalSplitContainerView_macOS: NSView {
     private var topHeightConstraint: NSLayoutConstraint?
     private var dividerThicknessConstraint: NSLayoutConstraint?
 
+    private var storedExpandedTopRatio: CGFloat = 0.40
     private var isDraggingDivider: Bool = false
-    private var lastAppliedAvail: CGFloat = -1
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -48,6 +64,23 @@ final class VerticalSplitContainerView_macOS: NSView {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         commonInit()
+    }
+
+    func applyPaneState(
+        topCollapsed: Bool,
+        bottomCollapsed: Bool,
+        expandedTopRatio: CGFloat? = nil
+    ) {
+        let resolved = resolvePaneCollapseState(
+            topCollapsed: topCollapsed,
+            bottomCollapsed: bottomCollapsed
+        )
+        if let expandedTopRatio {
+            setExpandedTopRatio(expandedTopRatio, notify: false)
+        }
+        isTopCollapsed = resolved.topCollapsed
+        isBottomCollapsed = resolved.bottomCollapsed
+        invalidateSplitLayout()
     }
 
     func setTopContentView(_ v: NSView?) {
@@ -78,7 +111,7 @@ final class VerticalSplitContainerView_macOS: NSView {
 
     override func layout() {
         super.layout()
-        applyTopHeightFromRatioIfNeeded()
+        applyTopHeightFromCurrentState()
     }
 
     private func commonInit() {
@@ -141,10 +174,11 @@ final class VerticalSplitContainerView_macOS: NSView {
 
         let pan = NSPanGestureRecognizer(target: self, action: #selector(onDividerPan(_:)))
         dividerView.addGestureRecognizer(pan)
+        updateDividerVisibility()
     }
 
     private func availableSplitHeight() -> CGFloat {
-        max(0, bounds.height - dividerThickness)
+        max(0, bounds.height - currentDividerThickness())
     }
 
     private func clampTopHeight(_ desired: CGFloat, avail: CGFloat) -> CGFloat {
@@ -163,23 +197,24 @@ final class VerticalSplitContainerView_macOS: NSView {
         }
     }
 
-    private func applyTopHeightFromRatioIfNeeded() {
-        guard !isDraggingDivider else { return }
+    private func applyTopHeightFromCurrentState() {
+        updateDividerVisibility()
         let avail = availableSplitHeight()
-        if avail <= 1 { return }
-
-        if lastAppliedAvail.isFinite, abs(avail - lastAppliedAvail) <= 0.5 {
-            return
+        let nextTopHeight: CGFloat
+        if isTopCollapsed {
+            nextTopHeight = min(max(0, collapsedTopSizePt), avail)
+        } else if isBottomCollapsed {
+            let collapsedBottom = min(max(0, collapsedBottomSizePt), avail)
+            nextTopHeight = max(0, avail - collapsedBottom)
+        } else {
+            let desired = avail * storedExpandedTopRatio
+            nextTopHeight = clampTopHeight(desired, avail: avail)
         }
-        lastAppliedAvail = avail
-
-        let desired = avail * topRatio
-        let h = clampTopHeight(desired, avail: avail)
-        topHeightConstraint?.constant = h
-        topRatio = min(0.95, max(0.05, h / avail))
+        topHeightConstraint?.constant = nextTopHeight
     }
 
     @objc private func onDividerPan(_ g: NSPanGestureRecognizer) {
+        guard !isTopCollapsed, !isBottomCollapsed else { return }
         let t = g.translation(in: self)
         g.setTranslation(.zero, in: self)
 
@@ -191,20 +226,67 @@ final class VerticalSplitContainerView_macOS: NSView {
             isDraggingDivider = true
         case .ended, .cancelled, .failed:
             isDraggingDivider = false
-            lastAppliedAvail = avail
         default:
             break
         }
 
-        let cur = topHeightConstraint?.constant ?? (avail * topRatio)
+        let cur = topHeightConstraint?.constant ?? clampTopHeight(avail * storedExpandedTopRatio, avail: avail)
         // AppKit view coordinates: +Y is up. Dragging down usually yields negative translation.y.
         // We want divider to follow the mouse: drag down => divider down => top bigger.
         let next = clampTopHeight(cur - t.y, avail: avail)
         topHeightConstraint?.constant = next
-        topRatio = min(0.95, max(0.05, next / avail))
+        setExpandedTopRatio(next / avail, notify: true)
 
         needsLayout = true
         layoutSubtreeIfNeeded()
+    }
+
+    private func setExpandedTopRatio(_ ratio: CGFloat, notify: Bool) {
+        let next = clampedExpandedRatio(ratio)
+        guard abs(next - storedExpandedTopRatio) > 0.0001 else { return }
+        storedExpandedTopRatio = next
+        if notify {
+            onExpandedTopRatioChanged?(next)
+        }
+        if !isDraggingDivider {
+            invalidateSplitLayout()
+        }
+    }
+
+    private func clampedExpandedRatio(_ ratio: CGFloat) -> CGFloat {
+        let resolved = ratio.isFinite ? ratio : storedExpandedTopRatio
+        return min(0.95, max(0.05, resolved))
+    }
+
+    private func resolvePaneCollapseState(
+        topCollapsed: Bool,
+        bottomCollapsed: Bool
+    ) -> (topCollapsed: Bool, bottomCollapsed: Bool) {
+        guard topCollapsed && bottomCollapsed else {
+            return (topCollapsed, bottomCollapsed)
+        }
+        if isTopCollapsed && !isBottomCollapsed {
+            return (true, false)
+        }
+        if !isTopCollapsed && isBottomCollapsed {
+            return (false, true)
+        }
+        return (true, false)
+    }
+
+    private func currentDividerThickness() -> CGFloat {
+        (!isTopCollapsed && !isBottomCollapsed) ? max(1, dividerThickness) : 0
+    }
+
+    private func updateDividerVisibility() {
+        let visible = (!isTopCollapsed && !isBottomCollapsed)
+        dividerView.isHidden = !visible
+        dividerThicknessConstraint?.constant = currentDividerThickness()
+    }
+
+    private func invalidateSplitLayout() {
+        updateDividerVisibility()
+        needsLayout = true
     }
 
     private final class DividerView: NSView {

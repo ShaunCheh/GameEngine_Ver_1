@@ -3,6 +3,7 @@ import AppKit
 
 class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSSearchFieldDelegate {
     let tools: MotionEditorToolState
+    let layoutState: MotionEditorLayoutState
     let previewSource: MotionEditorToolState.PreviewSource
 
     var onRequestClose: (() -> Void)?
@@ -19,6 +20,10 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
 
     private let effectView = NSVisualEffectView()
     private let contentStack = NSStackView()
+    private let meshSectionView = NSStackView()
+    private let logSectionView = NSStackView()
+    private let meshSectionHeaderButton = NSButton(title: "", target: nil, action: nil)
+    private let logSectionHeaderButton = NSButton(title: "", target: nil, action: nil)
     private let logContainerView = NSView()
     private let logStackView = NSStackView()
     private var meshList: [MotionEditorToolState.PreviewMeshListItem] = []
@@ -34,11 +39,15 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         case scrollToActiveMatch
     }
 
+    private static let sectionHeaderHeight: CGFloat = 26
+
     init(
         tools: MotionEditorToolState,
+        layoutState: MotionEditorLayoutState,
         previewSource: MotionEditorToolState.PreviewSource
     ) {
         self.tools = tools
+        self.layoutState = layoutState
         self.previewSource = previewSource
         super.init(frame: .zero)
         wantsLayer = true
@@ -112,6 +121,14 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         onRequestClose?()
     }
 
+    @objc private func onMeshSectionHeaderClicked() {
+        toggleSectionLayout(isMeshSection: true)
+    }
+
+    @objc private func onLogSectionHeaderClicked() {
+        toggleSectionLayout(isMeshSection: false)
+    }
+
     func numberOfRows(in tableView: NSTableView) -> Int {
         meshList.count
     }
@@ -176,6 +193,7 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         configureMeshTableView()
         configureScrollViews()
         configureLogContainer()
+        configureSectionContainers()
         configureSplitView()
 
         contentStack.orientation = .vertical
@@ -203,6 +221,8 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
             view.translatesAutoresizingMaskIntoConstraints = false
             view.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         }
+
+        applyPreviewPanelLayoutState()
     }
 
     private func makeActionRow(prefixViews: [NSView]) -> NSStackView {
@@ -278,11 +298,15 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         meshScrollView.hasVerticalScroller = true
         meshScrollView.drawsBackground = false
         meshScrollView.translatesAutoresizingMaskIntoConstraints = false
+        meshScrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        meshScrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
         scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        scrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
     }
 
     private func configureLogContainer() {
@@ -316,13 +340,67 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         }
     }
 
+    private func configureSectionContainers() {
+        configureSectionView(
+            meshSectionView,
+            headerButton: meshSectionHeaderButton,
+            action: #selector(onMeshSectionHeaderClicked),
+            bodyView: meshScrollView
+        )
+        configureSectionView(
+            logSectionView,
+            headerButton: logSectionHeaderButton,
+            action: #selector(onLogSectionHeaderClicked),
+            bodyView: logContainerView
+        )
+    }
+
+    private func configureSectionView(
+        _ sectionView: NSStackView,
+        headerButton: NSButton,
+        action: Selector,
+        bodyView: NSView
+    ) {
+        sectionView.orientation = .vertical
+        sectionView.alignment = .leading
+        sectionView.spacing = 6
+        sectionView.translatesAutoresizingMaskIntoConstraints = false
+        sectionView.detachesHiddenViews = true
+        sectionView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        sectionView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+
+        headerButton.target = self
+        headerButton.action = action
+        headerButton.isBordered = false
+        headerButton.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        headerButton.alignment = .left
+        headerButton.translatesAutoresizingMaskIntoConstraints = false
+        headerButton.heightAnchor.constraint(equalToConstant: Self.sectionHeaderHeight).isActive = true
+
+        sectionView.addArrangedSubview(headerButton)
+        sectionView.addArrangedSubview(bodyView)
+
+        for view in sectionView.arrangedSubviews {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.widthAnchor.constraint(equalTo: sectionView.widthAnchor).isActive = true
+        }
+    }
+
     private func configureSplitView() {
         splitView.translatesAutoresizingMaskIntoConstraints = false
         splitView.minTopSizePt = 120
         splitView.minBottomSizePt = 200
-        splitView.topRatio = 0.40
-        splitView.setTopContentView(meshScrollView)
-        splitView.setBottomContentView(logContainerView)
+        splitView.collapsedTopSizePt = Self.sectionHeaderHeight
+        splitView.collapsedBottomSizePt = Self.sectionHeaderHeight
+        splitView.onExpandedTopRatioChanged = { [weak self] ratio in
+            guard let self else { return }
+            var state = self.layoutState.getPreviewPanelLayout(source: self.previewSource)
+            guard abs(state.expandedTopRatio - ratio) > 0.0001 else { return }
+            state.expandedTopRatio = ratio
+            self.layoutState.setPreviewPanelLayout(state, source: self.previewSource)
+        }
+        splitView.setTopContentView(meshSectionView)
+        splitView.setBottomContentView(logSectionView)
         splitView.setContentHuggingPriority(NSLayoutConstraint.Priority.defaultLow, for: .vertical)
         splitView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority.defaultLow, for: .vertical)
     }
@@ -407,6 +485,51 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         selectedMeshResource = tools.getPreviewSelectedMeshResource(source: previewSource)
         meshTableView.reloadData()
         syncMeshSelectionUI()
+    }
+
+    private func applyPreviewPanelLayoutState() {
+        let state = layoutState.getPreviewPanelLayout(source: previewSource)
+        meshScrollView.isHidden = !state.isMeshSectionExpanded
+        logContainerView.isHidden = !state.isLogSectionExpanded
+        splitView.applyPaneState(
+            topCollapsed: !state.isMeshSectionExpanded,
+            bottomCollapsed: !state.isLogSectionExpanded,
+            expandedTopRatio: state.expandedTopRatio
+        )
+        updateSectionHeaderTitles(state: state)
+    }
+
+    private func updateSectionHeaderTitles(state: MotionEditorLayoutState.PreviewPanelLayoutState) {
+        meshSectionHeaderButton.title = state.isMeshSectionExpanded ? "v Meshes" : "> Meshes"
+        logSectionHeaderButton.title = state.isLogSectionExpanded ? "v Logs" : "> Logs"
+        meshSectionHeaderButton.toolTip = state.isMeshSectionExpanded ? "Collapse mesh list" : "Expand mesh list"
+        logSectionHeaderButton.toolTip = state.isLogSectionExpanded ? "Collapse logs" : "Expand logs"
+    }
+
+    private func toggleSectionLayout(isMeshSection: Bool) {
+        var state = layoutState.getPreviewPanelLayout(source: previewSource)
+        if isMeshSection {
+            let next = !state.isMeshSectionExpanded
+            if !next && !state.isLogSectionExpanded {
+                statusLabel.stringValue = "At least one section must remain expanded."
+                return
+            }
+            state.isMeshSectionExpanded = next
+            layoutState.setPreviewPanelLayout(state, source: previewSource)
+            applyPreviewPanelLayoutState()
+            statusLabel.stringValue = next ? "Meshes expanded." : "Meshes collapsed."
+            return
+        }
+
+        let next = !state.isLogSectionExpanded
+        if !next && !state.isMeshSectionExpanded {
+            statusLabel.stringValue = "At least one section must remain expanded."
+            return
+        }
+        state.isLogSectionExpanded = next
+        layoutState.setPreviewPanelLayout(state, source: previewSource)
+        applyPreviewPanelLayoutState()
+        statusLabel.stringValue = next ? "Logs expanded." : "Logs collapsed."
     }
 
     func controlTextDidChange(_ obj: Notification) {

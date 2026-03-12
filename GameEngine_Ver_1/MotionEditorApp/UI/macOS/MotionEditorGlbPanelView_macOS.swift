@@ -2,8 +2,8 @@
 import AppKit
 
 final class MotionEditorGlbPanelView_macOS: MotionEditorSearchablePreviewPanelBase_macOS {
-    init(tools: MotionEditorToolState) {
-        super.init(tools: tools, previewSource: .glb)
+    init(tools: MotionEditorToolState, layoutState: MotionEditorLayoutState) {
+        super.init(tools: tools, layoutState: layoutState, previewSource: .glb)
         installCommonUI(
             title: "GLB",
             initialStatusText: "GLB character overview."
