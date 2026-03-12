@@ -510,26 +510,38 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         var state = layoutState.getPreviewPanelLayout(source: previewSource)
         if isMeshSection {
             let next = !state.isMeshSectionExpanded
-            if !next && !state.isLogSectionExpanded {
-                statusLabel.stringValue = "At least one section must remain expanded."
-                return
-            }
             state.isMeshSectionExpanded = next
             layoutState.setPreviewPanelLayout(state, source: previewSource)
             applyPreviewPanelLayoutState()
-            statusLabel.stringValue = next ? "Meshes expanded." : "Meshes collapsed."
+            statusLabel.stringValue = panelSectionStatusText(
+                expanded: next,
+                expandedText: "Meshes expanded.",
+                collapsedText: "Meshes collapsed."
+            )
             return
         }
 
         let next = !state.isLogSectionExpanded
-        if !next && !state.isMeshSectionExpanded {
-            statusLabel.stringValue = "At least one section must remain expanded."
-            return
-        }
         state.isLogSectionExpanded = next
         layoutState.setPreviewPanelLayout(state, source: previewSource)
         applyPreviewPanelLayoutState()
-        statusLabel.stringValue = next ? "Logs expanded." : "Logs collapsed."
+        statusLabel.stringValue = panelSectionStatusText(
+            expanded: next,
+            expandedText: "Logs expanded.",
+            collapsedText: "Logs collapsed."
+        )
+    }
+
+    private func panelSectionStatusText(
+        expanded: Bool,
+        expandedText: String,
+        collapsedText: String
+    ) -> String {
+        let state = layoutState.getPreviewPanelLayout(source: previewSource)
+        if !state.isMeshSectionExpanded && !state.isLogSectionExpanded {
+            return "All sections collapsed."
+        }
+        return expanded ? expandedText : collapsedText
     }
 
     func controlTextDidChange(_ obj: Notification) {

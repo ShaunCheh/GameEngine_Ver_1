@@ -7,7 +7,7 @@ import AppKit
 /// - bottom content
 ///
 /// Uses an internal height constraint for the top host and updates it via pan gesture.
-/// Can also collapse either pane while remembering the last expanded split ratio.
+/// Can also collapse either or both panes while remembering the last expanded split ratio.
 final class VerticalSplitContainerView_macOS: NSView {
     let topHostView = NSView()
     let bottomHostView = NSView()
@@ -51,7 +51,9 @@ final class VerticalSplitContainerView_macOS: NSView {
     private let dividerGrip = NSView()
 
     private var topHeightConstraint: NSLayoutConstraint?
+    private var bottomHeightConstraint: NSLayoutConstraint?
     private var dividerThicknessConstraint: NSLayoutConstraint?
+    private var bottomToBottomConstraint: NSLayoutConstraint?
 
     private var storedExpandedTopRatio: CGFloat = 0.40
     private var isDraggingDivider: Bool = false
@@ -71,15 +73,11 @@ final class VerticalSplitContainerView_macOS: NSView {
         bottomCollapsed: Bool,
         expandedTopRatio: CGFloat? = nil
     ) {
-        let resolved = resolvePaneCollapseState(
-            topCollapsed: topCollapsed,
-            bottomCollapsed: bottomCollapsed
-        )
         if let expandedTopRatio {
             setExpandedTopRatio(expandedTopRatio, notify: false)
         }
-        isTopCollapsed = resolved.topCollapsed
-        isBottomCollapsed = resolved.bottomCollapsed
+        isTopCollapsed = topCollapsed
+        isBottomCollapsed = bottomCollapsed
         invalidateSplitLayout()
     }
 
@@ -142,6 +140,10 @@ final class VerticalSplitContainerView_macOS: NSView {
 
         let topH = topHostView.heightAnchor.constraint(equalToConstant: 200)
         topHeightConstraint = topH
+        let bottomH = bottomHostView.heightAnchor.constraint(equalToConstant: 200)
+        bottomHeightConstraint = bottomH
+        let bottomToBottom = bottomHostView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        bottomToBottomConstraint = bottomToBottom
 
         NSLayoutConstraint.activate([
             topHostView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -157,7 +159,7 @@ final class VerticalSplitContainerView_macOS: NSView {
             bottomHostView.leadingAnchor.constraint(equalTo: leadingAnchor),
             bottomHostView.trailingAnchor.constraint(equalTo: trailingAnchor),
             bottomHostView.topAnchor.constraint(equalTo: dividerView.bottomAnchor),
-            bottomHostView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            bottomToBottom,
 
             // 1px line centered in the interactive divider area.
             dividerLine.centerYAnchor.constraint(equalTo: dividerView.centerYAnchor),
@@ -199,6 +201,19 @@ final class VerticalSplitContainerView_macOS: NSView {
 
     private func applyTopHeightFromCurrentState() {
         updateDividerVisibility()
+        let totalHeight = max(0, bounds.height)
+        let bothCollapsed = isTopCollapsed && isBottomCollapsed
+        updateBottomHostConstraints(forBothCollapsed: bothCollapsed)
+
+        if bothCollapsed {
+            let topHeight = min(max(0, collapsedTopSizePt), totalHeight)
+            let remaining = max(0, totalHeight - topHeight)
+            let bottomHeight = min(max(0, collapsedBottomSizePt), remaining)
+            topHeightConstraint?.constant = topHeight
+            bottomHeightConstraint?.constant = bottomHeight
+            return
+        }
+
         let avail = availableSplitHeight()
         let nextTopHeight: CGFloat
         if isTopCollapsed {
@@ -258,24 +273,13 @@ final class VerticalSplitContainerView_macOS: NSView {
         return min(0.95, max(0.05, resolved))
     }
 
-    private func resolvePaneCollapseState(
-        topCollapsed: Bool,
-        bottomCollapsed: Bool
-    ) -> (topCollapsed: Bool, bottomCollapsed: Bool) {
-        guard topCollapsed && bottomCollapsed else {
-            return (topCollapsed, bottomCollapsed)
-        }
-        if isTopCollapsed && !isBottomCollapsed {
-            return (true, false)
-        }
-        if !isTopCollapsed && isBottomCollapsed {
-            return (false, true)
-        }
-        return (true, false)
-    }
-
     private func currentDividerThickness() -> CGFloat {
         (!isTopCollapsed && !isBottomCollapsed) ? max(1, dividerThickness) : 0
+    }
+
+    private func updateBottomHostConstraints(forBothCollapsed bothCollapsed: Bool) {
+        bottomToBottomConstraint?.isActive = !bothCollapsed
+        bottomHeightConstraint?.isActive = bothCollapsed
     }
 
     private func updateDividerVisibility() {

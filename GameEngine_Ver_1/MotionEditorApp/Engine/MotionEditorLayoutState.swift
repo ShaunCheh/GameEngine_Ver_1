@@ -80,18 +80,9 @@ final class MotionEditorLayoutState {
             state.expandedTopRatio,
             fallback: fallback.expandedTopRatio
         )
-
-        if state.isMeshSectionExpanded || state.isLogSectionExpanded {
-            return PreviewPanelLayoutState(
-                isMeshSectionExpanded: state.isMeshSectionExpanded,
-                isLogSectionExpanded: state.isLogSectionExpanded,
-                expandedTopRatio: resolvedRatio
-            )
-        }
-
         return PreviewPanelLayoutState(
-            isMeshSectionExpanded: fallback.isMeshSectionExpanded,
-            isLogSectionExpanded: fallback.isLogSectionExpanded,
+            isMeshSectionExpanded: state.isMeshSectionExpanded,
+            isLogSectionExpanded: state.isLogSectionExpanded,
             expandedTopRatio: resolvedRatio
         )
     }
