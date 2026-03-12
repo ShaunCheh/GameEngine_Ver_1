@@ -68,6 +68,7 @@ final class MotionEditorLogSearchNavigator_macOS {
     }
 
     func setText(_ text: String, preserveActiveMatch: Bool = true) {
+        let oldText = self.text
         let oldMatchRanges = matchRanges
         let oldActiveMatchIndex = activeMatchIndex
 
@@ -81,8 +82,10 @@ final class MotionEditorLogSearchNavigator_macOS {
 
         if preserveActiveMatch {
             activeMatchIndex = Self.remapActiveMatchIndexAfterLogUpdate(
+                oldText: oldText,
                 oldMatchRanges: oldMatchRanges,
                 oldActiveMatchIndex: oldActiveMatchIndex,
+                newText: text,
                 newMatchRanges: matchRanges
             )
         }
@@ -148,11 +151,15 @@ final class MotionEditorLogSearchNavigator_macOS {
         return ranges
     }
 
-    // Live log updates are append-only with optional head trimming, so the
-    // best-effort remap aligns the surviving old suffix with the new prefix.
+    // Live log updates are append-only with optional head trimming. To keep
+    // the active match stable, first infer the surviving text overlap between
+    // the old suffix and new prefix, then translate that removed prefix
+    // length into how many old matches were trimmed away.
     private static func remapActiveMatchIndexAfterLogUpdate(
+        oldText: String,
         oldMatchRanges: [NSRange],
         oldActiveMatchIndex: Int?,
+        newText: String,
         newMatchRanges: [NSRange]
     ) -> Int? {
         guard !newMatchRanges.isEmpty else { return nil }
@@ -161,7 +168,9 @@ final class MotionEditorLogSearchNavigator_macOS {
             return nil
         }
         guard let removedPrefixMatchCount = removedPrefixMatchCountAfterLogUpdate(
+            oldText: oldText,
             oldMatchRanges: oldMatchRanges,
+            newText: newText,
             newMatchRanges: newMatchRanges
         ) else {
             return min(max(oldActiveMatchIndex, 0), newMatchRanges.count - 1)
@@ -179,44 +188,50 @@ final class MotionEditorLogSearchNavigator_macOS {
     }
 
     private static func removedPrefixMatchCountAfterLogUpdate(
+        oldText: String,
         oldMatchRanges: [NSRange],
+        newText: String,
         newMatchRanges: [NSRange]
     ) -> Int? {
         guard !oldMatchRanges.isEmpty else { return 0 }
+        guard let removedPrefixUTF16Length = removedPrefixUTF16LengthAfterLogUpdate(
+            oldText: oldText,
+            newText: newText
+        ) else {
+            return nil
+        }
 
-        var bestRemovedCount: Int? = nil
-        var bestOverlapCount: Int = -1
+        let removedPrefixMatchCount = oldMatchRanges.prefix {
+            $0.location < removedPrefixUTF16Length
+        }.count
+        guard removedPrefixMatchCount <= newMatchRanges.count else {
+            return nil
+        }
+        return removedPrefixMatchCount
+    }
 
-        for removedCount in 0...oldMatchRanges.count {
-            let overlapCount = oldMatchRanges.count - removedCount
-            if overlapCount == 0 {
-                if bestRemovedCount == nil {
-                    bestRemovedCount = removedCount
-                    bestOverlapCount = 0
-                }
-                continue
-            }
-            guard overlapCount <= newMatchRanges.count else { continue }
+    private static func removedPrefixUTF16LengthAfterLogUpdate(
+        oldText: String,
+        newText: String
+    ) -> Int? {
+        let oldNSString = oldText as NSString
+        let newNSString = newText as NSString
+        let oldLength = oldNSString.length
+        let newLength = newNSString.length
+        let maxOverlapLength = min(oldLength, newLength)
 
-            let delta = newMatchRanges[0].location - oldMatchRanges[removedCount].location
-            var isValidOverlap = true
-            for offset in 0..<overlapCount {
-                let oldRange = oldMatchRanges[removedCount + offset]
-                let newRange = newMatchRanges[offset]
-                if oldRange.length != newRange.length ||
-                    (oldRange.location + delta) != newRange.location {
-                    isValidOverlap = false
-                    break
-                }
-            }
-
-            if isValidOverlap && overlapCount > bestOverlapCount {
-                bestRemovedCount = removedCount
-                bestOverlapCount = overlapCount
+        for overlapLength in stride(from: maxOverlapLength, through: 1, by: -1) {
+            let oldRange = NSRange(location: oldLength - overlapLength, length: overlapLength)
+            let newRange = NSRange(location: 0, length: overlapLength)
+            if oldNSString.substring(with: oldRange) == newNSString.substring(with: newRange) {
+                return oldLength - overlapLength
             }
         }
 
-        return bestRemovedCount
+        if oldLength == 0 {
+            return 0
+        }
+        return nil
     }
 }
 
