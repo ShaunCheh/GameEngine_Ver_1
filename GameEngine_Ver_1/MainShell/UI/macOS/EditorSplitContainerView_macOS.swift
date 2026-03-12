@@ -56,6 +56,7 @@ final class EditorSplitContainerView_macOS: NSView {
     var onPanelWidthChanged: ((CGFloat) -> Void)?
 
     private let dividerView = DividerView()
+    private let dividerLine = NSView()
     private let dividerGrip = NSView()
 
     private var _toolbarWidth: CGFloat = 60
@@ -172,26 +173,38 @@ final class EditorSplitContainerView_macOS: NSView {
         metalHostView.translatesAutoresizingMaskIntoConstraints = false
         panelHostView.translatesAutoresizingMaskIntoConstraints = false
         dividerView.translatesAutoresizingMaskIntoConstraints = false
+        dividerLine.translatesAutoresizingMaskIntoConstraints = false
         dividerGrip.translatesAutoresizingMaskIntoConstraints = false
 
         dividerView.wantsLayer = true
-        dividerView.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.9).cgColor
+        dividerView.layer?.backgroundColor = NSColor.clear.cgColor
+
+        dividerLine.wantsLayer = true
+        dividerLine.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.9).cgColor
 
         dividerGrip.wantsLayer = true
         dividerGrip.layer?.backgroundColor = NSColor.tertiaryLabelColor.withAlphaComponent(0.35).cgColor
-        dividerGrip.layer?.cornerRadius = 2.0
+        dividerGrip.layer?.cornerRadius = 1.5
 
         addSubview(toolbarHostView)
         addSubview(panelHostView)
         addSubview(dividerView)
         addSubview(metalHostView)
+        dividerView.addSubview(dividerLine)
         dividerView.addSubview(dividerGrip)
 
         NSLayoutConstraint.activate([
+            // Keep the 10pt divider view as the drag hit target, but only
+            // render a thin centered line so the split looks visually lighter.
+            dividerLine.centerXAnchor.constraint(equalTo: dividerView.centerXAnchor),
+            dividerLine.topAnchor.constraint(equalTo: dividerView.topAnchor),
+            dividerLine.bottomAnchor.constraint(equalTo: dividerView.bottomAnchor),
+            dividerLine.widthAnchor.constraint(equalToConstant: 1.0),
+
             dividerGrip.centerXAnchor.constraint(equalTo: dividerView.centerXAnchor),
             dividerGrip.centerYAnchor.constraint(equalTo: dividerView.centerYAnchor),
-            dividerGrip.widthAnchor.constraint(equalToConstant: 4),
-            dividerGrip.heightAnchor.constraint(equalToConstant: 36),
+            dividerGrip.widthAnchor.constraint(equalToConstant: 3),
+            dividerGrip.heightAnchor.constraint(equalToConstant: 32),
         ])
 
         let pan = NSPanGestureRecognizer(target: self, action: #selector(onDividerPan(_:)))
