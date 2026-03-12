@@ -26,10 +26,7 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
     private var lastScrollWidth: CGFloat = -1
     private var didInstallCommonUI = false
     private var didBindSharedObservers = false
-    private var logText: String = ""
-    private var searchQuery: String = ""
-    private var matchRanges: [NSRange] = []
-    private var activeMatchIndex: Int? = nil
+    private let searchNavigator = MotionEditorLogSearchNavigator_macOS()
 
     private enum LogScrollMode {
         case scrollToEnd
@@ -83,24 +80,9 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
     }
 
     final func setLogText(_ text: String) {
-        let oldMatchRanges = matchRanges
-        let oldActiveMatchIndex = activeMatchIndex
-        logText = text
-        if searchQuery.isEmpty {
-            refreshLogPresentation(scrollMode: .scrollToEnd)
-            return
-        }
-
-        let newMatchRanges = matchRanges(in: logText, query: searchQuery)
-        activeMatchIndex = remapActiveMatchIndexAfterLogUpdate(
-            oldMatchRanges: oldMatchRanges,
-            oldActiveMatchIndex: oldActiveMatchIndex,
-            newMatchRanges: newMatchRanges
-        )
-        refreshLogPresentation(
-            scrollMode: .preservePosition,
-            precomputedMatchRanges: newMatchRanges
-        )
+        searchNavigator.setText(text, preserveActiveMatch: true)
+        let scrollMode: LogScrollMode = searchNavigator.isSearchActive ? .preservePosition : .scrollToEnd
+        refreshLogPresentation(scrollMode: scrollMode)
     }
 
     override func layout() {
@@ -266,7 +248,7 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         searchNavigationControl.translatesAutoresizingMaskIntoConstraints = false
         searchNavigationControl.setContentHuggingPriority(.required, for: .horizontal)
         searchNavigationControl.setContentCompressionResistancePriority(.required, for: .horizontal)
-        updateSearchNavigationUI()
+        updateSearchNavigationUI(snapshot: searchNavigator.snapshot)
 
         matchCountLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
         matchCountLabel.textColor = .secondaryLabelColor
@@ -429,48 +411,48 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
 
     func controlTextDidChange(_ obj: Notification) {
         guard obj.object as AnyObject? === searchField else { return }
-        searchQuery = searchField.stringValue
-        activeMatchIndex = searchQuery.isEmpty ? nil : 0
-        let scrollMode: LogScrollMode = searchQuery.isEmpty ? .scrollToEnd : .scrollToActiveMatch
+        searchNavigator.setQuery(searchField.stringValue)
+        let scrollMode: LogScrollMode = searchNavigator.isSearchActive ? .scrollToActiveMatch : .scrollToEnd
         refreshLogPresentation(scrollMode: scrollMode)
     }
 
     @objc private func onSearchNavigationClicked(_ sender: NSSegmentedControl) {
         defer { sender.selectedSegment = -1 }
 
+        let didMove: Bool
         switch sender.selectedSegment {
         case 0:
-            moveToPreviousMatch()
+            didMove = searchNavigator.movePrevious()
         case 1:
-            moveToNextMatch()
+            didMove = searchNavigator.moveNext()
         default:
-            break
+            didMove = false
+        }
+
+        if didMove {
+            refreshLogPresentation(scrollMode: .scrollToActiveMatch)
         }
     }
 
-    private func refreshLogPresentation(
-        scrollMode: LogScrollMode,
-        precomputedMatchRanges: [NSRange]? = nil
-    ) {
+    private func refreshLogPresentation(scrollMode: LogScrollMode) {
+        let snapshot = searchNavigator.snapshot
         let attributed = NSMutableAttributedString(
-            string: logText,
+            string: snapshot.text,
             attributes: baseLogAttributes()
         )
-        matchRanges = precomputedMatchRanges ?? matchRanges(in: logText, query: searchQuery)
-        normalizeActiveMatchIndex()
-        for range in matchRanges {
+        for range in snapshot.matchRanges {
             attributed.addAttributes(searchHighlightAttributes(), range: range)
         }
-        if let activeRange = currentMatchRange() {
+        if let activeRange = snapshot.activeRange {
             attributed.addAttributes(activeMatchHighlightAttributes(), range: activeRange)
         }
 
         if let textStorage = textView.textStorage {
             textStorage.setAttributedString(attributed)
         } else {
-            textView.string = logText
+            textView.string = snapshot.text
         }
-        updateSearchNavigationUI()
+        updateSearchNavigationUI(snapshot: snapshot)
 
         if let container = textView.textContainer, let layoutManager = textView.layoutManager {
             layoutManager.ensureLayout(for: container)
@@ -482,7 +464,7 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         case .preservePosition:
             break
         case .scrollToActiveMatch:
-            scrollToActiveMatch()
+            scrollToActiveMatch(range: snapshot.preferredScrollRange)
         }
     }
 
@@ -505,154 +487,16 @@ class MotionEditorSearchablePreviewPanelBase_macOS: NSView, NSTableViewDataSourc
         ]
     }
 
-    private func matchRanges(in text: String, query: String) -> [NSRange] {
-        guard !query.isEmpty else { return [] }
-
-        let nsText = text as NSString
-        var searchRange = NSRange(location: 0, length: nsText.length)
-        var ranges: [NSRange] = []
-
-        while searchRange.length > 0 {
-            let found = nsText.range(
-                of: query,
-                options: [.caseInsensitive, .literal],
-                range: searchRange
-            )
-            if found.location == NSNotFound { break }
-            ranges.append(found)
-
-            let nextLocation = found.location + max(found.length, 1)
-            if nextLocation >= nsText.length { break }
-            searchRange = NSRange(location: nextLocation, length: nsText.length - nextLocation)
-        }
-
-        return ranges
+    private func updateSearchNavigationUI(snapshot: MotionEditorLogSearchNavigator_macOS.Snapshot) {
+        matchCountLabel.stringValue = snapshot.countText
+        searchNavigationControl.setEnabled(snapshot.canMovePrevious, forSegment: 0)
+        searchNavigationControl.setEnabled(snapshot.canMoveNext, forSegment: 1)
     }
 
-    private func updateSearchNavigationUI() {
-        let count = matchRanges.count
-        if count > 0, let activeMatchIndex {
-            matchCountLabel.stringValue = "\(activeMatchIndex + 1) / \(count)"
-        } else {
-            matchCountLabel.stringValue = count == 1 ? "1 match" : "\(count) matches"
+    private func scrollToActiveMatch(range: NSRange?) {
+        if let range {
+            textView.scrollRangeToVisible(range)
         }
-
-        let hasMatches = count > 0
-        let active = activeMatchIndex ?? 0
-        searchNavigationControl.setEnabled(hasMatches && active > 0, forSegment: 0)
-        searchNavigationControl.setEnabled(hasMatches && active < (count - 1), forSegment: 1)
-    }
-
-    private func normalizeActiveMatchIndex() {
-        guard !matchRanges.isEmpty else {
-            activeMatchIndex = nil
-            return
-        }
-
-        if let activeMatchIndex {
-            self.activeMatchIndex = min(max(activeMatchIndex, 0), matchRanges.count - 1)
-        } else if !searchQuery.isEmpty {
-            activeMatchIndex = 0
-        }
-    }
-
-    private func currentMatchRange() -> NSRange? {
-        guard let activeMatchIndex,
-              matchRanges.indices.contains(activeMatchIndex) else {
-            return nil
-        }
-        return matchRanges[activeMatchIndex]
-    }
-
-    private func scrollToActiveMatch() {
-        if let activeRange = currentMatchRange() {
-            textView.scrollRangeToVisible(activeRange)
-        }
-    }
-
-    private func moveToPreviousMatch() {
-        guard let activeMatchIndex, activeMatchIndex > 0 else { return }
-        self.activeMatchIndex = activeMatchIndex - 1
-        refreshLogPresentation(scrollMode: .scrollToActiveMatch)
-    }
-
-    private func moveToNextMatch() {
-        guard let activeMatchIndex,
-              activeMatchIndex < (matchRanges.count - 1) else { return }
-        self.activeMatchIndex = activeMatchIndex + 1
-        refreshLogPresentation(scrollMode: .scrollToActiveMatch)
-    }
-
-    // Log updates are append-only with optional head trimming, so we can
-    // preserve the active match by aligning the old match suffix with the
-    // new match prefix and remapping the active index through that overlap.
-    private func remapActiveMatchIndexAfterLogUpdate(
-        oldMatchRanges: [NSRange],
-        oldActiveMatchIndex: Int?,
-        newMatchRanges: [NSRange]
-    ) -> Int? {
-        guard !newMatchRanges.isEmpty else { return nil }
-        guard let oldActiveMatchIndex,
-              oldMatchRanges.indices.contains(oldActiveMatchIndex) else {
-            return nil
-        }
-        guard let removedPrefixMatchCount = removedPrefixMatchCountAfterLogUpdate(
-            oldMatchRanges: oldMatchRanges,
-            newMatchRanges: newMatchRanges
-        ) else {
-            return min(max(oldActiveMatchIndex, 0), newMatchRanges.count - 1)
-        }
-
-        if oldActiveMatchIndex < removedPrefixMatchCount {
-            return 0
-        }
-
-        let remappedIndex = oldActiveMatchIndex - removedPrefixMatchCount
-        if newMatchRanges.indices.contains(remappedIndex) {
-            return remappedIndex
-        }
-        return min(max(remappedIndex, 0), newMatchRanges.count - 1)
-    }
-
-    private func removedPrefixMatchCountAfterLogUpdate(
-        oldMatchRanges: [NSRange],
-        newMatchRanges: [NSRange]
-    ) -> Int? {
-        guard !oldMatchRanges.isEmpty else { return 0 }
-
-        var bestRemovedCount: Int? = nil
-        var bestOverlapCount: Int = -1
-
-        for removedCount in 0...oldMatchRanges.count {
-            let overlapCount = oldMatchRanges.count - removedCount
-            if overlapCount == 0 {
-                if bestRemovedCount == nil {
-                    bestRemovedCount = removedCount
-                    bestOverlapCount = 0
-                }
-                continue
-            }
-            guard overlapCount <= newMatchRanges.count else { continue }
-
-            let delta = newMatchRanges[0].location - oldMatchRanges[removedCount].location
-            var isValidOverlap = true
-            for offset in 0..<overlapCount {
-                let oldRange = oldMatchRanges[removedCount + offset]
-                let newRange = newMatchRanges[offset]
-                if oldRange.length != newRange.length ||
-                    (oldRange.location + delta) != newRange.location {
-                    isValidOverlap = false
-                    break
-                }
-            }
-
-            if isValidOverlap && overlapCount > bestOverlapCount {
-                bestRemovedCount = removedCount
-                bestOverlapCount = overlapCount
-            }
-        }
-
-        return bestRemovedCount
     }
 
     private func syncMeshSelectionUI() {

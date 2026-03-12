@@ -33,6 +33,10 @@ final class MotionEditorLogSearchNavigator_macOS {
             guard let activeMatchIndex else { return false }
             return activeMatchIndex < (matchRanges.count - 1)
         }
+
+        var preferredScrollRange: NSRange? {
+            activeRange
+        }
     }
 
     private(set) var text: String
@@ -53,6 +57,7 @@ final class MotionEditorLogSearchNavigator_macOS {
     var countText: String { snapshot.countText }
     var canMovePrevious: Bool { snapshot.canMovePrevious }
     var canMoveNext: Bool { snapshot.canMoveNext }
+    var isSearchActive: Bool { !query.isEmpty }
 
     init(text: String = "", query: String = "") {
         self.text = text
