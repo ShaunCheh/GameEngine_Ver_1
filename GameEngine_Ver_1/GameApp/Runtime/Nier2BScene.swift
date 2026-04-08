@@ -1510,7 +1510,7 @@ final class Nier2BScene: GameScene {
 
     /// Preview focus point (WORLD space) for menu 3D previews.
     ///
-    /// Used by `EngineRuntime` to build orthographic 3-view cameras in a menu page.
+    /// Used by `GameEngine` to build orthographic 3-view cameras in a menu page.
     var menuPreviewFocusWorld: SIMD3<Float> {
         objectPosition
     }
@@ -1536,7 +1536,7 @@ final class Nier2BScene: GameScene {
     }
 
     /// Engine hint: whether we want FPS-style pointer capture (lock cursor to center).
-    /// Used by `EngineRuntime` to request platform pointer capture in Fly mode.
+    /// Used by `GameEngine` to request platform pointer capture in Fly mode.
     var wantsPointerLockedToCenter: Bool {
         world.cameras.pointerCaptureWantsLockedCenter[cameraEntity] ?? (cameraMode == .fly || cameraMode == .thirdPerson)
     }

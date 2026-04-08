@@ -244,7 +244,7 @@ final class MenuScene: GameScene {
         // Close menu (pop self).
         if ui.button("关闭 / Close##menu.action.close") {
             ctx.enqueue(.pop)
-            // Keep existing behavior: scene sync happens in EngineRuntime after actions are applied.
+            // Keep existing behavior: scene sync happens in GameEngine after actions are applied.
         }
 
         // Simple status line.

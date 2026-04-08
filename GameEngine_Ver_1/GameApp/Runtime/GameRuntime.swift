@@ -1,11 +1,11 @@
 import CoreGraphics
 import Foundation
 
-/// Host-provided per-frame context for a concrete game instance.
+/// Host-provided per-frame context for a concrete game runtime.
 ///
 /// Boundary:
-/// - Host (`EngineRuntime`) owns platform integration, sampling and core services.
-/// - Game (`GameInstance`) owns scene organization (SceneStack), routing, and per-frame gameplay decisions.
+/// - Host (`GameEngine`) owns platform integration, sampling and core services.
+/// - Game (`GameRuntime`) owns scene organization (SceneStack), routing, and per-frame gameplay decisions.
 struct GameHostFrameContext {
     let display: PresentationSystem.DisplayState
     let viewportLayout: ViewportSystem.ViewportLayout
@@ -32,13 +32,12 @@ struct GameHostFrameContext {
     let takeLatestPickResults: () -> [RenderPickResult]
 }
 
-/// The root object that represents a concrete game built on the engine.
+/// The root object that represents a concrete game runtime built on the engine.
 ///
 /// Responsibilities:
 /// - Own scene organization (SceneStack), menus, routing, and global gameplay state.
 /// - Consume host input/presentation facts and produce a renderer-facing `RenderFrame` per tick.
-protocol GameInstance: AnyObject {
+protocol GameRuntime: AnyObject {
     func tickFrame(ctx: GameHostFrameContext) -> RenderFrame
     func onFocusLost()
 }
-

@@ -2,14 +2,14 @@ import CoreGraphics
 import Foundation
 import simd
 
-/// Default GameInstance implementation based on SceneStack.
+/// Default GameRuntime implementation based on SceneStack.
 ///
-/// Responsibilities migrated from EngineRuntime:
+/// Responsibilities migrated from GameEngine:
 /// - SceneStack orchestration (update/render/input gating)
 /// - Global menu behavior (HUD button + macOS ESC toggle)
 /// - Overlay UI merge (ImmediateUI + Scene overlay + iOS virtual controls)
 /// - Pointer capture policy (requested via host port)
-final class SceneStackGameInstance: GameInstance {
+final class SceneStackGameRuntime: GameRuntime {
     private let menuScene: MenuScene
     private let sceneEntries: [SceneSwitchEntry]
     private let sceneStack: SceneStack

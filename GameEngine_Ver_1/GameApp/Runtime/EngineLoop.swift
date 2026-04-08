@@ -14,8 +14,8 @@ final class EngineLoop: NSObject, MTKViewDelegate {
         super.init()
     }
 
-    convenience init(runtime: EngineRuntime) {
-        self.init(driver: runtime)
+    convenience init(engine: GameEngine) {
+        self.init(driver: engine)
     }
 
     func draw(in view: MTKView) {
@@ -27,7 +27,7 @@ final class EngineLoop: NSObject, MTKViewDelegate {
     }
 }
 
-extension EngineRuntime: EngineLoopDriver {
+extension GameEngine: EngineLoopDriver {
     func engineLoopDraw(in view: MTKView) {
         _ = view
         tickRenderFrame()

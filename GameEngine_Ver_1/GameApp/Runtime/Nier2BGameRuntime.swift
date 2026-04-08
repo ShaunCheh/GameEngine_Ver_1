@@ -1,8 +1,8 @@
 import Foundation
 
-/// Concrete game instance for the current app (Nier2B main world + viewer scenes).
-final class Nier2BGameInstance: GameInstance {
-    private let impl: SceneStackGameInstance
+/// Concrete game runtime for the current app (Nier2B main world + viewer scenes).
+final class Nier2BGameRuntime: GameRuntime {
+    private let impl: SceneStackGameRuntime
     #if DEBUG
     private var debugTickCounter: UInt64 = 0
     #endif
@@ -41,7 +41,7 @@ final class Nier2BGameInstance: GameInstance {
             ),
         ]
 
-        self.impl = SceneStackGameInstance(rootScene: mainWorldScene, sceneEntries: entries)
+        self.impl = SceneStackGameRuntime(rootScene: mainWorldScene, sceneEntries: entries)
     }
 
     func tickFrame(ctx: GameHostFrameContext) -> RenderFrame {
@@ -50,7 +50,7 @@ final class Nier2BGameInstance: GameInstance {
         // Purpose: lightweight heartbeat to confirm Game tick is advancing.
         // Note: throttle logs to avoid spamming the console.
         if (debugTickCounter % 60) == 0 {
-            print("[GameTick] Nier2BGameInstance tick=\(debugTickCounter) inputSerial=\(ctx.rawInput.serial)")
+            print("[GameTick] Nier2BGameRuntime tick=\(debugTickCounter) inputSerial=\(ctx.rawInput.serial)")
         }
         #endif
         return impl.tickFrame(ctx: ctx)
@@ -60,4 +60,3 @@ final class Nier2BGameInstance: GameInstance {
         impl.onFocusLost()
     }
 }
-

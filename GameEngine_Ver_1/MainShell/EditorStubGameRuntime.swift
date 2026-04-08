@@ -3,11 +3,11 @@ import Foundation
 /// Minimal Editor stub runtime content.
 ///
 /// Purpose:
-/// - Provide a distinct `GameInstance` for the Editor slot so mode switching can be validated
-///   (separate EngineRuntime instances, separate Presentation/Input/Renderer state).
+/// - Provide a distinct `GameRuntime` for the Editor slot so mode switching can be validated
+///   (separate GameEngine instances, separate Presentation/Input/Renderer state).
 /// - This is NOT the real editor architecture; it is a temporary stand-in for stage 2/3.
-final class EditorStubGameInstance: GameInstance {
-    private let impl: SceneStackGameInstance
+final class EditorStubGameRuntime: GameRuntime {
+    private let impl: SceneStackGameRuntime
 
     init() {
         let root = Nier2BSkeletonViewerScene()
@@ -18,7 +18,7 @@ final class EditorStubGameInstance: GameInstance {
                 makeScene: { Nier2BSkeletonViewerScene() }
             ),
         ]
-        self.impl = SceneStackGameInstance(rootScene: root, sceneEntries: entries)
+        self.impl = SceneStackGameRuntime(rootScene: root, sceneEntries: entries)
     }
 
     func tickFrame(ctx: GameHostFrameContext) -> RenderFrame {

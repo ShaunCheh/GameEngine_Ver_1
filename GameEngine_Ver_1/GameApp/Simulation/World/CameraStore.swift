@@ -45,7 +45,7 @@ struct CameraStore {
 
     /// System output: whether the active camera wants pointer capture (locked-to-center).
     ///
-    /// Written by camera controller systems; consumed by `EngineRuntime` / presentation layer.
+    /// Written by camera controller systems; consumed by `GameEngine` / presentation layer.
     var pointerCaptureWantsLockedCenter: [EntityId: Bool] = [:]
 
     /// Camera lens parameters.

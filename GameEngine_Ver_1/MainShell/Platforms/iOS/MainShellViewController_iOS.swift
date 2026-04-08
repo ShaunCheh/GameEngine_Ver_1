@@ -6,7 +6,7 @@ import MetalKit
 ///
 /// Owns:
 /// - MTKView
-/// - Game engine instance (currently EngineRuntimeShellEngine + Nier2BGameInstance)
+/// - Game engine instance (currently GameShellEngine + Nier2BGameRuntime)
 /// - AppCoordinator (for future mode switching)
 final class MainShellViewController_iOS: UIViewController {
     private let mtkView: iOSMTKContentView = {
@@ -21,7 +21,7 @@ final class MainShellViewController_iOS: UIViewController {
 
     private let splitView = EditorSplitContainerView_iOS()
 
-    private var gameEngine: EngineRuntimeShellEngine?
+    private var gameEngine: GameShellEngine?
     private var editorEngine: MotionEditorEngine?
     private var editorPanel: MotionEditorGizmoPanelView_iOS?
     private var coordinator: AppCoordinator!
@@ -225,12 +225,12 @@ final class MainShellViewController_iOS: UIViewController {
         }
     }
 
-    private func ensureGameEngine() -> EngineRuntimeShellEngine? {
+    private func ensureGameEngine() -> GameShellEngine? {
         if let existing = gameEngine { return existing }
-        let eng = EngineRuntimeShellEngine(
+        let eng = GameShellEngine(
             mtkView: mtkView,
             viewportPolicy: .singleFullScreen(.fitNoCrop),
-            game: Nier2BGameInstance()
+            runtime: Nier2BGameRuntime()
         )
         gameEngine = eng
         return eng

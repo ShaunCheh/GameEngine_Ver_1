@@ -25,7 +25,7 @@ final class iOSViewController: UIViewController {
         return v
     }()
 
-    private var engine: EngineRuntimeShellEngine!
+    private var engine: GameShellEngine!
     private var coordinator: AppCoordinator!
     private var loop: EngineLoop!
 
@@ -53,10 +53,10 @@ final class iOSViewController: UIViewController {
             object: nil
         )
 
-        engine = EngineRuntimeShellEngine(
+        engine = GameShellEngine(
             mtkView: mtkView,
             viewportPolicy: .singleFullScreen(.fitNoCrop),
-            game: Nier2BGameInstance()
+            runtime: Nier2BGameRuntime()
         )
 
         mtkView.ingress = engine.inputIngress

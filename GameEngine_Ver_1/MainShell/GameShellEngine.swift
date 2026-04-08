@@ -7,13 +7,13 @@ import UIKit
 import AppKit
 #endif
 
-/// Adapter that wraps an `EngineRuntime` and exposes it as a `ShellEngine`.
+/// Adapter that wraps a `GameEngine` and exposes it as a `ShellEngine`.
 ///
 /// Notes:
 /// - This is a transitional adapter while we design a dedicated MotionEditor engine/runtime.
 /// - Platform presentation backends are owned here so switching engines can cleanly bind/unbind.
-final class EngineRuntimeShellEngine: ShellEngine {
-    private let runtime: EngineRuntime
+final class GameShellEngine: ShellEngine {
+    private let engine: GameEngine
 
 #if os(iOS) || os(visionOS)
     private var feedBackend: IOSPresentationFeedBackend?
@@ -27,7 +27,7 @@ final class EngineRuntimeShellEngine: ShellEngine {
         mtkView: MTKView,
         viewportPolicy: ViewportSystem.ViewportPolicy,
         inputSamplingMode: InputSystem.InputSamplingMode = .frameSampled,
-        game: GameInstance
+        runtime: GameRuntime
     ) {
         // Create backends via init-time local variables to avoid capturing `self` before init completes.
 #if os(iOS) || os(visionOS)
@@ -38,11 +38,11 @@ final class EngineRuntimeShellEngine: ShellEngine {
         var controlLocal: MacPresentationControlBackend?
 #endif
 
-        let rt = EngineRuntime(
+        let eng = GameEngine(
             mtkView: mtkView,
             viewportPolicy: viewportPolicy,
             inputSamplingMode: inputSamplingMode,
-            game: game,
+            runtime: runtime,
             makePresentationFeed: { store, events in
 #if os(iOS) || os(visionOS)
                 let b = IOSPresentationFeedBackend(store: store, events: events)
@@ -54,7 +54,7 @@ final class EngineRuntimeShellEngine: ShellEngine {
                 return b
 #else
                 // Fallback: a no-op feed is not provided in this codebase; we must build for supported platforms.
-                fatalError("Unsupported platform for EngineRuntimeShellEngine")
+                fatalError("Unsupported platform for GameShellEngine")
 #endif
             },
             makePresentationControl: { _events in
@@ -71,7 +71,7 @@ final class EngineRuntimeShellEngine: ShellEngine {
 #endif
             }
         )
-        self.runtime = rt
+        self.engine = eng
 
 #if os(iOS) || os(visionOS)
         self.feedBackend = feedLocal
@@ -84,15 +84,15 @@ final class EngineRuntimeShellEngine: ShellEngine {
 
     // MARK: - ShellEngine
 
-    var inputIngress: InputIngressPort? { runtime.inputIngress }
+    var inputIngress: InputIngressPort? { engine.inputIngress }
 
-    func tickRenderFrame() { runtime.tickRenderFrame() }
-    func refreshPresentationSample() { runtime.refreshPresentationSample() }
-    func onFocusLost() { runtime.onFocusLost() }
+    func tickRenderFrame() { engine.tickRenderFrame() }
+    func refreshPresentationSample() { engine.refreshPresentationSample() }
+    func onFocusLost() { engine.onFocusLost() }
 
     func requestOrientationLock(_ lock: PresentationSystem.OrientationLock) {
-        runtime.presentation.enqueueOrientationLock(lock)
-        runtime.presentation.flushControlCommands()
+        engine.presentation.enqueueOrientationLock(lock)
+        engine.presentation.flushControlCommands()
     }
 
     func shutdown() {

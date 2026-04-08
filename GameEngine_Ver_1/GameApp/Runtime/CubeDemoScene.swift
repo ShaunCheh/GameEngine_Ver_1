@@ -47,7 +47,7 @@ final class CubeDemoScene {
 
     private var lastConsumedInputSerial: UInt64 = 0
 
-    /// EngineRuntime uses this to decide whether to lock pointer to center (FPS-style).
+    /// GameEngine uses this to decide whether to lock pointer to center (FPS-style).
     /// Cube demo doesn't need pointer lock.
     var wantsPointerLockedToCenter: Bool { false }
 

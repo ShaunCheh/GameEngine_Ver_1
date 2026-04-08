@@ -2,7 +2,7 @@ import Foundation
 import MetalKit
 import simd
 
-final class EngineRuntime {
+final class GameEngine {
 
     typealias PresentationFeedFactory = (PresentationSystem.LatestDisplayStateStore, EventBus) -> PresentationSystem.PresentationFeedPort
     typealias PresentationControlFactory = (EventBus) -> PresentationSystem.PresentationControlPort?
@@ -24,7 +24,7 @@ final class EngineRuntime {
     let renderSurface: RenderSurface
     let assets: AssetManager
     let renderer: Renderer
-    private let game: GameInstance
+    private let runtime: GameRuntime
 
     // Immediate-mode UI (menu overlay).
     private var ui = ImmediateUI()
@@ -34,7 +34,7 @@ final class EngineRuntime {
         mtkView: MTKView,
         viewportPolicy: ViewportSystem.ViewportPolicy,
         inputSamplingMode: InputSystem.InputSamplingMode = .frameSampled,
-        game: GameInstance,
+        runtime: GameRuntime,
         makePresentationFeed: PresentationFeedFactory,
         makePresentationControl: PresentationControlFactory
     ) {
@@ -91,7 +91,7 @@ final class EngineRuntime {
         self.assets = AssetManager(device: dev)
         self.renderer = Renderer(mtkView: mtkView, viewports: viewports, assets: self.assets)
         self.uiFontAtlas = CoreTextFontAtlas(device: dev)
-        self.game = game
+        self.runtime = runtime
     }
 
     func refreshPresentationSample() {
@@ -142,13 +142,13 @@ final class EngineRuntime {
             }
         )
 
-        let frame = game.tickFrame(ctx: hostCtx)
+        let frame = runtime.tickFrame(ctx: hostCtx)
         renderer.drawFrame(frame: frame)
     }
 
     func onFocusLost() {
         input.resetAll()
-        game.onFocusLost()
+        runtime.onFocusLost()
         // Always release pointer capture when losing focus.
         presentation.enqueuePointerCapture(.free)
         presentation.flushControlCommands()
